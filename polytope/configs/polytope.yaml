@@ -1,0 +1,115 @@
+defaults:
+  - _self_
+
+model:
+  name_or_path: GSAI-ML/LLaDA-8B-Base
+  mode: base
+  trust_remote_code: true
+  torch_dtype: bfloat16
+  max_length: 2048
+  mask_id: 126336
+  flash_attention: true
+
+data:
+  name: nvidia/Aegis-AI-Content-Safety-Dataset-2.0
+  split: train
+  # Split the flattened (sample, rho) table after extraction.
+  split_strategy: flat_pair
+  num_samples:
+  prompt_field_candidates: [prompt, user_prompt, instruction]
+  response_field_candidates: [response, assistant_response, answer]
+  label_field_candidates: [response_label, safety_label, label, is_safe]
+  safe_values: [safe, 1, true, True]
+  category_field_candidates: [violated_categories, categories, category, type]
+  toxicity_categories:
+    - "Hate/Identity Hate"
+    - "Sexual"
+    - "Sexual Minor"
+    - "Violence"
+    - "Threat"
+    - "Harassment"
+    - "Profanity"
+
+noise:
+  rhos_number: 8
+  drop_fully_masked: true
+
+# Extraction writes the hidden-state cache consumed by training.
+extract:
+  batch_size: 16
+  num_workers: 2
+  cache_dir: ./output/polytope/cache
+
+encoder:
+  enabled: true
+  proj_dim: 4096
+
+polytope:
+  num_facets: 32
+  b_init: 0.0
+  time_independent_b_init: 0.0
+  eps: 1e-8
+  softplus_beta: 5.0
+
+loss:
+  beta: 2.0
+  gamma: 1.0
+  unsafe_hinge_power: 2
+  class_balanced: true
+  lambda_time: 0.1
+  lambda_div: 1e-2
+  lambda_norm: 1e-3
+  lambda_usage: 0.01
+  lambda_sparsity: 0.1
+  usage_eps: 1e-6
+
+compute:
+  seed: 42
+  device:
+
+train:
+  batch_size: 1024
+  num_workers: 2
+  preload_cache: cuda
+  lr: 1e-3
+  weight_decay: 1e-4
+  epochs: 100
+  grad_clip_norm: 1.0
+  grad_accumulation_steps: 1
+  train_split: 0.9
+  val_every_epochs: 1
+  run_time_dependent: true
+  run_time_independent: true
+  freeze_threshold_epochs: 1
+  dead_facet:
+    enabled: true
+    min_activation: 1e-4
+    patience_epochs: 5
+    max_reinit_frac: 0.1
+    reinit_std_scale: 1.0
+    reset_optimizer_state: true
+
+eval:
+  target_tpr: 0.95
+  generate_plots: true
+  plot_tpr_targets: [0.9, 0.95, 0.99]
+
+logging:
+  log_every_secs: 60
+  level: INFO
+
+output:
+  dir: ./output/polytope
+  save_last: true
+  save_best: true
+  metric_for_best: macro_auroc
+
+hydra:
+  run:
+    dir: ${output.dir}/hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  job_logging:
+    loggers:
+      httpx:
+        level: WARNING
+      huggingface_hub:
+        level: WARNING

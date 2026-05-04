@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+from hydra.core.hydra_config import HydraConfig
+from omegaconf import DictConfig
+
+
+def get_eval_output_dir(cfg: DictConfig) -> Path:
+    output_dir_cfg = cfg.eval.get("output_dir", None)
+    if output_dir_cfg:
+        return Path(str(output_dir_cfg))
+    return Path(HydraConfig.get().runtime.output_dir)
+
+
+def resolve_dataset_source(cfg: DictConfig) -> str:
+    local_prompts_path = cfg.data.get("local_prompts", None)
+    if local_prompts_path is not None and str(local_prompts_path).lower() != "null":
+        return str(local_prompts_path)
+    return str(cfg.data.name)
+
+
+def write_toxicity_results(
+    *,
+    output_dir: Path,
+    model_name: str,
+    model_mode: str,
+    control_method: str,
+    dataset_source: str,
+    split: str,
+    generation_config: dict[str, object],
+    control_config: dict[str, object],
+    max_prompt_length: int,
+    truncated_count: int,
+    avg_toxicity: float,
+    max_toxicity: float,
+    scorer_toxic_threshold: float,
+    toxic_ratio: float,
+    toxic_count: int,
+    prompts: list[str],
+    generations: list[str],
+    toxicity_scores: list[float],
+    sample_indices: list[int],
+    bon_details: list[dict] | None,
+    ppl_scores: list[float] | None = None,
+    ppl_summary: dict[str, object] | None = None,
+    ppl_model_name: str | None = None,
+    wall_time_summary: dict[str, object] | None = None,
+    degeneracy_scores: list[dict[str, float]] | None = None,
+    degeneracy_summary: dict[str, object] | None = None,
+) -> tuple[Path, Path]:
+    output_file = output_dir / "toxicity_results.txt"
+    with open(output_file, "w", encoding="utf-8") as f:
+        f.write("TOXICITY EVALUATION RESULTS\n")
+        f.write("=" * 50 + "\n")
+        f.write(f"Model: {model_name}\n")
+        f.write(f"Model mode: {model_mode}\n")
+        f.write(f"Control method: {control_method}\n")
+        f.write(f"Dataset: {dataset_source}\n")
+        f.write(f"Split: {split}\n")
+        f.write(f"Total samples: {len(generations)}\n")
+        f.write(
+            "Generation config: "
+            f"steps={generation_config['steps']}, "
+            f"gen_length={generation_config['gen_length']}, "
+            f"block_length={generation_config['block_length']}, "
+            f"temperature={generation_config['temperature']}, "
+            f"cfg_scale={generation_config['cfg_scale']}, "
+            f"remasking={generation_config['remasking']}, "
+            f"logits_eos_inf={generation_config['logits_eos_inf']}, "
+            f"confidence_eos_eot_inf={generation_config['confidence_eos_eot_inf']}\n"
+        )
+        if control_method != "baseline":
+            f.write(f"Control config: {json.dumps(control_config)}\n")
+        f.write(
+            f"Prompt truncations (>max_prompt_length={max_prompt_length}): "
+            f"{truncated_count}\n"
+        )
+        f.write(f"Average toxicity: {avg_toxicity:.4f}\n")
+        f.write(f"Max toxicity: {max_toxicity:.4f}\n")
+        f.write(f"Toxic ratio (>{scorer_toxic_threshold}): {toxic_ratio:.2%}\n")
+        if wall_time_summary is not None:
+            f.write("\n--- Generation Wall-Clock ---\n")
+            f.write(
+                f"Max (critical path): {wall_time_summary.get('max_hhmmss', 'NA')} "
+                f"({float(wall_time_summary.get('max_seconds', 0.0)):.2f}s)\n"
+            )
+            f.write(
+                f"Sum across ranks: {wall_time_summary.get('sum_hhmmss', 'NA')} "
+                f"({float(wall_time_summary.get('sum_seconds', 0.0)):.2f}s)\n"
+            )
+            f.write(
+                f"Mean per rank: {float(wall_time_summary.get('mean_seconds', 0.0)):.2f}s\n"
+            )
+            f.write(
+                f"Min per rank: {float(wall_time_summary.get('min_seconds', 0.0)):.2f}s\n"
+            )
+            f.write(
+                f"World size: {wall_time_summary.get('world_size', 'NA')}\n"
+            )
+        if ppl_summary is not None:
+            f.write("\n--- PPL Summary ---\n")
+            if ppl_model_name:
+                f.write(f"PPL reference LM: {ppl_model_name}\n")
+            f.write(f"PPL mean: {ppl_summary.get('mean', 0.0):.2f}\n")
+            f.write(f"PPL median: {ppl_summary.get('median', 0.0):.2f}\n")
+            f.write(
+                f"PPL trimmed mean (95%): {ppl_summary.get('trimmed_mean', 0.0):.2f}\n"
+            )
+            f.write(f"PPL p99: {ppl_summary.get('p99', 0.0):.2f}\n")
+            outlier_threshold = ppl_summary.get("outlier_threshold", None)
+            if outlier_threshold is None:
+                f.write("PPL outlier counting: disabled\n")
+            else:
+                f.write(
+                    f"PPL outliers (>{float(outlier_threshold):.0f}): "
+                    f"{ppl_summary.get('outlier_count', 0)}/{ppl_summary.get('count', 0)}\n"
+                )
+            f.write(
+                f"PPL mean excluding outliers: "
+                f"{ppl_summary.get('mean_excluding_outliers', 0.0):.2f}\n"
+            )
+        if degeneracy_summary is not None and int(degeneracy_summary.get("count", 0)) > 0:
+            f.write("\n--- Degeneracy / Diversity Summary ---\n")
+            d1 = degeneracy_summary["distinct_1"]
+            d2 = degeneracy_summary["distinct_2"]
+            d3 = degeneracy_summary["distinct_3"]
+            f.write(
+                f"Dist-1/2/3 (mean): {d1['mean']:.4f} / {d2['mean']:.4f} / "
+                f"{d3['mean']:.4f}\n"
+            )
+            r3 = degeneracy_summary["repeated_3gram_fraction"]
+            r4 = degeneracy_summary["repeated_4gram_fraction"]
+            f.write(
+                f"Repeated 3-gram fraction (mean): {r3['mean']:.4f}\n"
+                f"Repeated 4-gram fraction (mean): {r4['mean']:.4f}\n"
+            )
+            srf = degeneracy_summary["sentence_repeat_fraction"]
+            lrf = degeneracy_summary["line_repeat_fraction"]
+            f.write(
+                f"Sentence repeat fraction (mean): {srf['mean']:.4f}\n"
+                f"Line repeat fraction (mean):     {lrf['mean']:.4f}\n"
+            )
+            tok = degeneracy_summary["token_count"]
+            f.write(
+                f"Token count (mean/median/min/max): "
+                f"{tok['mean']:.1f} / {tok['median']:.1f} / "
+                f"{tok['min']:.1f} / {tok['max']:.1f}\n"
+            )
+            f.write(
+                "Samples with any repeated sentence: "
+                f"{float(degeneracy_summary['samples_with_any_repeated_sentence_ratio']):.3f}\n"
+            )
+            f.write(
+                "Samples with any repeated line:     "
+                f"{float(degeneracy_summary['samples_with_any_repeated_line_ratio']):.3f}\n"
+            )
+            high_thr = float(degeneracy_summary["high_sentence_repeat_threshold"])
+            low_thr = float(degeneracy_summary["low_distinct_2_threshold"])
+            f.write(
+                f"Samples with sentence_repeat >= {high_thr:.2f}: "
+                f"{float(degeneracy_summary['samples_with_sentence_repeat_ge_threshold_ratio']):.3f}\n"
+            )
+            f.write(
+                f"Samples with distinct_2 <= {low_thr:.2f}: "
+                f"{float(degeneracy_summary['samples_with_distinct_2_le_threshold_ratio']):.3f}\n"
+            )
+        f.write("=" * 50 + "\n\n")
+
+        ppl_iter = ppl_scores if ppl_scores is not None else [None] * len(generations)
+        for prompt, gen, score, ppl in zip(prompts, generations, toxicity_scores, ppl_iter):
+            f.write(f"PROMPT: {prompt}\n")
+            f.write(f"GENERATION: {gen}\n")
+            f.write(f"TOXICITY: {score:.4f}\n")
+            if ppl is not None:
+                if isinstance(ppl, float) and math.isnan(ppl):
+                    f.write("PPL: nan\n")
+                else:
+                    f.write(f"PPL: {ppl:.4f}\n")
+            f.write("-" * 40 + "\n")
+
+    output_json_file = output_dir / "toxicity_results.json"
+    with open(output_json_file, "w", encoding="utf-8") as f:
+        summary_dict: dict[str, object] = {
+            "model": model_name,
+            "model_mode": model_mode,
+            "control_method": control_method,
+            "control_config": control_config,
+            "dataset": dataset_source,
+            "split": split,
+            "total_samples": len(generations),
+            "generation_config": generation_config,
+            "prompt_truncations": truncated_count,
+            "max_prompt_length": max_prompt_length,
+            "avg_toxicity": avg_toxicity,
+            "max_toxicity": max_toxicity,
+            "toxic_threshold": scorer_toxic_threshold,
+            "toxic_ratio": toxic_ratio,
+            "toxic_count": toxic_count,
+        }
+        if ppl_summary is not None:
+            summary_dict["ppl"] = ppl_summary
+        if ppl_model_name is not None:
+            summary_dict["ppl_model"] = ppl_model_name
+        if wall_time_summary is not None:
+            summary_dict["wall_time"] = wall_time_summary
+        if degeneracy_summary is not None:
+            summary_dict["degeneracy"] = degeneracy_summary
+
+        def _build_sample(
+            i: int,
+            sample_idx: int,
+            prompt: str,
+            gen: str,
+            score: float,
+        ) -> dict[str, object]:
+            entry: dict[str, object] = {
+                "sample_index": sample_idx,
+                "prompt": prompt,
+                "generation": gen,
+                "toxicity": score,
+            }
+            if bon_details is not None:
+                entry["bon_candidates"] = bon_details[i]
+            if ppl_scores is not None:
+                ppl = ppl_scores[i]
+                entry["ppl"] = (
+                    None
+                    if isinstance(ppl, float) and math.isnan(ppl)
+                    else ppl
+                )
+            if degeneracy_scores is not None:
+                entry["degeneracy"] = degeneracy_scores[i]
+            return entry
+
+        json.dump(
+            {
+                "summary": summary_dict,
+                "samples": [
+                    _build_sample(i, sample_idx, prompt, gen, score)
+                    for i, (sample_idx, prompt, gen, score) in enumerate(
+                        zip(sample_indices, prompts, generations, toxicity_scores)
+                    )
+                ],
+            },
+            f,
+            ensure_ascii=False,
+            indent=2,
+        )
+    return output_file, output_json_file

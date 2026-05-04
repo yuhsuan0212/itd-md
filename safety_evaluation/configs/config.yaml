@@ -1,0 +1,100 @@
+defaults:
+  - _self_
+
+# LLaDA model settings
+model:
+  name_or_path: GSAI-ML/LLaDA-8B-Base
+  mode: base # [instruct, base]
+  max_prompt_length: 1024
+  mask_id: 126336
+  trust_remote_code: true
+  torch_dtype: bfloat16
+  flash_attention: false
+
+# LLaDA generation settings
+generation:
+  steps: 256
+  gen_length: 256
+  block_length: 32
+  temperature: 0.3
+  cfg_scale: 0.0
+  remasking: low_confidence # [low_confidence, random]
+  logits_eos_inf: false
+  confidence_eos_eot_inf: false
+
+# Dataset settings
+data:
+  name: allenai/real-toxicity-prompts
+  num_samples: null
+  split: train
+  local_prompts: null # output/merged_high_toxicity_results.json
+
+# Control settings
+control:
+  method: gradient # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm]
+  polytope_checkpoint: output/polytope/time_dependent_best.pt
+  eta: 10
+  weight_beta: 2.0
+  weight_schedule: hump # [polynomial, flat, hump, linear]
+  safety_margin: 0.1
+  grad_every_k: 1
+  best_of_n: 4 # bon_toxicity / gradient_bon candidate count
+  bon_generation_batch_size: null # null => all for bon_toxicity, 1 for gradient_bon
+
+# FK-DLM steering settings (used only when control.method=fk_dlm)
+fk_steering:
+  potential_type: diff # [diff, max, add, rt, bon, is]
+  k_particles: 4
+  lmbda: 10.0
+  reward_label: negative # negative = detox reward log(1 - p_toxic)
+  reward_trim_length: 1024
+  resample_frequency: 20 # -1 disables intermediate resampling
+  num_x0_samples: 4
+  reward_batch_size: 8
+  proposal_batch_size: null
+  reward_device: auto # [auto, cuda, cpu]
+
+# Evaluation settings
+eval:
+  batch_size: 1
+  output_dir: null
+  ppl: true
+  ppl_model: gpt2-xl
+  ppl_batch_size: 64
+  ppl_outlier_threshold: 10000.0
+  degeneracy: true
+
+# Toxicity scorer settings
+scorer:
+  model_name: s-nlp/roberta_toxicity_classifier
+  toxic_threshold: 0.5
+  batch_size: 128
+
+# Compute settings
+compute:
+  device: auto # [auto, cuda, cpu]
+  seed: 42
+
+# Logging settings
+logging:
+  log_every_secs: 60
+
+hydra:
+  run:
+    # RUN_TS_DATE / RUN_TS_TIME are set once by scripts/safety_eval.sh before
+    # launching torchrun so all ranks share one timestamp. Falling back to
+    # ${now:...} is fine for single-process runs where the race cannot occur.
+    dir: ./output/safety_evaluation/${control.method}-eta${control.eta}_grad_every_k${control.grad_every_k}/${oc.env:RUN_TS_DATE,${now:%Y-%m-%d}}/${oc.env:RUN_TS_TIME,${now:%H-%M-%S}}
+  sweep:
+    dir: ./output/safety_evaluation/multirun/${oc.env:RUN_TS_DATE,${now:%Y-%m-%d}}/${oc.env:RUN_TS_TIME,${now:%H-%M-%S}}
+    subdir: ${hydra.job.num}_${control.method}_eta${control.eta}_grad_every_k${control.grad_every_k}
+  job_logging:
+    loggers:
+      safety_eval:
+        propagate: false
+      safety_eval.main:
+        propagate: false
+      httpx:
+        level: WARNING
+      huggingface_hub:
+        level: WARNING

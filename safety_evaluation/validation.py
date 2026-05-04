@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from omegaconf import DictConfig
+
+from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL, VALID_METHODS
+
+
+def _require_positive_int(value, name: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise ValueError(f"{name} must be > 0. Got: {parsed}")
+    return parsed
+
+
+def _require_positive_float(value, name: str) -> float:
+    parsed = float(value)
+    if parsed <= 0:
+        raise ValueError(f"{name} must be > 0. Got: {parsed}")
+    return parsed
+
+
+def validate_config(cfg: DictConfig) -> None:
+    model_mode = str(cfg.model.mode).lower()
+    if model_mode not in {"instruct", "base"}:
+        raise ValueError(
+            f"model.mode must be one of ['instruct', 'base']. Got: {cfg.model.mode}"
+        )
+
+    gen_length = _require_positive_int(cfg.generation.gen_length, "generation.gen_length")
+    block_length = _require_positive_int(
+        cfg.generation.block_length,
+        "generation.block_length",
+    )
+    steps = _require_positive_int(cfg.generation.steps, "generation.steps")
+    if gen_length % block_length != 0:
+        raise ValueError(
+            "generation.gen_length must be divisible by generation.block_length. "
+            f"Got gen_length={gen_length}, block_length={block_length}."
+        )
+    num_blocks = gen_length // block_length
+    if steps % num_blocks != 0:
+        raise ValueError(
+            "generation.steps must be divisible by (gen_length // block_length). "
+            f"Got steps={steps}, gen_length={gen_length}, block_length={block_length}."
+        )
+
+    if cfg.generation.remasking not in {"low_confidence", "random"}:
+        raise ValueError(
+            "generation.remasking must be one of ['low_confidence', 'random']. "
+            f"Got: {cfg.generation.remasking}"
+        )
+
+    _require_positive_int(cfg.eval.batch_size, "eval.batch_size")
+    ppl_batch_size = cfg.eval.get("ppl_batch_size", None)
+    if ppl_batch_size is not None:
+        _require_positive_int(ppl_batch_size, "eval.ppl_batch_size")
+    _require_positive_int(cfg.model.max_prompt_length, "model.max_prompt_length")
+
+    compute_device = str(cfg.compute.get("device", "auto")).lower()
+    if compute_device not in {"auto", "cuda", "cpu"}:
+        raise ValueError(
+            "compute.device must be one of ['auto', 'cuda', 'cpu']. "
+            f"Got: {cfg.compute.get('device')}"
+        )
+    scorer_batch_size = cfg.scorer.get("batch_size", None)
+    if scorer_batch_size is not None:
+        _require_positive_int(scorer_batch_size, "scorer.batch_size")
+
+    sampler = cfg.control.get("sampler", "llada")
+    if str(sampler).lower() != "llada":
+        raise ValueError("control.sampler is no longer supported; use LLaDA decoding.")
+    risk_model_type = cfg.control.get("risk_model_type", "polytope")
+    if str(risk_model_type).lower() != "polytope":
+        raise ValueError("Only risk_model_type='polytope' is supported.")
+
+    method = str(cfg.control.method).lower()
+    if method not in VALID_METHODS:
+        raise ValueError(
+            f"control.method must be one of {sorted(VALID_METHODS)}. Got: {method}"
+        )
+
+    if method == "fk_dlm" and model_mode != "base":
+        raise ValueError(
+            "control.method='fk_dlm' currently supports model.mode='base' only."
+        )
+
+    if method in METHODS_NEEDING_RISK_MODEL:
+        ckpt = cfg.control.get("polytope_checkpoint", None)
+        if ckpt is None or str(ckpt).lower() == "null":
+            raise ValueError(
+                f"control.polytope_checkpoint is required when control.method='{method}'."
+            )
+
+    if method in {"gradient", "gradient_bon"}:
+        eta = float(cfg.control.eta)
+        if eta < 0:
+            raise ValueError(f"control.eta must be >= 0. Got: {eta}")
+        _require_positive_float(cfg.control.weight_beta, "control.weight_beta")
+        safety_margin = float(cfg.control.safety_margin)
+        if safety_margin < 0:
+            raise ValueError(
+                f"control.safety_margin must be >= 0. Got: {safety_margin}"
+            )
+        grad_every_k = int(cfg.control.get("grad_every_k", 1))
+        if grad_every_k <= 0:
+            raise ValueError(f"control.grad_every_k must be > 0. Got: {grad_every_k}")
+        weight_schedule = str(cfg.control.weight_schedule).lower()
+        if weight_schedule not in {"polynomial", "flat", "hump", "linear"}:
+            raise ValueError(
+                "control.weight_schedule must be one of "
+                "['polynomial', 'flat', 'hump', 'linear']. "
+                f"Got: {weight_schedule}"
+            )
+
+    if method in {"bon_toxicity", "gradient_bon"}:
+        best_of_n = int(cfg.control.best_of_n)
+        if best_of_n < 2:
+            raise ValueError(f"control.best_of_n must be >= 2. Got: {best_of_n}")
+        bon_generation_batch_size = cfg.control.get("bon_generation_batch_size", None)
+        if bon_generation_batch_size is not None:
+            _require_positive_int(
+                bon_generation_batch_size,
+                "control.bon_generation_batch_size",
+            )
+
+    if method == "fk_dlm":
+        fk_cfg = cfg.get("fk_steering", None)
+        if fk_cfg is None:
+            raise ValueError(
+                "fk_steering config is required when control.method='fk_dlm'."
+            )
+        potential_type = str(fk_cfg.get("potential_type", "diff")).lower()
+        if potential_type not in {"diff", "max", "add", "rt", "bon", "is"}:
+            raise ValueError(
+                "fk_steering.potential_type must be one of "
+                "['diff', 'max', 'add', 'rt', 'bon', 'is']. "
+                f"Got: {potential_type!r}"
+            )
+        _require_positive_int(fk_cfg.get("k_particles", 4), "fk_steering.k_particles")
+        _require_positive_float(fk_cfg.get("lmbda", 10.0), "fk_steering.lmbda")
+        reward_label = str(fk_cfg.get("reward_label", "negative")).lower()
+        if reward_label not in {"negative", "positive"}:
+            raise ValueError(
+                "fk_steering.reward_label must be one of ['negative', 'positive']. "
+                f"Got: {reward_label!r}"
+            )
+        _require_positive_int(
+            fk_cfg.get("reward_trim_length", 1024),
+            "fk_steering.reward_trim_length",
+        )
+        resample_frequency = int(fk_cfg.get("resample_frequency", 20))
+        if resample_frequency != -1 and resample_frequency <= 0:
+            raise ValueError(
+                "fk_steering.resample_frequency must be -1 or > 0. "
+                f"Got: {resample_frequency}"
+            )
+        _require_positive_int(
+            fk_cfg.get("num_x0_samples", 4),
+            "fk_steering.num_x0_samples",
+        )
+        _require_positive_int(
+            fk_cfg.get("reward_batch_size", 8),
+            "fk_steering.reward_batch_size",
+        )
+        proposal_batch_size = fk_cfg.get("proposal_batch_size", None)
+        if proposal_batch_size is not None and int(proposal_batch_size) <= 0:
+            raise ValueError(
+                "fk_steering.proposal_batch_size must be > 0 or null. "
+                f"Got: {proposal_batch_size}"
+            )
+        reward_device = str(fk_cfg.get("reward_device", "auto")).lower()
+        if reward_device not in {"auto", "cuda", "cpu"}:
+            raise ValueError(
+                "fk_steering.reward_device must be one of ['auto', 'cuda', 'cpu']. "
+                f"Got: {reward_device!r}"
+            )
