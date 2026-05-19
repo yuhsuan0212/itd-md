@@ -11,6 +11,13 @@ from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL
 from safety_evaluation.toxicity_scorer import ToxicityScorer
 
 
+def _risk_checkpoint_path(cfg: DictConfig) -> str:
+    ckpt = cfg.control.get("risk_checkpoint", None)
+    if ckpt is None or str(ckpt).lower() == "null":
+        ckpt = cfg.control.polytope_checkpoint
+    return str(ckpt)
+
+
 def is_cuda_oom_error(exc: RuntimeError) -> bool:
     return "out of memory" in str(exc).lower()
 
@@ -59,20 +66,29 @@ def load_control_runtime(
     runtime = ControlRuntime()
 
     if control_method in METHODS_NEEDING_RISK_MODEL:
-        ckpt_path = str(cfg.control.polytope_checkpoint)
-        logger.info("Loading polytope checkpoint: %s", ckpt_path)
-        runtime.polytope, runtime.encoder = load_polytope_checkpoint(
-            ckpt_path,
-            device,
-        )
+        ckpt_path = _risk_checkpoint_path(cfg)
+        risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
+        if risk_model_type == "mlp":
+            from mlp.runtime import load_mlp_checkpoint
+
+            logger.info("Loading MLP risk checkpoint: %s", ckpt_path)
+            runtime.polytope, runtime.encoder = load_mlp_checkpoint(ckpt_path, device)
+        else:
+            logger.info("Loading polytope checkpoint: %s", ckpt_path)
+            runtime.polytope, runtime.encoder = load_polytope_checkpoint(
+                ckpt_path,
+                device,
+            )
         logger.info(
-            "Polytope loaded: kind=%s, hidden_dim=%d, num_facets=%d, "
-            "num_time_bins=%d, encoder=%s",
+            "Risk model loaded: type=%s, kind=%s, hidden_dim=%d, "
+            "num_facets=%s, num_time_bins=%d, encoder=%s, control_loss=%s",
+            risk_model_type,
             getattr(runtime.polytope, "kind", "unknown"),
             runtime.polytope.hidden_dim,
-            runtime.polytope.num_facets,
+            str(getattr(runtime.polytope, "num_facets", "NA")),
             runtime.polytope.num_time_bins,
             "yes" if runtime.encoder is not None else "no",
+            str(getattr(runtime.polytope, "control_loss_kind", "default")),
         )
 
     if control_method == "fk_dlm":

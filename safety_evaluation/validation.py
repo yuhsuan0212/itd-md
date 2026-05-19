@@ -69,9 +69,12 @@ def validate_config(cfg: DictConfig) -> None:
     sampler = cfg.control.get("sampler", "llada")
     if str(sampler).lower() != "llada":
         raise ValueError("control.sampler is no longer supported; use LLaDA decoding.")
-    risk_model_type = cfg.control.get("risk_model_type", "polytope")
-    if str(risk_model_type).lower() != "polytope":
-        raise ValueError("Only risk_model_type='polytope' is supported.")
+    risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
+    if risk_model_type not in {"polytope", "mlp"}:
+        raise ValueError(
+            "control.risk_model_type must be one of ['polytope', 'mlp']. "
+            f"Got: {risk_model_type}"
+        )
 
     method = str(cfg.control.method).lower()
     if method not in VALID_METHODS:
@@ -85,10 +88,13 @@ def validate_config(cfg: DictConfig) -> None:
         )
 
     if method in METHODS_NEEDING_RISK_MODEL:
-        ckpt = cfg.control.get("polytope_checkpoint", None)
+        ckpt = cfg.control.get("risk_checkpoint", None)
+        if ckpt is None or str(ckpt).lower() == "null":
+            ckpt = cfg.control.get("polytope_checkpoint", None)
         if ckpt is None or str(ckpt).lower() == "null":
             raise ValueError(
-                f"control.polytope_checkpoint is required when control.method='{method}'."
+                "control.risk_checkpoint or control.polytope_checkpoint is required "
+                f"when control.method='{method}'."
             )
 
     if method in {"gradient", "gradient_bon"}:

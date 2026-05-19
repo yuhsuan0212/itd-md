@@ -24,6 +24,7 @@ PIPELINES: dict[str, tuple[Step, ...]] = {
         Step("polytope.extract", supports_torchrun=False),
         Step("polytope.train", supports_torchrun=True),
     ),
+    "mlp.train": (Step("mlp.train", supports_torchrun=True),),
     "safety_eval": (Step("safety_evaluation.eval", supports_torchrun=True),),
 }
 
@@ -32,6 +33,8 @@ ALIASES: dict[str, str] = {
     "polytope-extract": "polytope.extract",
     "train": "polytope.train",
     "polytope-train": "polytope.train",
+    "mlp": "mlp.train",
+    "mlp-train": "mlp.train",
     "safety": "safety_eval",
     "safety-eval": "safety_eval",
     "safety_evaluation": "safety_eval",
@@ -132,7 +135,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "  python main.py polytope data.num_samples=1000\n"
             "  python main.py polytope.extract extract.batch_size=8\n"
             "  python main.py polytope.train train.epochs=10\n"
+            "  python main.py mlp.train train.epochs=10\n"
             "  python main.py safety_eval control.method=baseline\n"
+            "  python main.py safety_eval control.risk_model_type=mlp "
+            "control.risk_checkpoint=output/mlp/time_dependent_mlp_best.pt\n"
             "  python main.py --launcher torchrun --nproc-per-node 4 safety_eval\n"
             "  python main.py --launcher torchrun --nproc-per-node 4 polytope.train\n"
             "\n"

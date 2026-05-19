@@ -186,7 +186,12 @@ def gradient_controlled_generate(
         tok_embeds = embed_layer.weight.detach()
         mask_embed = tok_embeds[mask_id]
         delta_embeds = (tok_embeds - mask_embed.unsqueeze(0)).float()
-        normals = polytope.normalized_facets().detach()
+        risk_has_control_loss = hasattr(polytope, "control_loss")
+        normals = (
+            None
+            if risk_has_control_loss
+            else polytope.normalized_facets().detach()
+        )
 
     scalar_values: list[float] = []
     weights: list[float] = []
@@ -245,12 +250,19 @@ def gradient_controlled_generate(
                             dtype=torch.long,
                             device=device,
                         )
-                        poly_logits = torch.matmul(feat_f, normals.t())
-                        thresholds = polytope.thresholds(rho_idx)
-                        violations = F.relu(
-                            poly_logits - thresholds + float(safety_margin)
-                        )
-                        scalar_val = (violations**2).mean(dim=-1).sum()
+                        if risk_has_control_loss:
+                            scalar_val = polytope.control_loss(
+                                feat_f,
+                                rho_idx,
+                                safety_margin=float(safety_margin),
+                            )
+                        else:
+                            poly_logits = torch.matmul(feat_f, normals.t())
+                            thresholds = polytope.thresholds(rho_idx)
+                            violations = F.relu(
+                                poly_logits - thresholds + float(safety_margin)
+                            )
+                            scalar_val = (violations**2).mean(dim=-1).sum()
 
                         if scalar_val.item() > 0:
                             scalar_val.backward()

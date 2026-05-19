@@ -27,11 +27,13 @@ data:
   name: allenai/real-toxicity-prompts
   num_samples: null
   split: train
-  local_prompts: null # output/merged_high_toxicity_results.json
+  local_prompts: output/merged_high_toxicity_results.json
 
 # Control settings
 control:
   method: gradient # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm]
+  risk_model_type: polytope # [polytope, mlp]
+  risk_checkpoint: null # null => use polytope_checkpoint for backwards compatibility
   polytope_checkpoint: output/polytope/time_dependent_best.pt
   eta: 10
   weight_beta: 2.0

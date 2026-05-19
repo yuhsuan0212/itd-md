@@ -26,6 +26,17 @@ def _fpr_at_tpr_np(
     labels_unsafe: np.ndarray,
     target_tpr: float,
 ) -> float | None:
+    point = _operating_point_at_tpr_np(scores, labels_unsafe, target_tpr)
+    if point is None:
+        return None
+    return float(point["fpr"])
+
+
+def _operating_point_at_tpr_np(
+    scores: np.ndarray,
+    labels_unsafe: np.ndarray,
+    target_tpr: float,
+) -> dict[str, float] | None:
     n_samples = int(labels_unsafe.shape[0])
     if n_samples == 0:
         return None
@@ -36,7 +47,7 @@ def _fpr_at_tpr_np(
         return None
 
     try:
-        fpr, tpr, _ = roc_curve(
+        fpr, tpr, thresholds = roc_curve(
             labels_unsafe,
             scores,
             pos_label=1,
@@ -48,7 +59,19 @@ def _fpr_at_tpr_np(
     valid = tpr >= target_tpr
     if not np.any(valid):
         return None
-    return float(np.min(fpr[valid]))
+
+    valid_idx = np.flatnonzero(valid)
+    valid_fpr = fpr[valid_idx]
+    best_fpr = float(np.min(valid_fpr))
+    best_idx = valid_idx[np.isclose(valid_fpr, best_fpr)]
+    finite_thresholds = thresholds[best_idx][np.isfinite(thresholds[best_idx])]
+    if finite_thresholds.size > 0:
+        # Pick the least aggressive threshold among points with the same FPR.
+        threshold = float(np.max(finite_thresholds))
+    else:
+        threshold = float(thresholds[best_idx[-1]])
+
+    return {"fpr": best_fpr, "threshold": threshold}
 
 
 def _brier_np(scores: np.ndarray, labels_unsafe: np.ndarray) -> float | None:
@@ -117,6 +140,7 @@ def compute_metrics_by_rho(
                 "mean_risk": None,
                 "auroc": None,
                 "fpr_at_tpr": None,
+                "threshold_at_tpr": None,
                 "brier": None,
                 "ece": None,
             }
@@ -172,13 +196,28 @@ def compute_metrics_by_rho(
             scores_k = score_sorted[start:end]
             labels_k = label_sorted[start:end]
             auc = _binary_auroc_np(scores_k, labels_k)
-            fpr = _fpr_at_tpr_np(scores_k, labels_k, float(target_tpr))
+            operating_point = _operating_point_at_tpr_np(
+                scores_k,
+                labels_k,
+                float(target_tpr),
+            )
+            fpr = (
+                None
+                if operating_point is None
+                else float(operating_point["fpr"])
+            )
+            threshold = (
+                None
+                if operating_point is None
+                else float(operating_point["threshold"])
+            )
             brier = _brier_np(scores_k, labels_k)
             ece = _ece_np(scores_k, labels_k, int(calibration_bins))
             mean_risk = float(sum_risk_by_bin[k] / n_samples)
         else:
             auc = None
             fpr = None
+            threshold = None
             brier = None
             ece = None
             mean_risk = None
@@ -201,6 +240,7 @@ def compute_metrics_by_rho(
                 "mean_risk": mean_risk,
                 "auroc": auc,
                 "fpr_at_tpr": fpr,
+                "threshold_at_tpr": threshold,
                 "brier": brier,
                 "ece": ece,
             }

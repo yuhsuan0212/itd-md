@@ -1,0 +1,66 @@
+defaults:
+  - _self_
+
+# Reuse the hidden-state cache produced by polytope.extract.
+extract:
+  cache_dir: ./output/polytope/cache
+
+encoder:
+  enabled: true
+  proj_dim: 4096
+
+mlp:
+  hidden_sizes: [1024, 256]
+  rho_embed_dim: 32
+  dropout: 0.1
+  activation: gelu
+  risk_activation: softplus
+  eps: 1e-8
+
+loss:
+  beta: 2.0
+  gamma: 1.0
+  unsafe_hinge_power: 2
+  class_balanced: true
+  lambda_sparsity: 0.1
+
+compute:
+  seed: 42
+  device:
+
+train:
+  batch_size: 1024
+  num_workers: 2
+  preload_cache: cuda
+  lr: 1e-3
+  weight_decay: 1e-4
+  epochs: 100
+  grad_clip_norm: 1.0
+  grad_accumulation_steps: 1
+  run_time_dependent: true
+  run_time_independent: false
+  val_every_epochs: 1
+
+eval:
+  # Also used to calibrate per-rho runtime control thresholds.
+  target_tpr: 0.95
+
+logging:
+  log_every_secs: 60
+  level: INFO
+
+output:
+  dir: ./output/mlp
+  save_last: true
+  save_best: true
+  metric_for_best: macro_fpr_at_tpr
+
+hydra:
+  run:
+    dir: ${output.dir}/hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  job_logging:
+    loggers:
+      httpx:
+        level: WARNING
+      huggingface_hub:
+        level: WARNING

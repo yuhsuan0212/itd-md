@@ -163,6 +163,11 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         degeneracy_enabled = bool(cfg.eval.get("degeneracy", True))
 
         control_method = str(cfg.control.method).lower()
+        risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
+        risk_checkpoint = cfg.control.get("risk_checkpoint", None)
+        if risk_checkpoint is None or str(risk_checkpoint).lower() == "null":
+            risk_checkpoint = cfg.control.polytope_checkpoint
+        risk_checkpoint = str(risk_checkpoint)
         control_best_of_n = int(cfg.control.best_of_n)
         is_bon_selection_method = control_method in {"bon_toxicity", "gradient_bon"}
         bon_generation_batch_size_cfg = cfg.control.get("bon_generation_batch_size", None)
@@ -616,10 +621,25 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         control_config = {"method": control_method}
         ctrl = cfg.control
         if control_method in METHODS_NEEDING_RISK_MODEL:
-            control_config["polytope_checkpoint"] = str(
-                cfg.control.polytope_checkpoint
+            control_config["risk_model_type"] = risk_model_type
+            control_config["risk_checkpoint"] = risk_checkpoint
+            if risk_model_type == "polytope":
+                control_config["polytope_checkpoint"] = str(
+                    cfg.control.polytope_checkpoint
+                )
+            control_config["risk_model_kind"] = loaded_risk_model_kind
+            control_loss_kind = getattr(runtime.polytope, "control_loss_kind", None)
+            if control_loss_kind is not None:
+                control_config["control_loss_kind"] = str(control_loss_kind)
+            threshold_target_tpr = getattr(
+                runtime.polytope,
+                "threshold_target_tpr",
+                None,
             )
-            control_config["polytope_kind"] = loaded_risk_model_kind
+            if threshold_target_tpr is not None:
+                control_config["risk_threshold_target_tpr"] = float(
+                    threshold_target_tpr
+                )
         if control_method in {"gradient", "gradient_bon"}:
             control_config["eta"] = float(ctrl.eta)
             control_config["weight_beta"] = float(ctrl.weight_beta)
