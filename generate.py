@@ -135,6 +135,138 @@ def _pool_features(
     return _masked_mean_pool(hidden_states, pool_mask)
 
 
+def _trace_token_entries(
+    token_ids: torch.Tensor,
+    values: torch.Tensor,
+    value_name: str,
+) -> list[dict[str, float | int]]:
+    return [
+        {"token_id": int(token_id), value_name: float(value)}
+        for token_id, value in zip(
+            token_ids.detach().cpu().tolist(),
+            values.detach().float().cpu().tolist(),
+        )
+    ]
+
+
+def _build_shift_trace_details(
+    *,
+    batch_index: int,
+    positions: torch.Tensor,
+    prompt_len: int,
+    base_logits: torch.Tensor,
+    shifts: torch.Tensor,
+    local_indices: torch.Tensor,
+    top_k: int,
+    detail_kind: str,
+) -> list[dict[str, object]]:
+    if local_indices.numel() == 0:
+        return []
+
+    shifts = shifts.detach().float()
+    base_logits = base_logits.detach().float()
+    shifted_logits = base_logits + shifts
+    mean_abs = shifts.abs().mean(dim=-1)
+    max_abs = shifts.abs().amax(dim=-1)
+    k = min(max(1, int(top_k)), shifts.shape[-1])
+
+    detailed_positions: list[dict[str, object]] = []
+    for local_idx in local_indices.detach().cpu().tolist():
+        shift_vec = shifts[local_idx]
+        base_vec = base_logits[local_idx]
+        shifted_vec = shifted_logits[local_idx]
+
+        positive_shift, positive_ids = torch.topk(shift_vec, k=k)
+        negative_magnitude, negative_ids = torch.topk(-shift_vec, k=k)
+        negative_shift = -negative_magnitude
+        base_top, base_ids = torch.topk(base_vec, k=k)
+        shifted_top, shifted_ids = torch.topk(shifted_vec, k=k)
+
+        abs_pos = int(positions[local_idx].item())
+        detailed_positions.append(
+            {
+                "detail_kind": detail_kind,
+                "batch_index": int(batch_index),
+                "absolute_position": abs_pos,
+                "response_position": abs_pos - int(prompt_len),
+                "mean_abs_shift": float(mean_abs[local_idx].item()),
+                "max_abs_shift": float(max_abs[local_idx].item()),
+                "top_positive_shift": _trace_token_entries(
+                    positive_ids,
+                    positive_shift,
+                    "shift",
+                ),
+                "top_negative_shift": _trace_token_entries(
+                    negative_ids,
+                    negative_shift,
+                    "shift",
+                ),
+                "top_base_logits": _trace_token_entries(
+                    base_ids,
+                    base_top,
+                    "logit",
+                ),
+                "top_shifted_logits": _trace_token_entries(
+                    shifted_ids,
+                    shifted_top,
+                    "logit",
+                ),
+            }
+        )
+    return detailed_positions
+
+
+def _build_shift_trace_positions(
+    *,
+    batch_index: int,
+    positions: torch.Tensor,
+    prompt_len: int,
+    base_logits: torch.Tensor,
+    shifts: torch.Tensor,
+    top_k: int,
+    max_positions: int,
+) -> tuple[list[dict[str, object]], list[dict[str, float | int]]]:
+    if positions.numel() == 0:
+        return [], []
+
+    shifts = shifts.detach().float()
+    base_logits = base_logits.detach().float()
+    shifted_logits = base_logits + shifts
+    mean_abs = shifts.abs().mean(dim=-1)
+    max_abs = shifts.abs().amax(dim=-1)
+
+    position_summaries = [
+        {
+            "batch_index": int(batch_index),
+            "absolute_position": int(abs_pos),
+            "response_position": int(abs_pos) - int(prompt_len),
+            "mean_abs_shift": float(mean_val),
+            "max_abs_shift": float(max_val),
+        }
+        for abs_pos, mean_val, max_val in zip(
+            positions.detach().cpu().tolist(),
+            mean_abs.detach().cpu().tolist(),
+            max_abs.detach().cpu().tolist(),
+        )
+    ]
+
+    k = min(max(1, int(top_k)), shifts.shape[-1])
+    focus_count = min(max(1, int(max_positions)), positions.numel())
+    _, focus_indices = torch.topk(max_abs, k=focus_count)
+    detailed_positions = _build_shift_trace_details(
+        batch_index=batch_index,
+        positions=positions,
+        prompt_len=prompt_len,
+        base_logits=base_logits,
+        shifts=shifts,
+        local_indices=focus_indices,
+        top_k=k,
+        detail_kind="largest_shift",
+    )
+
+    return detailed_positions, position_summaries
+
+
 def gradient_controlled_generate(
     model,
     prompt: torch.Tensor,
@@ -155,6 +287,7 @@ def gradient_controlled_generate(
     weight_schedule: str = "polynomial",
     safety_margin: float = 0.1,
     grad_every_k: int = 1,
+    trace_recorder=None,
 ) -> torch.Tensor:
     """Generate with single-trajectory gradient steering."""
     log = logging.getLogger(__name__)
@@ -214,13 +347,34 @@ def gradient_controlled_generate(
 
         for i in range(steps_per_block):
             mask_index = x == mask_id
+            global_step = num_block * steps_per_block + i
+            trace_rho = None
+            trace_weight = 0.0
+            trace_risk_loss = None
+            trace_is_grad_step = False
+            trace_position_details: list[dict[str, object]] = []
+            trace_position_summaries: list[dict[str, float | int]] = []
+            trace_shift_abs_sum = 0.0
+            trace_shift_value_count = 0
+            trace_shift_max_abs = 0.0
+            trace_num_shifted_positions = 0
+            trace_shift_cache: dict[
+                int,
+                tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+            ] = {}
 
             if do_control:
                 is_grad_step = (i % grad_every_k == 0) or cached_embed_grad is None
+                trace_is_grad_step = bool(is_grad_step)
                 if is_grad_step:
                     grad_steps += 1
                     with torch.enable_grad():
-                        inp_emb = embed_layer(x).detach().requires_grad_(True)
+                        inp_emb = (
+                            embed_layer(x)
+                            .detach()
+                            .contiguous()
+                            .requires_grad_(True)
+                        )
                         out = model(
                             inputs_embeds=inp_emb,
                             attention_mask=attention_mask,
@@ -272,7 +426,8 @@ def gradient_controlled_generate(
                             embed_grad = None
                             cached_embed_grad = None
 
-                    scalar_values.append(float(scalar_val.item()) / max(batch_size, 1))
+                    trace_risk_loss = float(scalar_val.item()) / max(batch_size, 1)
+                    scalar_values.append(trace_risk_loss)
                 else:
                     reuse_steps += 1
                     with torch.no_grad():
@@ -289,6 +444,8 @@ def gradient_controlled_generate(
                     embed_grad = cached_embed_grad
 
                 w_rho = _compute_weight(current_rho, weight_schedule, weight_beta)
+                trace_rho = float(current_rho)
+                trace_weight = float(w_rho)
                 weights.append(w_rho)
 
                 if embed_grad is not None and w_rho > 1e-6:
@@ -304,6 +461,39 @@ def gradient_controlled_generate(
                             continue
                         grad = embed_grad[b_idx, pos].float()
                         shifts = -eta * w_rho * torch.matmul(grad, delta_embeds.t())
+                        if trace_recorder is not None:
+                            base_logits = logits[b_idx, pos].detach().float()
+                            trace_shift_cache[b_idx] = (
+                                pos.detach(),
+                                base_logits,
+                                shifts.detach().float(),
+                            )
+                            (
+                                detailed_positions,
+                                position_summaries,
+                            ) = _build_shift_trace_positions(
+                                batch_index=b_idx,
+                                positions=pos,
+                                prompt_len=prompt_len,
+                                base_logits=base_logits,
+                                shifts=shifts,
+                                top_k=getattr(trace_recorder, "top_k", 12),
+                                max_positions=getattr(
+                                    trace_recorder,
+                                    "max_positions_per_step",
+                                    4,
+                                ),
+                            )
+                            trace_position_details.extend(detailed_positions)
+                            trace_position_summaries.extend(position_summaries)
+                            shift_abs = shifts.detach().float().abs()
+                            trace_shift_abs_sum += float(shift_abs.sum().item())
+                            trace_shift_value_count += int(shift_abs.numel())
+                            trace_shift_max_abs = max(
+                                trace_shift_max_abs,
+                                float(shift_abs.max().item()),
+                            )
+                            trace_num_shifted_positions += int(pos.numel())
                         logits[b_idx, pos] += shifts.to(logits.dtype)
                         step_shift_values.append(float(shifts.abs().mean().item()))
                     shifts_abs.append(
@@ -353,6 +543,102 @@ def gradient_controlled_generate(
                     k=int(num_transfer[j, i].item()),
                 )
                 transfer_index[j, selected] = True
+
+            if trace_recorder is not None and do_control:
+                transferred_positions: list[dict[str, float | int]] = []
+                for b_idx in range(batch_size):
+                    selected_positions = transfer_index[b_idx].nonzero(as_tuple=True)[0]
+                    selected_positions = selected_positions[
+                        selected_positions >= prompt_len
+                    ]
+                    for pos in selected_positions.detach().cpu().tolist():
+                        token_id = int(x0[b_idx, pos].item())
+                        transferred_positions.append(
+                            {
+                                "batch_index": int(b_idx),
+                                "absolute_position": int(pos),
+                                "response_position": int(pos) - int(prompt_len),
+                                "token_id": token_id,
+                                "confidence": float(x0_p[b_idx, pos].item()),
+                            }
+                        )
+                    cache = trace_shift_cache.get(b_idx, None)
+                    if cache is not None and selected_positions.numel() > 0:
+                        cached_positions, cached_base_logits, cached_shifts = cache
+                        local_indices: list[int] = []
+                        for selected_pos in selected_positions:
+                            matches = (
+                                cached_positions == selected_pos
+                            ).nonzero(as_tuple=True)[0]
+                            if matches.numel() > 0:
+                                local_indices.append(int(matches[0].item()))
+                        if local_indices:
+                            existing_keys = {
+                                (
+                                    int(item["batch_index"]),
+                                    int(item["absolute_position"]),
+                                )
+                                for item in trace_position_details
+                            }
+                            transferred_details = _build_shift_trace_details(
+                                batch_index=b_idx,
+                                positions=cached_positions,
+                                prompt_len=prompt_len,
+                                base_logits=cached_base_logits,
+                                shifts=cached_shifts,
+                                local_indices=torch.tensor(
+                                    local_indices,
+                                    dtype=torch.long,
+                                    device=cached_positions.device,
+                                ),
+                                top_k=getattr(trace_recorder, "top_k", 12),
+                                detail_kind="transferred",
+                            )
+                            for detail in transferred_details:
+                                key = (
+                                    int(detail["batch_index"]),
+                                    int(detail["absolute_position"]),
+                                )
+                                if key not in existing_keys:
+                                    trace_position_details.append(detail)
+                                    existing_keys.add(key)
+                                else:
+                                    for item in trace_position_details:
+                                        if (
+                                            int(item["batch_index"]),
+                                            int(item["absolute_position"]),
+                                        ) == key:
+                                            item["detail_kind"] = (
+                                                "largest_shift_and_transferred"
+                                            )
+                                            break
+
+                for item in trace_position_details:
+                    b_idx = int(item["batch_index"])
+                    pos = int(item["absolute_position"])
+                    item["sampled_token_id"] = int(x0[b_idx, pos].item())
+                    item["sampled_confidence"] = float(x0_p[b_idx, pos].item())
+                    item["transferred"] = bool(transfer_index[b_idx, pos].item())
+
+                trace_recorder.record_step(
+                    step=global_step,
+                    block_index=num_block,
+                    inner_step=i,
+                    rho=trace_rho,
+                    weight=trace_weight,
+                    risk_loss=trace_risk_loss,
+                    is_grad_step=trace_is_grad_step,
+                    mean_abs_shift=(
+                        trace_shift_abs_sum / trace_shift_value_count
+                        if trace_shift_value_count
+                        else 0.0
+                    ),
+                    max_abs_shift=trace_shift_max_abs,
+                    num_shifted_positions=trace_num_shifted_positions,
+                    position_shift_summary=trace_position_summaries,
+                    focused_positions=trace_position_details,
+                    transferred_positions=transferred_positions,
+                )
             x[transfer_index] = x0[transfer_index]
 
     if do_control and weights:

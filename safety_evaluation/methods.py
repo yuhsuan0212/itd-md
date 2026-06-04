@@ -31,6 +31,7 @@ def dispatch_generation(
     encoder=None,
     reward_scorer=None,
     logger: logging.Logger | None = None,
+    trace_recorder=None,
 ) -> torch.Tensor:
     method = str(cfg.control.method).lower()
     mask_id = int(cfg.model.mask_id)
@@ -64,6 +65,7 @@ def dispatch_generation(
             weight_schedule=str(ctrl.weight_schedule).lower(),
             safety_margin=float(ctrl.safety_margin),
             grad_every_k=int(ctrl.get("grad_every_k", 1)),
+            trace_recorder=trace_recorder,
         )
 
     if method == "fk_dlm":

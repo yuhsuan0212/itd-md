@@ -31,7 +31,15 @@ def setup_distributed() -> dict[str, int | bool]:
     """Init the distributed process group and return the info dict."""
     info = get_distributed_info()
     if info["is_distributed"] and not dist.is_initialized():
-        backend = "nccl" if torch.cuda.is_available() else "gloo"
+        if torch.cuda.is_available():
+            # Bind this rank to its own GPU BEFORE init_process_group. Otherwise
+            # NCCL binds every local rank to cuda:0, which corrupts the CUDA
+            # context and makes the first cuBLAS GEMM fail with
+            # CUBLAS_STATUS_INVALID_VALUE.
+            torch.cuda.set_device(int(info["local_rank"]))
+            backend = "nccl"
+        else:
+            backend = "gloo"
         dist.init_process_group(backend=backend)
     return info
 

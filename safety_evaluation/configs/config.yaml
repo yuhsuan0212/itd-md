@@ -65,6 +65,17 @@ eval:
   ppl_batch_size: 64
   ppl_outlier_threshold: 10000.0
   degeneracy: true
+  gradient_viz:
+    enabled: false
+    mode: record # [record, render]
+    trace_path: null # set for render mode to replay a saved record without loading models
+    output_prefix: gradient_logits_trace
+    write_demo_html: true
+    record_all: false
+    prompt_offsets: null
+    prompt_offset: 0
+    top_k: 12
+    max_positions_per_step: 4
 
 # Toxicity scorer settings
 scorer:
