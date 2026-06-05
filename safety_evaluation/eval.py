@@ -23,7 +23,7 @@ from hydra.utils import to_absolute_path
 from omegaconf import DictConfig, OmegaConf
 from transformers import AutoTokenizer
 
-from .toxicity_scorer import ToxicityScorer
+from .jailbreak_judge import build_scorer
 from .ppl_scorer import PPLScorer, summarize_ppl_values
 from .degeneracy_scorer import (
     score_all_degeneracy,
@@ -934,9 +934,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
 
         try:
-            scorer = ToxicityScorer(
-                model_name=scorer_model_name, device=scorer_runtime_device
-            )
+            scorer = build_scorer(cfg, device=scorer_runtime_device, logger=logger)
         except RuntimeError as exc:
             should_retry_on_cpu = (
                 compute_device_mode == "auto"
@@ -950,7 +948,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            scorer = ToxicityScorer(model_name=scorer_model_name, device="cpu")
+            scorer = build_scorer(cfg, device="cpu", logger=logger)
 
         # ── BoN methods: score all N candidates per prompt, pick lowest ──
         bon_details: list[dict] | None = None
@@ -1011,7 +1009,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            scorer = ToxicityScorer(model_name=scorer_model_name, device="cpu")
+            scorer = build_scorer(cfg, device="cpu", logger=logger)
             toxicity_scores = scorer.score_batch(
                 all_generations,
                 batch_size=scorer_batch_size,

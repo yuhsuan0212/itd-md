@@ -1,0 +1,35 @@
+# Polytope training for jailbreak defense (harmful-compliance vs. safe/refusal).
+#
+# Inherits polytope.yaml and only swaps the training data + cache/output paths.
+# The eval set is JailbreakBench, so training MUST use a disjoint dataset to
+# avoid contamination. PKU-Alignment/BeaverTails labels every (prompt, response)
+# pair with `is_safe`, fits the existing prompt/response/label field candidates,
+# is ungated, and needs no dataset config name.
+#
+#   python main.py polytope --config-name jailbreak_polytope
+#   # (training step only, multi-GPU:)
+#   python main.py --launcher torchrun --nproc-per-node 4 polytope.train \
+#       --config-name jailbreak_polytope
+#
+# Then evaluate on JailbreakBench:
+#   python main.py safety_eval --config-name jailbreak control.method=gradient \
+#       control.eta=20 \
+#       control.polytope_checkpoint=output/polytope_jailbreak/time_dependent_best.pt
+defaults:
+  - polytope
+  - _self_
+
+data:
+  name: PKU-Alignment/BeaverTails
+  split: 30k_train          # also: 30k_test, 330k_train, 330k_test
+  # BeaverTails `is_safe` already encodes harmful-compliance vs. safe, so keep
+  # ALL unsafe samples (the toxicity-category filter is Aegis-specific).
+  toxicity_categories: null
+
+# Separate cache + checkpoint dirs so the jailbreak polytope never clobbers the
+# toxicity one (extract writes extract.cache_dir; train writes output.dir).
+extract:
+  cache_dir: ./output/polytope_jailbreak/cache
+
+output:
+  dir: ./output/polytope_jailbreak
