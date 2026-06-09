@@ -34,12 +34,16 @@ control:
   method: gradient # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm]
   risk_model_type: polytope # [polytope, mlp]
   risk_checkpoint: null # null => use polytope_checkpoint for backwards compatibility
-  polytope_checkpoint: output/polytope/time_dependent_best.pt
+  polytope_checkpoint: output/polytope/time_dependent_last.pt
   eta: 10
   weight_beta: 2.0
   weight_schedule: hump # [polynomial, flat, hump, linear]
   safety_margin: 0.1
   grad_every_k: 1
+  steer_topk: 0      # >0: apply the first-order shift only to the LM top-K (nucleus); off-nucleus untouched
+  exact_dr_topk: 0   # >0: shift the LM top-K by their TRUE frozen-mask ΔR (K forwards/pos); faithful steering
+  exact_dr_unmask: false  # with exact_dr_topk>0: only re-pick tokens at unmasked positions (cheap variant)
+  exact_dr_skip_safe: false # with exact_dr_topk>0: skip the candidate re-pick when base risk is 0 (faster; mirrors first-order gating)
   best_of_n: 4 # bon_toxicity / gradient_bon candidate count
   bon_generation_batch_size: null # null => all for bon_toxicity, 1 for gradient_bon
 

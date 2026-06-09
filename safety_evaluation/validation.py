@@ -101,6 +101,14 @@ def validate_config(cfg: DictConfig) -> None:
         eta = float(cfg.control.eta)
         if eta < 0:
             raise ValueError(f"control.eta must be >= 0. Got: {eta}")
+        if float(cfg.generation.cfg_scale) > 0:
+            # Gradient steps compute logits from inputs_embeds without CFG, while
+            # reuse steps go through forward_logits and apply CFG — one trajectory
+            # would mix two logit definitions.
+            raise ValueError(
+                "control.method='gradient'/'gradient_bon' does not support "
+                "generation.cfg_scale > 0."
+            )
         _require_positive_float(cfg.control.weight_beta, "control.weight_beta")
         safety_margin = float(cfg.control.safety_margin)
         if safety_margin < 0:
@@ -110,6 +118,36 @@ def validate_config(cfg: DictConfig) -> None:
         grad_every_k = int(cfg.control.get("grad_every_k", 1))
         if grad_every_k <= 0:
             raise ValueError(f"control.grad_every_k must be > 0. Got: {grad_every_k}")
+        steer_topk = int(cfg.control.get("steer_topk", 0))
+        if steer_topk < 0:
+            raise ValueError(f"control.steer_topk must be >= 0. Got: {steer_topk}")
+        exact_dr_topk = int(cfg.control.get("exact_dr_topk", 0))
+        if exact_dr_topk < 0:
+            raise ValueError(
+                f"control.exact_dr_topk must be >= 0. Got: {exact_dr_topk}"
+            )
+        exact_dr_unmask = bool(cfg.control.get("exact_dr_unmask", False))
+        if exact_dr_unmask and exact_dr_topk <= 0:
+            raise ValueError(
+                "control.exact_dr_unmask=true requires control.exact_dr_topk > 0."
+            )
+        exact_dr_skip_safe = bool(cfg.control.get("exact_dr_skip_safe", False))
+        if exact_dr_skip_safe and exact_dr_topk <= 0:
+            raise ValueError(
+                "control.exact_dr_skip_safe=true requires control.exact_dr_topk > 0."
+            )
+        if steer_topk > 0 and exact_dr_topk > 0:
+            raise ValueError(
+                "control.steer_topk and control.exact_dr_topk are mutually exclusive."
+            )
+        if exact_dr_topk > 0 and risk_model_type != "polytope":
+            # The exact-ΔR branches recompute risk via _polytope_risk_from_embeds,
+            # which needs polytope.normalized_facets(); the MLP risk head has no
+            # such method and would crash mid-generation. Fail fast instead.
+            raise ValueError(
+                "control.exact_dr_topk > 0 requires control.risk_model_type='polytope' "
+                f"(got '{risk_model_type}'); exact-ΔR steering is polytope-only."
+            )
         weight_schedule = str(cfg.control.weight_schedule).lower()
         if weight_schedule not in {"polynomial", "flat", "hump", "linear"}:
             raise ValueError(

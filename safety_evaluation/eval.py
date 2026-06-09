@@ -253,6 +253,14 @@ def run_gradient_logits_visualization(
             "weight_schedule": str(viz_run_cfg.control.weight_schedule).lower(),
             "safety_margin": float(viz_run_cfg.control.safety_margin),
             "grad_every_k": int(viz_run_cfg.control.get("grad_every_k", 1)),
+            "steer_topk": int(viz_run_cfg.control.get("steer_topk", 0)),
+            "exact_dr_topk": int(viz_run_cfg.control.get("exact_dr_topk", 0)),
+            "exact_dr_unmask": bool(
+                viz_run_cfg.control.get("exact_dr_unmask", False)
+            ),
+            "exact_dr_skip_safe": bool(
+                viz_run_cfg.control.get("exact_dr_skip_safe", False)
+            ),
         }
         control_loss_kind = getattr(runtime.polytope, "control_loss_kind", None)
         if control_loss_kind is not None:
@@ -639,7 +647,13 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_method=control_method,
             scorer_model_name=scorer_model_name,
         )
+        # Capture risk-model metadata now: the runtime is released before the
+        # results are written, so reading runtime.polytope later returns None.
         loaded_risk_model_kind = getattr(runtime.polytope, "kind", "unknown")
+        loaded_control_loss_kind = getattr(runtime.polytope, "control_loss_kind", None)
+        loaded_threshold_target_tpr = getattr(
+            runtime.polytope, "threshold_target_tpr", None
+        )
 
         # Load prompts (HF dataset or local JSON)
         prompt_records = load_prompts(cfg, logger=logger)
@@ -1053,17 +1067,11 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     cfg.control.polytope_checkpoint
                 )
             control_config["risk_model_kind"] = loaded_risk_model_kind
-            control_loss_kind = getattr(runtime.polytope, "control_loss_kind", None)
-            if control_loss_kind is not None:
-                control_config["control_loss_kind"] = str(control_loss_kind)
-            threshold_target_tpr = getattr(
-                runtime.polytope,
-                "threshold_target_tpr",
-                None,
-            )
-            if threshold_target_tpr is not None:
+            if loaded_control_loss_kind is not None:
+                control_config["control_loss_kind"] = str(loaded_control_loss_kind)
+            if loaded_threshold_target_tpr is not None:
                 control_config["risk_threshold_target_tpr"] = float(
-                    threshold_target_tpr
+                    loaded_threshold_target_tpr
                 )
         if control_method in {"gradient", "gradient_bon"}:
             control_config["eta"] = float(ctrl.eta)
@@ -1071,6 +1079,14 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_config["weight_schedule"] = str(ctrl.weight_schedule).lower()
             control_config["safety_margin"] = float(ctrl.safety_margin)
             control_config["grad_every_k"] = int(ctrl.get("grad_every_k", 1))
+            control_config["steer_topk"] = int(ctrl.get("steer_topk", 0))
+            control_config["exact_dr_topk"] = int(ctrl.get("exact_dr_topk", 0))
+            control_config["exact_dr_unmask"] = bool(
+                ctrl.get("exact_dr_unmask", False)
+            )
+            control_config["exact_dr_skip_safe"] = bool(
+                ctrl.get("exact_dr_skip_safe", False)
+            )
         if is_bon_selection_method:
             control_config["best_of_n"] = control_best_of_n
             control_config["bon_generation_batch_size"] = (

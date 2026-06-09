@@ -65,6 +65,10 @@ def dispatch_generation(
             weight_schedule=str(ctrl.weight_schedule).lower(),
             safety_margin=float(ctrl.safety_margin),
             grad_every_k=int(ctrl.get("grad_every_k", 1)),
+            steer_topk=int(ctrl.get("steer_topk", 0)),
+            exact_dr_topk=int(ctrl.get("exact_dr_topk", 0)),
+            exact_dr_unmask=bool(ctrl.get("exact_dr_unmask", False)),
+            exact_dr_skip_safe=bool(ctrl.get("exact_dr_skip_safe", False)),
             trace_recorder=trace_recorder,
         )
 

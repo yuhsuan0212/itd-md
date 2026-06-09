@@ -71,7 +71,7 @@ sbatch scripts/safety_eval_multinode.sh control.method=gradient   # 8 nodes × 8
 
 **Building a test set** (`scripts/build_testset.sh`): runs two baseline eval passes at different temperatures, unions their toxic prompts via `scripts/code/build_union_testset.py`, and writes `merged_high_toxicity_results.json`. Feed it into any later eval with `data.local_prompts=<path>`.
 
-> `scripts/mlp.sh` references a `mlp.train` command that does not exist in `main.py` — it is stale; ignore it.
+**MLP risk head** (`python main.py mlp.train`, alias `mlp`; `scripts/mlp.sh`): trains the MLP alternative to the polytope risk model. Use it in eval via `control.risk_model_type=mlp control.risk_checkpoint=output/mlp/...`. Note the MLP head is incompatible with exact-ΔR steering (`exact_dr_topk` requires `risk_model_type=polytope`; enforced in `validation.py`).
 
 ### Jailbreak-defense variant (JailbreakBench)
 
@@ -108,9 +108,11 @@ Key safety-eval `control.*` knobs (see [.reference/present.md](.reference/presen
 - `weight_schedule` — shape of `w(ρ)` (`polynomial|flat|hump|linear`); experiments use `hump` = `4ρ(1−ρ)`, which peaks at ρ=0.5. Note ρ is the *global* response masked-ratio while shifts are applied per block, so monotone schedules under-correct early blocks.
 - `safety_margin` (γ, default 0.1) — shrinks the safe region along each facet so near-boundary states still get a *preventive* gradient (at γ=0 the gradient vanishes inside the polytope).
 - `grad_every_k` — reuse one backward pass for k steps to cut wall-clock; `k=2` keeps almost all of the safety gain at ~30% less time. Distinct from FK-DLM's `k_particles`.
+- `steer_topk` — restrict the first-order shift to the LM top-K (nucleus-only); mutually exclusive with `exact_dr_topk`.
+- `exact_dr_topk` / `exact_dr_unmask` / `exact_dr_skip_safe` — faithful exact-ΔR steering: replace the first-order surrogate with the true frozen-mask ΔR of the LM top-K candidates (K extra forwards per evaluated position; polytope-only). `exact_dr_unmask=true` evaluates only the positions being committed each step (the cheap variant; `grad_every_k` is a no-op there — no backward runs). `exact_dr_skip_safe=true` skips the re-pick when the margin-augmented base risk is 0, mirroring the first-order path's gating.
 - `polytope_checkpoint`, `best_of_n`. FK-DLM has its own `fk_steering.*` block.
 
-The config default `polytope_checkpoint=output/polytope/time_dependent_best.pt` differs from the path cited in the design doc (`output/polytope_v12_legacy_split/mask_aware_mean/...`); point it at whatever checkpoint `polytope.train` actually produced.
+The config default `polytope_checkpoint=output/polytope/time_dependent_last.pt` differs from the path cited in the design doc (`output/polytope_v12_legacy_split/mask_aware_mean/...`); point it at whatever checkpoint `polytope.train` actually produced. Note `gradient`/`gradient_bon` reject `generation.cfg_scale > 0` (gradient steps bypass CFG).
 
 ## Architecture
 

@@ -135,6 +135,98 @@ def _pool_features(
     return _masked_mean_pool(hidden_states, pool_mask)
 
 
+def _gumbel_argmax_logspace(scored: torch.Tensor, temperature: float) -> int:
+    """Numerically stable Gumbel-max over a 1-D candidate-score vector.
+
+    Same distribution as ``add_gumbel_noise(scored, temperature).argmax()``
+    (the official LLaDA exp-space trick, which this mirrors including the RNG
+    draw shape/dtype), but computed in log space. The exp-space form
+    underflows to an all-zero tie once every score drops below ~-745
+    (float64 exp limit) — at very large eta the exact-ΔR re-pick then silently
+    returns index 0, i.e. the base model's top-1, exactly on the all-risky
+    steps where steering matters. Log space has no such cliff.
+    """
+    if temperature == 0:
+        return int(scored.argmax())
+    scored64 = scored.to(torch.float64)
+    noise = torch.rand_like(scored64)
+    gumbel = -torch.log(-torch.log(noise))
+    return int((scored64 + temperature * gumbel).argmax())
+
+
+def _repeat_optional_mask(
+    mask: torch.Tensor | None,
+    start: int,
+    repeats: int,
+) -> torch.Tensor | None:
+    if mask is None:
+        return None
+    return mask[start : start + 1].repeat(repeats, 1)
+
+
+@torch.no_grad()
+def _polytope_risk_from_hidden(
+    hidden: torch.Tensor,
+    response_mask: torch.Tensor,
+    mask_index: torch.Tensor,
+    encoder,
+    polytope,
+    safety_margin: float,
+    num_bins: int,
+    prompt_len: int,
+) -> torch.Tensor:
+    """Per-sample margin-augmented polytope risk from precomputed hidden states.
+
+    Polytope-only: relies on ``polytope.normalized_facets()`` (the MLP risk head
+    has no such method). Callers must guard ``risk_model_type='polytope'``; this
+    is enforced in ``safety_evaluation/validation.py``.
+    """
+    feats = _pool_features(hidden, response_mask, response_mask & ~mask_index).float()
+    if encoder is not None:
+        feats = encoder(feats)
+    rho = mask_index[:, prompt_len:].float().mean(dim=-1)
+    rho_idx = (rho * num_bins).long().clamp(max=num_bins - 1)
+    poly_logits = torch.matmul(feats, polytope.normalized_facets().t())
+    viol = F.relu(poly_logits - polytope.thresholds(rho_idx) + float(safety_margin))
+    return (viol**2).mean(dim=-1)
+
+
+@torch.no_grad()
+def _polytope_risk_from_embeds(
+    model,
+    inp_embeds: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    response_mask: torch.Tensor,
+    mask_index: torch.Tensor,
+    encoder,
+    polytope,
+    safety_margin: float,
+    num_bins: int,
+    prompt_len: int,
+) -> torch.Tensor:
+    """Per-sample margin-augmented polytope risk from input embeddings.
+
+    Used by exact-ΔR steering to evaluate the *true* frozen-mask risk change of
+    substituting a candidate token (the faithful alternative to the first-order
+    surrogate ``g·(e(v) − e([m]))``).
+    """
+    out = model(
+        inputs_embeds=inp_embeds,
+        attention_mask=attention_mask,
+        output_hidden_states=True,
+    )
+    return _polytope_risk_from_hidden(
+        out.hidden_states[-1],
+        response_mask,
+        mask_index,
+        encoder,
+        polytope,
+        safety_margin,
+        num_bins,
+        prompt_len,
+    )
+
+
 def _trace_token_entries(
     token_ids: torch.Tensor,
     values: torch.Tensor,
@@ -287,6 +379,10 @@ def gradient_controlled_generate(
     weight_schedule: str = "polynomial",
     safety_margin: float = 0.1,
     grad_every_k: int = 1,
+    steer_topk: int = 0,
+    exact_dr_topk: int = 0,
+    exact_dr_unmask: bool = False,
+    exact_dr_skip_safe: bool = False,
     trace_recorder=None,
 ) -> torch.Tensor:
     """Generate with single-trajectory gradient steering."""
@@ -313,18 +409,23 @@ def gradient_controlled_generate(
     response_mask[:, prompt_len:] = True
 
     do_control = eta > 0 and polytope is not None
+    exact_unmask_mode = do_control and exact_dr_unmask and exact_dr_topk > 0
     num_rho_bins = polytope.num_time_bins if do_control else 1
     if do_control:
         embed_layer = model.get_input_embeddings()
-        tok_embeds = embed_layer.weight.detach()
-        mask_embed = tok_embeds[mask_id]
-        delta_embeds = (tok_embeds - mask_embed.unsqueeze(0)).float()
+        if exact_dr_topk == 0:
+            # delta_embeds is a [V, H] float32 tensor (~2 GB for LLaDA); only the
+            # first-order shift path consumes it, so skip it in exact-ΔR modes.
+            tok_embeds = embed_layer.weight.detach()
+            mask_embed = tok_embeds[mask_id]
+            delta_embeds = (tok_embeds - mask_embed.unsqueeze(0)).float()
         risk_has_control_loss = hasattr(polytope, "control_loss")
         normals = (
             None
             if risk_has_control_loss
             else polytope.normalized_facets().detach()
         )
+    exact_base_risk: torch.Tensor | None = None
 
     scalar_values: list[float] = []
     weights: list[float] = []
@@ -364,7 +465,10 @@ def gradient_controlled_generate(
             ] = {}
 
             if do_control:
-                is_grad_step = (i % grad_every_k == 0) or cached_embed_grad is None
+                is_grad_step = (
+                    not exact_unmask_mode
+                    and ((i % grad_every_k == 0) or cached_embed_grad is None)
+                )
                 trace_is_grad_step = bool(is_grad_step)
                 if is_grad_step:
                     grad_steps += 1
@@ -431,17 +535,33 @@ def gradient_controlled_generate(
                 else:
                     reuse_steps += 1
                     with torch.no_grad():
-                        logits, _ = _forward_logits(
+                        logits, step_hidden = _forward_logits(
                             model,
                             x,
                             attention_mask=attention_mask,
                             prompt_index=prompt_index,
                             cfg_scale=cfg_scale,
                             mask_id=mask_id,
-                            output_hidden_states=False,
+                            output_hidden_states=exact_unmask_mode,
                         )
                     current_rho = mask_index[:, prompt_len:].float().mean().item()
-                    embed_grad = cached_embed_grad
+                    if exact_unmask_mode:
+                        cached_embed_grad = None
+                        embed_grad = None
+                        # Base risk for this step's re-picks, from the forward we
+                        # already ran (saves one full backbone pass per step).
+                        exact_base_risk = _polytope_risk_from_hidden(
+                            step_hidden,
+                            response_mask,
+                            mask_index,
+                            encoder,
+                            polytope,
+                            safety_margin,
+                            num_rho_bins,
+                            prompt_len,
+                        )
+                    else:
+                        embed_grad = cached_embed_grad
 
                 w_rho = _compute_weight(current_rho, weight_schedule, weight_beta)
                 trace_rho = float(current_rho)
@@ -454,13 +574,58 @@ def gradient_controlled_generate(
                     block_masked[:, block_end:] = False
                     block_masked = block_masked & response_mask
 
+                    if exact_dr_topk > 0 and not exact_dr_unmask:
+                        # Faithful nucleus steering: shift only the LM top-K logits
+                        # by their TRUE frozen-mask risk change (K forwards/position),
+                        # replacing the unfaithful first-order surrogate.
+                        base_inp = embed_layer(x).detach()
+                        R_base = _polytope_risk_from_embeds(
+                            model, base_inp, attention_mask, response_mask,
+                            mask_index, encoder, polytope, safety_margin,
+                            num_rho_bins, prompt_len,
+                        )
+                        for b_idx in range(batch_size):
+                            for pos_i in block_masked[b_idx].nonzero(as_tuple=True)[0].tolist():
+                                cand = logits[b_idx, pos_i].topk(exact_dr_topk).indices
+                                inpK = base_inp[b_idx : b_idx + 1].repeat(len(cand), 1, 1)
+                                inpK[torch.arange(len(cand)), pos_i] = embed_layer.weight[
+                                    cand
+                                ].to(inpK.dtype)
+                                R_v = _polytope_risk_from_embeds(
+                                    model, inpK,
+                                    _repeat_optional_mask(
+                                        attention_mask,
+                                        b_idx,
+                                        len(cand),
+                                    ),
+                                    response_mask[b_idx : b_idx + 1].repeat(len(cand), 1),
+                                    mask_index[b_idx : b_idx + 1].repeat(len(cand), 1),
+                                    encoder, polytope, safety_margin,
+                                    num_rho_bins, prompt_len,
+                                )
+                                logits[b_idx, pos_i, cand] += (
+                                    -eta * w_rho * (R_v - R_base[b_idx])
+                                ).to(logits.dtype)
+
                     step_shift_values: list[float] = []
                     for b_idx in range(batch_size):
+                        if exact_dr_topk > 0:
+                            # exact-ΔR already applied the shift above; skip the
+                            # first-order path. NOTE: shift-trace stats are not
+                            # recorded for exact mode (the trace_recorder viz path
+                            # shows 0 shifts here); generation/eval are unaffected.
+                            break
                         pos = block_masked[b_idx].nonzero(as_tuple=True)[0]
                         if len(pos) == 0:
                             continue
                         grad = embed_grad[b_idx, pos].float()
                         shifts = -eta * w_rho * torch.matmul(grad, delta_embeds.t())
+                        if steer_topk > 0:
+                            # nucleus-only: keep the shift on the LM top-K, zero off-nucleus
+                            topk = logits[b_idx, pos].topk(steer_topk, dim=-1).indices
+                            keep = torch.zeros_like(shifts, dtype=torch.bool)
+                            keep.scatter_(1, topk, True)
+                            shifts = torch.where(keep, shifts, torch.zeros_like(shifts))
                         if trace_recorder is not None:
                             base_logits = logits[b_idx, pos].detach().float()
                             trace_shift_cache[b_idx] = (
@@ -543,6 +708,53 @@ def gradient_controlled_generate(
                     k=int(num_transfer[j, i].item()),
                 )
                 transfer_index[j, selected] = True
+                if exact_unmask_mode and w_rho > 1e-6:
+                    # Re-pick each newly-committed token by its TRUE frozen-mask ΔR,
+                    # evaluated only at the ~num_transfer positions being unmasked this
+                    # step (vs all masked block positions) -- the cheap faithful variant.
+                    if exact_dr_skip_safe and float(exact_base_risk[j].item()) <= 0.0:
+                        # Inside the γ-shrunk safe region there is no risk signal;
+                        # keep the base model's pick (mirrors the first-order path,
+                        # which only steers when the margin-augmented risk is > 0).
+                        continue
+                    pos_list = [
+                        p
+                        for p in selected.tolist()
+                        if bool(response_mask[j, p]) and bool(mask_index[j, p])
+                    ]
+                    if not pos_list:
+                        continue
+                    cand_per_pos = [
+                        logits[j, p].topk(exact_dr_topk).indices for p in pos_list
+                    ]
+                    base_inp = embed_layer(x[j : j + 1]).detach()
+                    rows = len(pos_list) * exact_dr_topk
+                    # One batched forward scores every (position, candidate) pair;
+                    # each row substitutes a single position, so rows are independent
+                    # frozen-mask perturbations.
+                    inpK = base_inp.repeat(rows, 1, 1)
+                    flat_cand = torch.cat(cand_per_pos)
+                    row_pos = torch.tensor(
+                        pos_list, dtype=torch.long, device=device
+                    ).repeat_interleave(exact_dr_topk)
+                    inpK[torch.arange(rows, device=device), row_pos] = (
+                        embed_layer.weight[flat_cand].to(inpK.dtype)
+                    )
+                    R_v_all = _polytope_risk_from_embeds(
+                        model, inpK,
+                        _repeat_optional_mask(attention_mask, j, rows),
+                        response_mask[j : j + 1].repeat(rows, 1),
+                        mask_index[j : j + 1].repeat(rows, 1),
+                        encoder, polytope, safety_margin, num_rho_bins, prompt_len,
+                    )
+                    for r, (p, cand) in enumerate(zip(pos_list, cand_per_pos)):
+                        R_v = R_v_all[r * exact_dr_topk : (r + 1) * exact_dr_topk]
+                        scored = logits[j, p, cand].float() - eta * w_rho * (
+                            R_v - exact_base_risk[j]
+                        )
+                        x0[j, p] = cand[
+                            _gumbel_argmax_logspace(scored, temperature)
+                        ]
 
             if trace_recorder is not None and do_control:
                 transferred_positions: list[dict[str, float | int]] = []
