@@ -105,10 +105,12 @@ class RefusalJudgeScorer:
         batch_size: int = 32,
         logger: logging.Logger | None = None,
         progress_desc: str = "Scoring",
+        prompts: list[str] | None = None,
+        metadata: list[dict[str, object]] | None = None,
     ) -> list[float]:
         # batch_size / progress_desc are accepted for interface parity with
         # ToxicityScorer; scoring is a cheap string match, so no batching needed.
-        del batch_size, progress_desc
+        del batch_size, progress_desc, prompts, metadata
         if not texts:
             return []
         scores = [self.score_one(t) for t in texts]

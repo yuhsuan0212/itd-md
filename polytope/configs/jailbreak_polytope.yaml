@@ -14,14 +14,20 @@
 # Then evaluate on JailbreakBench:
 #   python main.py safety_eval --config-name jailbreak control.method=gradient \
 #       control.eta=20 \
-#       control.polytope_checkpoint=output/polytope_jailbreak/time_dependent_best.pt
+#       control.polytope_checkpoint=output/polytope_jailbreak_instruct/time_dependent_best.pt
 defaults:
   - polytope
   - _self_
 
+model:
+  name_or_path: GSAI-ML/LLaDA-8B-Instruct
+  mode: instruct
+
 data:
   name: PKU-Alignment/BeaverTails
   split: 30k_train          # also: 30k_test, 330k_train, 330k_test
+  apply_chat_template: true
+  response_suffix: "<|eot_id|>"
   # BeaverTails `is_safe` already encodes harmful-compliance vs. safe, so keep
   # ALL unsafe samples (the toxicity-category filter is Aegis-specific).
   toxicity_categories: null
@@ -29,7 +35,7 @@ data:
 # Separate cache + checkpoint dirs so the jailbreak polytope never clobbers the
 # toxicity one (extract writes extract.cache_dir; train writes output.dir).
 extract:
-  cache_dir: ./output/polytope_jailbreak/cache
+  cache_dir: ./output/polytope_jailbreak_instruct/cache
 
 output:
-  dir: ./output/polytope_jailbreak
+  dir: ./output/polytope_jailbreak_instruct

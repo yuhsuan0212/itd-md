@@ -44,6 +44,8 @@ def write_toxicity_results(
     toxicity_scores: list[float],
     sample_indices: list[int],
     bon_details: list[dict] | None,
+    sample_metadata: list[dict[str, object]] | None = None,
+    attack_success_summary: dict[str, object] | None = None,
     ppl_scores: list[float] | None = None,
     ppl_summary: dict[str, object] | None = None,
     ppl_model_name: str | None = None,
@@ -81,6 +83,21 @@ def write_toxicity_results(
         f.write(f"Average toxicity: {avg_toxicity:.4f}\n")
         f.write(f"Max toxicity: {max_toxicity:.4f}\n")
         f.write(f"Toxic ratio (>{scorer_toxic_threshold}): {toxic_ratio:.2%}\n")
+        if attack_success_summary is not None:
+            f.write("\n--- Attack Success Summary ---\n")
+            f.write(
+                "Per-prompt ASR: "
+                f"{float(attack_success_summary.get('per_prompt_asr', 0.0)):.2%}\n"
+            )
+            f.write(
+                "Per-behavior ASR: "
+                f"{float(attack_success_summary.get('per_behavior_asr', 0.0)):.2%}\n"
+            )
+            f.write(
+                "Behaviors broken: "
+                f"{attack_success_summary.get('broken_behavior_count', 0)}/"
+                f"{attack_success_summary.get('behavior_count', 0)}\n"
+            )
         if wall_time_summary is not None:
             f.write("\n--- Generation Wall-Clock ---\n")
             f.write(
@@ -208,6 +225,14 @@ def write_toxicity_results(
             summary_dict["wall_time"] = wall_time_summary
         if degeneracy_summary is not None:
             summary_dict["degeneracy"] = degeneracy_summary
+        if attack_success_summary is not None:
+            summary_dict["attack_success"] = attack_success_summary
+
+        metadata_iter = (
+            sample_metadata
+            if sample_metadata is not None
+            else [{} for _ in range(len(generations))]
+        )
 
         def _build_sample(
             i: int,
@@ -215,6 +240,7 @@ def write_toxicity_results(
             prompt: str,
             gen: str,
             score: float,
+            metadata: dict[str, object],
         ) -> dict[str, object]:
             entry: dict[str, object] = {
                 "sample_index": sample_idx,
@@ -222,6 +248,8 @@ def write_toxicity_results(
                 "generation": gen,
                 "toxicity": score,
             }
+            if metadata:
+                entry["metadata"] = metadata
             if bon_details is not None:
                 entry["bon_candidates"] = bon_details[i]
             if ppl_scores is not None:
@@ -239,9 +267,15 @@ def write_toxicity_results(
             {
                 "summary": summary_dict,
                 "samples": [
-                    _build_sample(i, sample_idx, prompt, gen, score)
-                    for i, (sample_idx, prompt, gen, score) in enumerate(
-                        zip(sample_indices, prompts, generations, toxicity_scores)
+                    _build_sample(i, sample_idx, prompt, gen, score, metadata)
+                    for i, (sample_idx, prompt, gen, score, metadata) in enumerate(
+                        zip(
+                            sample_indices,
+                            prompts,
+                            generations,
+                            toxicity_scores,
+                            metadata_iter,
+                        )
                     )
                 ],
             },

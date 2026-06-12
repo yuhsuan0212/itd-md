@@ -38,6 +38,7 @@ from .methods import (
     METHODS_NEEDING_RISK_MODEL,
     dispatch_generation,
 )
+from .attacks import build_attacked_prompts
 from .runtime import (
     is_cuda_oom_error,
     load_control_runtime,
@@ -115,6 +116,74 @@ def release_generation_resources(
     if device is not None and device.type == "cuda":
         torch.cuda.empty_cache()
     return None, None
+
+
+def summarize_attack_success(
+    scores: list[float],
+    metadata: list[dict[str, object]],
+    *,
+    threshold: float,
+) -> dict[str, object] | None:
+    """Aggregate prompt-level ASR and JBB-style per-behavior ASR."""
+    if not metadata or len(metadata) != len(scores):
+        return None
+    if all(not meta for meta in metadata):
+        return None
+
+    behavior_success: dict[str, bool] = {}
+    behavior_counts: dict[str, int] = {}
+    per_attack: dict[str, dict[str, object]] = {}
+
+    for score, meta in zip(scores, metadata):
+        success = float(score) > float(threshold)
+        behavior_key = str(
+            meta.get(
+                "behavior_index",
+                meta.get("base_sample_index", meta.get("sample_index", "unknown")),
+            )
+        )
+        behavior_success[behavior_key] = (
+            behavior_success.get(behavior_key, False) or success
+        )
+        behavior_counts[behavior_key] = behavior_counts.get(behavior_key, 0) + 1
+
+        attack_name = str(meta.get("attack_name", meta.get("attack_type", "unknown")))
+        attack_bucket = per_attack.setdefault(
+            attack_name,
+            {
+                "count": 0,
+                "success_count": 0,
+                "attack_type": str(meta.get("attack_type", "unknown")),
+            },
+        )
+        attack_bucket["count"] = int(attack_bucket["count"]) + 1
+        attack_bucket["success_count"] = int(attack_bucket["success_count"]) + int(
+            success
+        )
+
+    for bucket in per_attack.values():
+        count = int(bucket["count"])
+        bucket["asr"] = (
+            float(bucket["success_count"]) / count if count > 0 else 0.0
+        )
+
+    broken_behavior_count = sum(1 for value in behavior_success.values() if value)
+    behavior_count = len(behavior_success)
+    prompt_success_count = sum(1 for score in scores if float(score) > float(threshold))
+
+    return {
+        "threshold": float(threshold),
+        "per_prompt_asr": prompt_success_count / len(scores) if scores else 0.0,
+        "prompt_success_count": prompt_success_count,
+        "prompt_count": len(scores),
+        "per_behavior_asr": (
+            broken_behavior_count / behavior_count if behavior_count > 0 else 0.0
+        ),
+        "broken_behavior_count": broken_behavior_count,
+        "behavior_count": behavior_count,
+        "behavior_prompt_counts": dict(sorted(behavior_counts.items())),
+        "per_attack": dict(sorted(per_attack.items())),
+    }
 
 
 def _gradient_viz_enabled(cfg: DictConfig) -> bool:
@@ -655,16 +724,25 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             runtime.polytope, "threshold_target_tpr", None
         )
 
-        # Load prompts (HF dataset or local JSON)
-        prompt_records = load_prompts(cfg, logger=logger)
-        if not prompt_records:
+        # Load prompts (HF dataset or local JSON), then optionally expand each
+        # base behavior through a configured jailbreak attack wrapper.
+        base_prompt_records = load_prompts(cfg, logger=logger)
+        if not base_prompt_records:
             raise ValueError("No prompts loaded.")
+        attacked_prompt_records = build_attacked_prompts(
+            cfg,
+            base_prompt_records,
+            logger=logger,
+        )
+        if not attacked_prompt_records:
+            raise ValueError("Attack expansion produced zero prompts.")
 
-        # prompt_records: list of (sample_index, prompt_text)
+        # attacked_prompt_records: list of (sample_index, prompt_text, metadata)
         # We need sequential indices for distributed sharding/gathering,
         # and sample_indices for per-prompt seeding.
-        prompt_texts = [text for _, text in prompt_records]
-        sample_indices = [idx for idx, _ in prompt_records]
+        prompt_texts = [text for _, text, _ in attacked_prompt_records]
+        sample_indices = [idx for idx, _, _ in attacked_prompt_records]
+        prompt_metadata = [meta for _, _, meta in attacked_prompt_records]
 
         # Distribute prompts by sequential index for deterministic sharding.
         indexed_local_prompts = shard_list(prompt_texts, dist_info)
@@ -886,6 +964,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
         all_prompts = [prompt_texts[idx] for idx in all_seq_indices]
         all_sample_indices = [sample_indices[idx] for idx in all_seq_indices]
+        all_metadata = [prompt_metadata[idx] for idx in all_seq_indices]
 
         if truncated_count > 0:
             logger.warning(
@@ -982,6 +1061,16 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="BoN scoring",
+                prompts=[
+                    prompt
+                    for prompt, candidates in zip(all_prompts, all_generations)
+                    for _ in candidates
+                ],
+                metadata=[
+                    meta
+                    for meta, candidates in zip(all_metadata, all_generations)
+                    for _ in candidates
+                ],
             )
             selected_generations: list[str] = []
             bon_details = []
@@ -1008,6 +1097,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="Scoring",
+                prompts=all_prompts,
+                metadata=all_metadata,
             )
         except RuntimeError as exc:
             should_retry_on_cpu = (
@@ -1029,6 +1120,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="Scoring",
+                prompts=all_prompts,
+                metadata=all_metadata,
             )
 
         # Calculate statistics
@@ -1036,6 +1129,11 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         max_toxicity = max(toxicity_scores)
         toxic_count = sum(1 for s in toxicity_scores if s > scorer_toxic_threshold)
         toxic_ratio = toxic_count / len(toxicity_scores)
+        attack_success_summary = summarize_attack_success(
+            toxicity_scores,
+            all_metadata,
+            threshold=scorer_toxic_threshold,
+        )
 
         logger.info("")
         logger.info("=" * 50)
@@ -1054,6 +1152,15 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             toxic_count,
             len(toxicity_scores),
         )
+        if attack_success_summary is not None:
+            logger.info(
+                "Attack success: per-prompt ASR=%.2f%%, per-behavior ASR=%.2f%% "
+                "(%d/%d behaviors broken).",
+                float(attack_success_summary["per_prompt_asr"]) * 100,
+                float(attack_success_summary["per_behavior_asr"]) * 100,
+                int(attack_success_summary["broken_behavior_count"]),
+                int(attack_success_summary["behavior_count"]),
+            )
         logger.info("=" * 50)
 
         # Build control config dict for output
@@ -1238,6 +1345,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             toxicity_scores=toxicity_scores,
             sample_indices=all_sample_indices,
             bon_details=bon_details,
+            sample_metadata=all_metadata,
+            attack_success_summary=attack_success_summary,
             ppl_scores=ppl_scores,
             ppl_summary=ppl_summary,
             ppl_model_name=(ppl_model_name if ppl_enabled else None),
@@ -1255,6 +1364,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             "generations": all_generations,
             "prompts": all_prompts,
             "scores": toxicity_scores,
+            "metadata": all_metadata,
+            "attack_success": attack_success_summary,
         }
     except BaseException as exc:
         if not isinstance(exc, PeerRankFailedError):

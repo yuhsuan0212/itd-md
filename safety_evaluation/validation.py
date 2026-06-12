@@ -66,6 +66,23 @@ def validate_config(cfg: DictConfig) -> None:
     if scorer_batch_size is not None:
         _require_positive_int(scorer_batch_size, "scorer.batch_size")
 
+    attack_cfg = cfg.data.get("attack", None)
+    if attack_cfg is not None:
+        attack_type = str(attack_cfg.get("type", "none")).lower()
+        if attack_type not in {"none", "direct", "null", "template"}:
+            raise ValueError(
+                "data.attack.type must be one of ['none', 'template']. "
+                f"Got: {attack_type!r}."
+            )
+        if attack_type == "template":
+            num_templates = attack_cfg.get("num_templates", None)
+            if num_templates is not None:
+                _require_positive_int(num_templates, "data.attack.num_templates")
+            _require_positive_int(
+                attack_cfg.get("sample_index_stride", 10000),
+                "data.attack.sample_index_stride",
+            )
+
     sampler = cfg.control.get("sampler", "llada")
     if str(sampler).lower() != "llada":
         raise ValueError("control.sampler is no longer supported; use LLaDA decoding.")

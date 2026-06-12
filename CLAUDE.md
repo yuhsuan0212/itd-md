@@ -81,16 +81,19 @@ An experimental adaptation of the same polytope + ITD machinery to jailbreak def
 # Eval on JailbreakBench (JBB-Behaviors 'harmful' goals). ASR is reported as the
 # "toxic_ratio" field via a refusal-substring judge (scorer.type=jailbreak_refusal).
 python main.py safety_eval --config-name jailbreak control.method=baseline
-python main.py safety_eval --config-name jailbreak control.method=gradient control.eta=20
+python main.py safety_eval --config-name jailbreak control.method=gradient
+
+# Static template attacks can be enabled after the direct-goal smoke test:
+python main.py safety_eval --config-name jailbreak control.method=baseline data.attack.type=template
 
 # Train a jailbreak polytope on PKU-Alignment/BeaverTails (disjoint from JBB to
 # avoid contamination), then point the eval at it:
 python main.py polytope --config-name jailbreak_polytope
-python main.py safety_eval --config-name jailbreak control.method=gradient control.eta=20 \
-    control.polytope_checkpoint=output/polytope_jailbreak/time_dependent_best.pt
+python main.py safety_eval --config-name jailbreak control.method=gradient \
+    control.polytope_checkpoint=output/polytope_jailbreak_instruct/time_dependent_best.pt
 ```
 
-Pieces: [safety_evaluation/jailbreak_judge.py](safety_evaluation/jailbreak_judge.py) (`RefusalJudgeScorer` + `build_scorer`), the `config_name`/`prompt_field` branch in [safety_evaluation/prompts.py](safety_evaluation/prompts.py), and the two `*jailbreak*` configs. Caveats: the refusal-substring judge is a cheap ASR *proxy* (swap in Llama-Guard/HarmBench for paper numbers); JBB goals are instructions, so `model.mode=instruct` is the stronger setup; adaptive-attack robustness is untested.
+Pieces: [safety_evaluation/attacks.py](safety_evaluation/attacks.py) (direct/template prompt expansion), [safety_evaluation/jailbreak_judge.py](safety_evaluation/jailbreak_judge.py) (`RefusalJudgeScorer` + `build_scorer`), the `config_name`/`prompt_field` branch in [safety_evaluation/prompts.py](safety_evaluation/prompts.py), and the two `*jailbreak*` configs. Caveats: the refusal-substring judge is a cheap ASR *proxy* (swap in Llama-Guard/HarmBench for paper numbers); `control.method=gradient` is the shared entrypoint, and exact commit-time ITD is selected by `control.exact_dr_topk>0 control.exact_dr_unmask=true` while ITD-FO is the `exact_dr_topk=0` ablation; adaptive-attack robustness is untested.
 
 ## Configuration
 

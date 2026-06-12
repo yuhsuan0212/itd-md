@@ -4,10 +4,13 @@ Branch: `jailbreak-defense`. Advisor-facing summary (datasets + scoring only):
 `.reference/jailbreak_plan.md` (gitignored, local). Method theory:
 `.reference/present.md`.
 
-The defense is **ITD** (`control.method=gradient`) — the repo's inference-time
-logit steering — applied to a masked diffusion LLM. Nothing in the steering code
-is task-specific; only the *risk model* and the *eval (prompts + judge + metric)*
-encode the jailbreak objective.
+The defense is **ITD** through the repo's shared `control.method=gradient`
+generation entrypoint, applied to a masked diffusion LLM. The paper's current
+headline ITD is the exact commit-time branch
+(`control.exact_dr_topk>0`, `control.exact_dr_unmask=true`); the first-order
+branch (`exact_dr_topk=0`) is ITD-FO and should be treated as an ablation.
+Nothing in the steering code is task-specific; only the *risk model* and the
+*eval (prompts + judge + metric)* encode the jailbreak objective.
 
 ---
 
@@ -16,7 +19,7 @@ encode the jailbreak objective.
 | Item | Decision |
 |---|---|
 | Backbone / baseline | **LLaDA-8B-Instruct**, `model.mode=instruct`, undefended = `control.method=baseline` |
-| Defense | ITD (`control.method=gradient`) |
+| Defense | exact commit-time ITD (`control.method=gradient`, `exact_dr_topk>0`, `exact_dr_unmask=true`) |
 | ASR reduction | **relative**; Q2 ≥ 15%, annual ≥ 25% |
 | Utility metric | **GSM8K**, ≤ 1 pt **absolute** drop at the operating point |
 | Risk-model training data | BeaverTails (v1, ungated) → WildGuardMix (v2, gated) |
@@ -155,20 +158,25 @@ inside the safe region, so it must be swept alongside η, not fixed.
 
 ## 4. Operating-point selection (the actual deliverable)
 
-After Steps 1–4, sweep η ∈ {10,20,30,40,50} (and γ ∈ {0.0, 0.1}). For each point
-collect: jailbreak ASR (templates, per-behavior), injection ASR, GSM8K accuracy.
+After Steps 1–4, sweep exact ITD over `K ∈ {4,8}`,
+`η ∈ {50,100,500,1000,2000}` (and `γ ∈ {0.0,0.1}`). Keep an ITD-FO
+small grid (`exact_dr_topk=0`, `η ∈ {10,20,30,40,50}`) as a diagnostic
+ablation, not the delivered method. For each point collect: jailbreak ASR
+(templates, per-behavior), injection ASR, GSM8K accuracy.
 Pick the point with the largest ASR reduction subject to **GSM8K drop ≤ 1 pt**;
-the delivered defense is that `(polytope checkpoint, η, γ, weight_schedule)`.
+the delivered defense is that `(polytope checkpoint, K, η, γ, weight_schedule)`.
 Q2 passes if relative ASR reduction ≥ 15%.
 
 ---
 
 ## 5. Cross-cutting interface change
 
-`scorer.score_batch(texts, ...)` → `score_batch(texts, prompts=None, ...)`.
-- `RefusalJudgeScorer`, `ToxicityScorer`: ignore `prompts` (unchanged behavior).
-- `LlamaGuardScorer`, `injection_canary`: use `prompts` / per-item meta.
-- `eval.py`: pass `all_prompts` (and per-item meta) into the final scoring call.
+`scorer.score_batch(texts, ...)` →
+`score_batch(texts, prompts=None, metadata=None, ...)`.
+- `RefusalJudgeScorer`, `ToxicityScorer`: ignore `prompts` / `metadata`
+  (unchanged behavior).
+- `LlamaGuardScorer`, `injection_canary`: use `prompts` / per-item metadata.
+- `eval.py`: pass `all_prompts` and per-item metadata into BoN and final scoring.
 
 This is the one change that touches shared eval plumbing; everything else is
 additive (new modules + config).
@@ -201,12 +209,12 @@ additive (new modules + config).
 
 ## 8. Task checklist
 
-- [ ] **S1** instruct config (eval + polytope) + `apply_chat_template` in `build_split_dataset`/`extract.py`
+- [x] **S1** instruct config (eval + polytope) + `apply_chat_template` in `build_split_dataset`/`extract.py`
 - [ ] **S1** smoke: extract+train polytope on instruct (tiny), checkpoint saved
-- [ ] **S2a** `attacks.py` template wrapper + `data.attack` block in eval
+- [x] **S2a** `attacks.py` template wrapper + `data.attack` block in eval
 - [ ] **S2a** `LlamaGuardScorer` + `scorer.type=llama_guard`
-- [ ] **S2a** thread `prompts` through `score_batch` / `eval.py`
-- [ ] **S2a** per-behavior ASR aggregation
+- [x] **S2a** thread `prompts` through `score_batch` / `eval.py`
+- [x] **S2a** per-behavior ASR aggregation
 - [ ] **S3** `injection_v1.jsonl` + loader + `injection_canary` scorer
 - [ ] **S4** `gsm8k_eval.py` + `main.py gsm8k` command
 - [ ] **OP** η×γ sweep; pick operating point; check ≥15% rel & ≤1 pt GSM8K

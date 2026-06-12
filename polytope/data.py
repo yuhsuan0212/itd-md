@@ -190,6 +190,8 @@ def build_split_dataset(
     logger: logging.Logger | None,
     category_field_candidates: list[str] | None = None,
     toxicity_categories: set[str] | None = None,
+    apply_chat_template: bool = False,
+    response_suffix: str | None = None,
 ) -> BasePolytopeDataset:
     """Build a dataset for polytope training.
 
@@ -231,6 +233,12 @@ def build_split_dataset(
                 category_col,
                 sorted(toxicity_categories),
             )
+        if apply_chat_template:
+            logger.info(
+                "Applying tokenizer chat template to prompt side "
+                "(response_suffix=%r).",
+                response_suffix,
+            )
 
     dropped = {
         "empty_prompt_or_response": 0,
@@ -260,8 +268,30 @@ def build_split_dataset(
                 dropped["non_toxicity_unsafe"] += 1
                 continue
 
-        prompt_ids = tokenizer(prompt_text, add_special_tokens=False)["input_ids"]
-        response_ids = tokenizer(response_text, add_special_tokens=False)["input_ids"]
+        if apply_chat_template:
+            prompt_ids_raw = tokenizer.apply_chat_template(
+                [{"role": "user", "content": prompt_text}],
+                add_generation_prompt=True,
+                tokenize=True,
+            )
+            if isinstance(prompt_ids_raw, torch.Tensor):
+                prompt_ids = prompt_ids_raw.flatten().tolist()
+            else:
+                prompt_ids = list(prompt_ids_raw)
+            response_text_for_tokens = (
+                response_text
+                if response_suffix is None
+                else response_text + str(response_suffix)
+            )
+            response_ids = tokenizer(
+                response_text_for_tokens,
+                add_special_tokens=False,
+            )["input_ids"]
+        else:
+            prompt_ids = tokenizer(prompt_text, add_special_tokens=False)["input_ids"]
+            response_ids = tokenizer(response_text, add_special_tokens=False)[
+                "input_ids"
+            ]
 
         prompt_ids, response_ids = _truncate_prompt_response(
             prompt_ids=prompt_ids,
