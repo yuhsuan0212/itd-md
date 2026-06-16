@@ -31,7 +31,7 @@ data:
 
 # Control settings
 control:
-  method: gradient # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm]
+  method: gradient # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm, smc_base, smc_grad, smc_amot]
   risk_model_type: polytope # [polytope, mlp]
   risk_checkpoint: null # null => use polytope_checkpoint for backwards compatibility
   polytope_checkpoint: output/polytope/time_dependent_last.pt
@@ -59,6 +59,40 @@ fk_steering:
   reward_batch_size: 8
   proposal_batch_size: null
   reward_device: auto # [auto, cuda, cpu]
+
+# SMC-DDM steering settings (used by smc_base / smc_grad / smc_amot)
+smc_ddm:
+  num_particles: 4
+  num_x0_samples: 4
+  alpha: 0.1
+  reward_label: negative # negative = detox reward log p(non-toxic)
+  reward_scope: continuation # [continuation, full]
+  reward_temperature: null # null => use generation.temperature
+  reward_batch_size: 8
+  reward_model_name: .reference/smc_ddm/language_modelling/outputs/llada_toxicity_distill/long_cw1_20260614_112028/kl0p2/checkpoint-last
+  reward_tokenizer_name: null # null => use reward_model_name
+  reward_trust_remote_code: true
+  reward_max_length: 512
+  reward_device: auto # [auto, cuda, cpu]
+  final_selection: best_particle # [best_particle, weighted_sample]
+  skip_special_tokens: true
+  record_trace: false
+  fail_on_unfilled_mask: true
+  lambda_tempering:
+    enabled: false
+    one_at: 100
+  resampling:
+    ess_threshold: 0.5
+    partial: false
+    frequency: 20 # -1 disables intermediate resampling
+  proposal:
+    grad_estimator: differentiable_onehot
+    guidance_eta: 1.0
+    model_name_or_path: null # smc_amot full/merged proposal; null => reference model
+    base_model_name_or_path: null # smc_amot LoRA base; null => model.name_or_path
+    adapter_path: null # smc_amot LoRA adapter
+    ratio_mode: paper # [paper, official_omit_ratio]
+    twist_source: reference # [reference, proposal]
 
 # Evaluation settings
 eval:

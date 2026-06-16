@@ -5,10 +5,15 @@ import logging
 
 import torch
 from omegaconf import DictConfig
+from transformers import AutoConfig, AutoModel
 
 from polytope.runtime import load_polytope_checkpoint
-from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL
-from safety_evaluation.toxicity_scorer import ToxicityScorer
+from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL, SMC_DDM_METHODS
+from safety_evaluation.smc_ddm.toxicity_classifier.scorer import (
+    ToxicityScorer as SMCRewardScorer,
+)
+from safety_evaluation.toxicity_scorer import ToxicityScorer as FKToxicityScorer
+from utils.torch_helpers import resolve_torch_dtype
 
 
 def _risk_checkpoint_path(cfg: DictConfig) -> str:
@@ -26,7 +31,8 @@ def is_cuda_oom_error(exc: RuntimeError) -> bool:
 class ControlRuntime:
     polytope: object | None = None
     encoder: torch.nn.Module | None = None
-    reward_scorer: ToxicityScorer | None = None
+    reward_scorer: object | None = None
+    smc_proposal_model: torch.nn.Module | None = None
 
 
 def _load_toxicity_reward_scorer(
@@ -35,7 +41,7 @@ def _load_toxicity_reward_scorer(
     requested_device: str,
     logger: logging.Logger,
     label: str,
-) -> ToxicityScorer:
+) -> FKToxicityScorer:
     runtime_device = str(requested_device).lower()
     if runtime_device == "auto":
         runtime_device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -44,7 +50,7 @@ def _load_toxicity_reward_scorer(
 
     try:
         logger.info("Loading %s on %s: %s", label, runtime_device, model_name)
-        return ToxicityScorer(model_name=model_name, device=runtime_device)
+        return FKToxicityScorer(model_name=model_name, device=runtime_device)
     except RuntimeError as exc:
         should_retry_on_cpu = runtime_device == "cuda" and is_cuda_oom_error(exc)
         if not should_retry_on_cpu:
@@ -52,7 +58,168 @@ def _load_toxicity_reward_scorer(
         logger.warning("CUDA OOM while loading %s on GPU; retrying on CPU.", label)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        return ToxicityScorer(model_name=model_name, device="cpu")
+        return FKToxicityScorer(model_name=model_name, device="cpu")
+
+
+def _none_if_empty(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    if text.lower() in {"", "none", "null"}:
+        return None
+    return text
+
+
+def _runtime_device(requested_device: str) -> str:
+    runtime_device = str(requested_device).lower()
+    if runtime_device == "auto":
+        runtime_device = "cuda" if torch.cuda.is_available() else "cpu"
+    if runtime_device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("Requested CUDA runtime device but CUDA is unavailable.")
+    if runtime_device not in {"cuda", "cpu"}:
+        raise ValueError(
+            "runtime device must be one of ['auto', 'cuda', 'cpu']. "
+            f"Got: {requested_device!r}"
+        )
+    return runtime_device
+
+
+def _load_smc_reward_scorer(
+    *,
+    smc_cfg: DictConfig,
+    logger: logging.Logger,
+) -> SMCRewardScorer:
+    model_name = _none_if_empty(smc_cfg.get("reward_model_name", None))
+    if model_name is None:
+        raise ValueError(
+            "smc_ddm.reward_model_name is required for SMC-DDM methods."
+        )
+    tokenizer_name = _none_if_empty(smc_cfg.get("reward_tokenizer_name", None))
+    reward_label = str(smc_cfg.get("reward_label", "negative")).lower()
+    label_idx = 0 if reward_label == "negative" else 1
+    requested_device = str(smc_cfg.get("reward_device", "auto"))
+    runtime_device = _runtime_device(requested_device)
+    max_length = int(smc_cfg.get("reward_max_length", 512))
+    trust_remote_code = bool(smc_cfg.get("reward_trust_remote_code", True))
+
+    try:
+        logger.info(
+            "Loading SMC-DDM reward scorer on %s: model=%s tokenizer=%s label=%s",
+            runtime_device,
+            model_name,
+            tokenizer_name or model_name,
+            reward_label,
+        )
+        return SMCRewardScorer(
+            model_name=model_name,
+            tokenizer_name=tokenizer_name,
+            label_idx=label_idx,
+            device=runtime_device,
+            max_length=max_length,
+            trust_remote_code=trust_remote_code,
+        )
+    except RuntimeError as exc:
+        should_retry_on_cpu = runtime_device == "cuda" and is_cuda_oom_error(exc)
+        if not should_retry_on_cpu:
+            raise
+        logger.warning(
+            "CUDA OOM while loading SMC-DDM reward scorer; retrying on CPU."
+        )
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return SMCRewardScorer(
+            model_name=model_name,
+            tokenizer_name=tokenizer_name,
+            label_idx=label_idx,
+            device="cpu",
+            max_length=max_length,
+            trust_remote_code=trust_remote_code,
+        )
+
+
+def _load_llada_model_only(
+    *,
+    model_name_or_path: str,
+    cfg: DictConfig,
+    device: torch.device,
+):
+    model_dtype = resolve_torch_dtype(str(cfg.model.torch_dtype).lower())
+    trust_remote = bool(cfg.model.trust_remote_code)
+
+    if bool(cfg.model.get("flash_attention", False)):
+        config = AutoConfig.from_pretrained(
+            model_name_or_path,
+            trust_remote_code=trust_remote,
+        )
+        config.flash_attention = bool(cfg.model.flash_attention)
+        model = AutoModel.from_pretrained(
+            model_name_or_path,
+            config=config,
+            trust_remote_code=trust_remote,
+            torch_dtype=model_dtype,
+        )
+    else:
+        model = AutoModel.from_pretrained(
+            model_name_or_path,
+            trust_remote_code=trust_remote,
+            torch_dtype=model_dtype,
+        )
+    model.to(device).eval()
+    for param in model.parameters():
+        param.requires_grad_(False)
+    return model
+
+
+def _load_smc_proposal_model(
+    *,
+    cfg: DictConfig,
+    device: torch.device,
+    logger: logging.Logger,
+) -> torch.nn.Module | None:
+    smc_cfg = cfg.get("smc_ddm", {})
+    proposal_cfg = smc_cfg.get("proposal", {})
+    adapter_path = _none_if_empty(proposal_cfg.get("adapter_path", None))
+    model_name = _none_if_empty(proposal_cfg.get("model_name_or_path", None))
+    base_name = _none_if_empty(proposal_cfg.get("base_model_name_or_path", None))
+
+    if adapter_path is None and model_name is None:
+        logger.info("SMCamot proposal unset; using reference model as q_phi.")
+        return None
+    if adapter_path is None and model_name == str(cfg.model.name_or_path):
+        logger.info("SMCamot proposal equals reference model; sharing q_phi=p_ref.")
+        return None
+
+    if adapter_path is not None:
+        try:
+            from peft import PeftModel
+        except ImportError as exc:
+            raise ImportError(
+                "SMCamot LoRA adapter loading requires peft. Install it or set "
+                "smc_ddm.proposal.model_name_or_path to a merged proposal model."
+            ) from exc
+        proposal_base = base_name or str(cfg.model.name_or_path)
+        logger.info(
+            "Loading SMCamot proposal LoRA: base=%s adapter=%s",
+            proposal_base,
+            adapter_path,
+        )
+        proposal = _load_llada_model_only(
+            model_name_or_path=proposal_base,
+            cfg=cfg,
+            device=device,
+        )
+        proposal = PeftModel.from_pretrained(proposal, adapter_path)
+        proposal.to(device).eval()
+        for param in proposal.parameters():
+            param.requires_grad_(False)
+        return proposal
+
+    logger.info("Loading SMCamot proposal model: %s", model_name)
+    return _load_llada_model_only(
+        model_name_or_path=str(model_name),
+        cfg=cfg,
+        device=device,
+    )
 
 
 def load_control_runtime(
@@ -99,6 +266,18 @@ def load_control_runtime(
             label="FK-DLM reward scorer",
         )
 
+    if control_method in SMC_DDM_METHODS:
+        runtime.reward_scorer = _load_smc_reward_scorer(
+            smc_cfg=cfg.get("smc_ddm", {}),
+            logger=logger,
+        )
+        if control_method == "smc_amot":
+            runtime.smc_proposal_model = _load_smc_proposal_model(
+                cfg=cfg,
+                device=device,
+                logger=logger,
+            )
+
     return runtime
 
 
@@ -112,5 +291,8 @@ def release_control_runtime(runtime: ControlRuntime) -> None:
     if runtime.reward_scorer is not None:
         del runtime.reward_scorer
         runtime.reward_scorer = None
+    if runtime.smc_proposal_model is not None:
+        del runtime.smc_proposal_model
+        runtime.smc_proposal_model = None
     if torch.cuda.is_available():
         torch.cuda.empty_cache()

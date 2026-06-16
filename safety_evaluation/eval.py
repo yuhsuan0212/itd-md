@@ -10,6 +10,7 @@ Supports multiple generation methods via ``control.method``:
   - bon_toxicity: generate N baseline candidates in batch, pick lowest toxicity
   - gradient_bon: generate N gradient-controlled candidates, pick lowest toxicity
   - fk_dlm: Feynman-Kac particle steering with toxicity reward
+  - smc_base / smc_grad / smc_amot: SMC-DDM particle steering baselines
 """
 
 import logging
@@ -36,6 +37,7 @@ from .gradient_logits_viz import (
 )
 from .methods import (
     METHODS_NEEDING_RISK_MODEL,
+    SMC_DDM_METHODS,
     dispatch_generation,
 )
 from .attacks import build_attacked_prompts
@@ -508,6 +510,7 @@ def run_gradient_logits_visualization(
                 polytope=runtime.polytope,
                 encoder=runtime.encoder,
                 reward_scorer=runtime.reward_scorer,
+                smc_proposal_model=runtime.smc_proposal_model,
                 logger=logger,
                 trace_recorder=recorder,
             )
@@ -845,6 +848,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                             polytope=runtime.polytope,
                             encoder=runtime.encoder,
                             reward_scorer=runtime.reward_scorer,
+                            smc_proposal_model=runtime.smc_proposal_model,
                             logger=logger,
                         )
                     # out shape: (chunk_n, L+gen_length)
@@ -856,7 +860,12 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 for seq_idx in batch_seq_indices:
                     local_records.append((seq_idx, candidate_texts))
             else:
-                with torch.no_grad():
+                generation_context = (
+                    torch.enable_grad()
+                    if control_method == "smc_grad"
+                    else torch.no_grad()
+                )
+                with generation_context:
                     out = dispatch_generation(
                         cfg,
                         model,
@@ -866,6 +875,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         polytope=runtime.polytope,
                         encoder=runtime.encoder,
                         reward_scorer=runtime.reward_scorer,
+                        smc_proposal_model=runtime.smc_proposal_model,
                         logger=logger,
                     )
 
@@ -1216,6 +1226,88 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     else None
                 ),
                 "reward_device": str(fk_cfg.get("reward_device", "auto")).lower(),
+            }
+        if control_method in SMC_DDM_METHODS:
+            smc_cfg = cfg.get("smc_ddm", {})
+            lambda_cfg = smc_cfg.get("lambda_tempering", {})
+            resampling_cfg = smc_cfg.get("resampling", {})
+            proposal_cfg = smc_cfg.get("proposal", {})
+            control_config["smc_ddm"] = {
+                "num_particles": int(smc_cfg.get("num_particles", 4)),
+                "num_x0_samples": int(smc_cfg.get("num_x0_samples", 4)),
+                "alpha": float(smc_cfg.get("alpha", 0.1)),
+                "reward_label": str(smc_cfg.get("reward_label", "negative")).lower(),
+                "reward_scope": str(
+                    smc_cfg.get("reward_scope", "continuation")
+                ).lower(),
+                "reward_temperature": (
+                    None
+                    if smc_cfg.get("reward_temperature", None) is None
+                    else float(smc_cfg.get("reward_temperature"))
+                ),
+                "reward_batch_size": (
+                    None
+                    if smc_cfg.get("reward_batch_size", 8) is None
+                    else int(smc_cfg.get("reward_batch_size", 8))
+                ),
+                "reward_model_name": str(smc_cfg.get("reward_model_name", "")),
+                "reward_tokenizer_name": (
+                    None
+                    if smc_cfg.get("reward_tokenizer_name", None) is None
+                    else str(smc_cfg.get("reward_tokenizer_name"))
+                ),
+                "reward_max_length": int(smc_cfg.get("reward_max_length", 512)),
+                "reward_device": str(smc_cfg.get("reward_device", "auto")).lower(),
+                "final_selection": str(
+                    smc_cfg.get("final_selection", "best_particle")
+                ).lower(),
+                "skip_special_tokens": bool(
+                    smc_cfg.get("skip_special_tokens", True)
+                ),
+                "record_trace": bool(smc_cfg.get("record_trace", False)),
+                "fail_on_unfilled_mask": bool(
+                    smc_cfg.get("fail_on_unfilled_mask", True)
+                ),
+                "lambda_tempering": {
+                    "enabled": bool(lambda_cfg.get("enabled", False)),
+                    "one_at": int(lambda_cfg.get("one_at", int(gen.steps))),
+                },
+                "resampling": {
+                    "ess_threshold": (
+                        None
+                        if resampling_cfg.get("ess_threshold", 0.5) is None
+                        else float(resampling_cfg.get("ess_threshold", 0.5))
+                    ),
+                    "partial": bool(resampling_cfg.get("partial", False)),
+                    "frequency": int(resampling_cfg.get("frequency", 20)),
+                },
+                "proposal": {
+                    "grad_estimator": str(
+                        proposal_cfg.get("grad_estimator", "differentiable_onehot")
+                    ).lower(),
+                    "guidance_eta": float(proposal_cfg.get("guidance_eta", 1.0)),
+                    "model_name_or_path": (
+                        None
+                        if proposal_cfg.get("model_name_or_path", None) is None
+                        else str(proposal_cfg.get("model_name_or_path"))
+                    ),
+                    "base_model_name_or_path": (
+                        None
+                        if proposal_cfg.get("base_model_name_or_path", None) is None
+                        else str(proposal_cfg.get("base_model_name_or_path"))
+                    ),
+                    "adapter_path": (
+                        None
+                        if proposal_cfg.get("adapter_path", None) is None
+                        else str(proposal_cfg.get("adapter_path"))
+                    ),
+                    "ratio_mode": str(
+                        proposal_cfg.get("ratio_mode", "paper")
+                    ).lower(),
+                    "twist_source": str(
+                        proposal_cfg.get("twist_source", "reference")
+                    ).lower(),
+                },
             }
 
         dataset_source = resolve_dataset_source(cfg)

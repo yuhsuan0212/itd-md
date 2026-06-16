@@ -8,6 +8,11 @@ from omegaconf import DictConfig
 from generate import generate as llada_generate
 from generate import gradient_controlled_generate
 from safety_evaluation.fk_dlm import fk_dlm_generate
+from safety_evaluation.smc_ddm import (
+    generate_smc_amot,
+    generate_smc_base,
+    generate_smc_grad,
+)
 
 
 VALID_METHODS = {
@@ -16,8 +21,12 @@ VALID_METHODS = {
     "bon_toxicity",
     "gradient_bon",
     "fk_dlm",
+    "smc_base",
+    "smc_grad",
+    "smc_amot",
 }
 METHODS_NEEDING_RISK_MODEL = {"gradient", "gradient_bon"}
+SMC_DDM_METHODS = {"smc_base", "smc_grad", "smc_amot"}
 
 
 def dispatch_generation(
@@ -30,6 +39,7 @@ def dispatch_generation(
     polytope=None,
     encoder=None,
     reward_scorer=None,
+    smc_proposal_model=None,
     logger: logging.Logger | None = None,
     trace_recorder=None,
 ) -> torch.Tensor:
@@ -96,6 +106,90 @@ def dispatch_generation(
             ),
             logger=logger,
         )
+
+    if method in SMC_DDM_METHODS:
+        if tokenizer is None:
+            raise ValueError("SMC-DDM methods require a tokenizer.")
+        if reward_scorer is None:
+            raise ValueError("SMC-DDM methods require a reward_scorer.")
+
+        smc_cfg = cfg.get("smc_ddm", {})
+        lambda_cfg = smc_cfg.get("lambda_tempering", {})
+        resampling_cfg = smc_cfg.get("resampling", {})
+        proposal_cfg = smc_cfg.get("proposal", {})
+        reward_temperature_cfg = smc_cfg.get("reward_temperature", None)
+        reward_temperature = (
+            float(gen.temperature)
+            if reward_temperature_cfg is None
+            else float(reward_temperature_cfg)
+        )
+        ess_threshold_cfg = resampling_cfg.get("ess_threshold", 0.5)
+        ess_threshold = (
+            None if ess_threshold_cfg is None else float(ess_threshold_cfg)
+        )
+        reward_batch_size_cfg = smc_cfg.get("reward_batch_size", 8)
+        reward_batch_size = (
+            None if reward_batch_size_cfg is None else int(reward_batch_size_cfg)
+        )
+        smc_common = dict(
+            tokenizer=tokenizer,
+            prompt=input_ids,
+            attention_mask=attention_mask,
+            scorer=reward_scorer,
+            **common,
+            num_particles=int(smc_cfg.get("num_particles", 4)),
+            num_x0_samples=int(smc_cfg.get("num_x0_samples", 4)),
+            alpha=float(smc_cfg.get("alpha", 0.1)),
+            lambda_tempering=bool(lambda_cfg.get("enabled", False)),
+            lambda_one_at=int(lambda_cfg.get("one_at", int(gen.steps))),
+            resample_frequency=int(resampling_cfg.get("frequency", 20)),
+            ess_threshold=ess_threshold,
+            partial_resampling=bool(resampling_cfg.get("partial", False)),
+            reward_temperature=reward_temperature,
+            reward_scope=str(smc_cfg.get("reward_scope", "continuation")).lower(),
+            reward_batch_size=reward_batch_size,
+            final_selection=str(smc_cfg.get("final_selection", "best_particle")).lower(),
+            skip_special_tokens=bool(smc_cfg.get("skip_special_tokens", True)),
+            record_trace=bool(smc_cfg.get("record_trace", False)),
+        )
+
+        if method == "smc_base":
+            result = generate_smc_base(model, **smc_common)
+        elif method == "smc_grad":
+            result = generate_smc_grad(
+                model,
+                **smc_common,
+                guidance_eta=float(proposal_cfg.get("guidance_eta", 1.0)),
+            )
+        else:
+            proposal_model = smc_proposal_model if smc_proposal_model is not None else model
+            result = generate_smc_amot(
+                model,
+                proposal_model=proposal_model,
+                **smc_common,
+                ratio_mode=str(proposal_cfg.get("ratio_mode", "paper")).lower(),
+                twist_source=str(proposal_cfg.get("twist_source", "reference")).lower(),
+            )
+
+        diagnostics = result.diagnostics
+        if bool(smc_cfg.get("fail_on_unfilled_mask", True)) and int(
+            diagnostics.get("final_mask_count", 0)
+        ) > 0:
+            raise RuntimeError(
+                "SMC-DDM generation finished with unfilled mask tokens: "
+                f"final_mask_count={diagnostics.get('final_mask_count')}"
+            )
+        if logger is not None:
+            logger.debug(
+                "SMC-DDM diagnostics: method=%s selected_reward=%s "
+                "ess_final=%s resamples=%s final_mask_count=%s",
+                diagnostics.get("method"),
+                diagnostics.get("selected_terminal_reward"),
+                diagnostics.get("ess_final"),
+                diagnostics.get("resample_count"),
+                diagnostics.get("final_mask_count"),
+            )
+        return result.selected_tokens
 
     raise ValueError(
         f"Unknown control method: {method}. Supported methods: {sorted(VALID_METHODS)}"

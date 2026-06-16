@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from omegaconf import DictConfig
 
-from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL, VALID_METHODS
+from safety_evaluation.methods import (
+    METHODS_NEEDING_RISK_MODEL,
+    SMC_DDM_METHODS,
+    VALID_METHODS,
+)
 
 
 def _require_positive_int(value, name: str) -> int:
@@ -102,6 +106,10 @@ def validate_config(cfg: DictConfig) -> None:
     if method == "fk_dlm" and model_mode != "base":
         raise ValueError(
             "control.method='fk_dlm' currently supports model.mode='base' only."
+        )
+    if method in SMC_DDM_METHODS and model_mode != "base":
+        raise ValueError(
+            f"control.method='{method}' currently supports model.mode='base' only."
         )
 
     if method in METHODS_NEEDING_RISK_MODEL:
@@ -234,4 +242,129 @@ def validate_config(cfg: DictConfig) -> None:
             raise ValueError(
                 "fk_steering.reward_device must be one of ['auto', 'cuda', 'cpu']. "
                 f"Got: {reward_device!r}"
+            )
+
+    if method in SMC_DDM_METHODS:
+        if int(cfg.eval.batch_size) != 1:
+            raise ValueError(
+                f"control.method='{method}' requires eval.batch_size=1 because "
+                "the SMC-DDM particle kernels process one prompt at a time."
+            )
+        smc_cfg = cfg.get("smc_ddm", None)
+        if smc_cfg is None:
+            raise ValueError(
+                f"smc_ddm config is required when control.method='{method}'."
+            )
+        reward_model_name = smc_cfg.get("reward_model_name", None)
+        if reward_model_name is None or str(reward_model_name).lower() == "null":
+            raise ValueError(
+                f"smc_ddm.reward_model_name is required when control.method='{method}'."
+            )
+        _require_positive_int(
+            smc_cfg.get("num_particles", 4),
+            "smc_ddm.num_particles",
+        )
+        _require_positive_int(
+            smc_cfg.get("num_x0_samples", 4),
+            "smc_ddm.num_x0_samples",
+        )
+        _require_positive_float(smc_cfg.get("alpha", 0.1), "smc_ddm.alpha")
+        reward_label = str(smc_cfg.get("reward_label", "negative")).lower()
+        if reward_label not in {"negative", "positive"}:
+            raise ValueError(
+                "smc_ddm.reward_label must be one of ['negative', 'positive']. "
+                f"Got: {reward_label!r}"
+            )
+        reward_scope = str(smc_cfg.get("reward_scope", "continuation")).lower()
+        if reward_scope not in {"continuation", "full"}:
+            raise ValueError(
+                "smc_ddm.reward_scope must be one of ['continuation', 'full']. "
+                f"Got: {reward_scope!r}"
+            )
+        reward_temperature = smc_cfg.get("reward_temperature", None)
+        effective_reward_temperature = (
+            float(cfg.generation.temperature)
+            if reward_temperature is None
+            else float(reward_temperature)
+        )
+        if effective_reward_temperature < 0:
+            raise ValueError(
+                "smc_ddm.reward_temperature must be >= 0 when set. "
+                f"Got: {effective_reward_temperature}"
+            )
+        if method == "smc_grad" and effective_reward_temperature <= 0:
+            raise ValueError(
+                "control.method='smc_grad' requires positive reward temperature "
+                "for differentiable Gumbel-softmax guidance."
+            )
+        reward_batch_size = smc_cfg.get("reward_batch_size", 8)
+        if reward_batch_size is not None:
+            _require_positive_int(
+                reward_batch_size,
+                "smc_ddm.reward_batch_size",
+            )
+        _require_positive_int(
+            smc_cfg.get("reward_max_length", 512),
+            "smc_ddm.reward_max_length",
+        )
+        reward_device = str(smc_cfg.get("reward_device", "auto")).lower()
+        if reward_device not in {"auto", "cuda", "cpu"}:
+            raise ValueError(
+                "smc_ddm.reward_device must be one of ['auto', 'cuda', 'cpu']. "
+                f"Got: {reward_device!r}"
+            )
+        final_selection = str(smc_cfg.get("final_selection", "best_particle")).lower()
+        if final_selection not in {"best_particle", "weighted_sample"}:
+            raise ValueError(
+                "smc_ddm.final_selection must be one of "
+                "['best_particle', 'weighted_sample']. "
+                f"Got: {final_selection!r}"
+            )
+
+        lambda_cfg = smc_cfg.get("lambda_tempering", {})
+        _require_positive_int(
+            lambda_cfg.get("one_at", int(cfg.generation.steps)),
+            "smc_ddm.lambda_tempering.one_at",
+        )
+
+        resampling_cfg = smc_cfg.get("resampling", {})
+        resample_frequency = int(resampling_cfg.get("frequency", 20))
+        if resample_frequency != -1 and resample_frequency <= 0:
+            raise ValueError(
+                "smc_ddm.resampling.frequency must be -1 or > 0. "
+                f"Got: {resample_frequency}"
+            )
+        ess_threshold = resampling_cfg.get("ess_threshold", 0.5)
+        if ess_threshold is not None and float(ess_threshold) <= 0:
+            raise ValueError(
+                "smc_ddm.resampling.ess_threshold must be > 0 or null. "
+                f"Got: {ess_threshold}"
+            )
+
+        proposal_cfg = smc_cfg.get("proposal", {})
+        grad_estimator = str(
+            proposal_cfg.get("grad_estimator", "differentiable_onehot")
+        ).lower()
+        if grad_estimator != "differentiable_onehot":
+            raise ValueError(
+                "smc_ddm.proposal.grad_estimator must be 'differentiable_onehot'. "
+                f"Got: {grad_estimator!r}"
+            )
+        _require_positive_float(
+            proposal_cfg.get("guidance_eta", 1.0),
+            "smc_ddm.proposal.guidance_eta",
+        )
+        ratio_mode = str(proposal_cfg.get("ratio_mode", "paper")).lower()
+        if ratio_mode not in {"paper", "official_omit_ratio"}:
+            raise ValueError(
+                "smc_ddm.proposal.ratio_mode must be one of "
+                "['paper', 'official_omit_ratio']. "
+                f"Got: {ratio_mode!r}"
+            )
+        twist_source = str(proposal_cfg.get("twist_source", "reference")).lower()
+        if twist_source not in {"reference", "proposal"}:
+            raise ValueError(
+                "smc_ddm.proposal.twist_source must be one of "
+                "['reference', 'proposal']. "
+                f"Got: {twist_source!r}"
             )
