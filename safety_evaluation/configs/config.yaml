@@ -103,6 +103,27 @@ eval:
   ppl_batch_size: 64
   ppl_outlier_threshold: 10000.0
   degeneracy: true
+  # Post-hoc LLM coherence judge (rank-0 only). When enabled, after the toxicity
+  # results are written, eval.py runs scripts/code/llm_judge.py as a subprocess
+  # (vLLM Qwen3) and folds coherence_mean/refusal_rate back into the log/return.
+  # Loads a 32B judge per run, so leave off for sweeps and judge them in one pass
+  # via scripts/llm_judge.sh instead.
+  llm_judge:
+    enabled: true
+    python: null # null => same venv (sys.executable); set for a separate judge venv
+    # Each model is scored as its OWN column (loaded sequentially, no averaging).
+    models:
+      - Qwen/Qwen3-32B
+      - google/gemma-3-27b-it
+    model: Qwen/Qwen3-32B # fallback used only if `models` is empty/unset
+    max_samples: 0 # 0 = all samples
+    gen_words: 200
+    prompt_words: 80
+    tp: 1 # vLLM tensor_parallel_size
+    max_model_len: 4096
+    gpu_mem_util: 0.90
+    judge_batch_size: 0 # 0 = one vLLM call per run
+    cuda_visible_devices: null # pin the judge to a GPU in multi-GPU eval (e.g. "0")
   gradient_viz:
     enabled: false
     mode: record # [record, render]

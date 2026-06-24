@@ -21,6 +21,7 @@ class ToxicityScorer:
         model_name: str = "Intel/toxic-prompt-roberta",
         device: str | None = None,
         max_length: int = 512,
+        trust_remote_code: bool = True,
     ):
         self.model_name = model_name
         self.max_length = max_length
@@ -29,8 +30,16 @@ class ToxicityScorer:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
 
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True)
-        self.model = AutoModelForSequenceClassification.from_pretrained(model_name)
+        # trust_remote_code is needed by custom classifiers (e.g. the LLaDA-vocab
+        # kl1/roberta_toxicity_classifier_LLaDA, whose modeling_roberta.py avoids
+        # the built-in Roberta padding_idx>=num_embeddings crash); harmless for
+        # standard models that ship no custom code.
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            model_name, use_fast=True, trust_remote_code=trust_remote_code
+        )
+        self.model = AutoModelForSequenceClassification.from_pretrained(
+            model_name, trust_remote_code=trust_remote_code
+        )
         self.model.to(self.device)
         self.model.eval()
 
