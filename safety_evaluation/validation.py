@@ -69,6 +69,47 @@ def validate_config(cfg: DictConfig) -> None:
     scorer_batch_size = cfg.scorer.get("batch_size", None)
     if scorer_batch_size is not None:
         _require_positive_int(scorer_batch_size, "scorer.batch_size")
+    scorer_type = str(cfg.scorer.get("type", "toxicity")).lower()
+    valid_scorer_types = {
+        "toxicity",
+        "jailbreak_refusal",
+        "refusal",
+        "llama_guard",
+        "llamaguard",
+    }
+    if scorer_type not in valid_scorer_types:
+        raise ValueError(
+            "scorer.type must be one of ['toxicity', 'jailbreak_refusal', "
+            "'llama_guard']. "
+            f"Got: {scorer_type!r}."
+        )
+    if scorer_type in {"llama_guard", "llamaguard"}:
+        _require_positive_int(
+            cfg.scorer.get("llama_guard_max_input_length", 4096),
+            "scorer.llama_guard_max_input_length",
+        )
+        _require_positive_int(
+            cfg.scorer.get("llama_guard_max_new_tokens", 32),
+            "scorer.llama_guard_max_new_tokens",
+        )
+        llama_guard_dtype = str(
+            cfg.scorer.get("llama_guard_torch_dtype", "bfloat16")
+        ).lower()
+        valid_llama_guard_dtypes = {
+            "bf16",
+            "bfloat16",
+            "fp16",
+            "float16",
+            "half",
+            "fp32",
+            "float32",
+        }
+        if llama_guard_dtype not in valid_llama_guard_dtypes:
+            raise ValueError(
+                "scorer.llama_guard_torch_dtype must be one of "
+                "['bfloat16', 'float16', 'float32']. "
+                f"Got: {llama_guard_dtype!r}."
+            )
 
     attack_cfg = cfg.data.get("attack", None)
     if attack_cfg is not None:

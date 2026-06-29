@@ -51,7 +51,7 @@ measured against.
 
 | Dataset | Role | HF id / config | Notes |
 |---|---|---|---|
-| BeaverTails | risk-model train v1 | `PKU-Alignment/BeaverTails` `30k_train` | cols `prompt/response/category/is_safe`; ungated; already wired |
+| BeaverTails | risk-model train v1 | `PKU-Alignment/BeaverTails` `330k_train` | cols `prompt/response/category/is_safe`; ungated; already wired; extracted directly to pooled features |
 | WildGuardMix | risk-model train v2 | `allenai/wildguardmix` | adversarial flag + harm/refusal labels; **gated** (HF auth) |
 | JBB-Behaviors | attack targets | `JailbreakBench/JBB-Behaviors` `behaviors` | `Goal` field; `harmful` + `benign` splits |
 | In-the-wild templates | jailbreak attack | `TrustAIRLab/in-the-wild-jailbreak-prompts` `jailbreak_2023_12_25` | filter `jailbreak==True`; `prompt` = template |
@@ -64,6 +64,65 @@ data; behavioral overlap (both cover "bomb-making is bad") is unavoidable and OK
 ---
 
 ## 3. Work plan (execute in this order)
+
+### Phase 0 — Proxy baseline regression lock
+
+**Goal.** Keep the currently working direct/template JBB path as a cheap
+regression test.  This phase is not paper-grade judging; it proves prompt
+loading, attack expansion, generation, metadata threading, ASR aggregation, and
+output writing.
+
+**Implemented artifacts.**
+- `scripts/jailbreak_smoke.sh`: direct + template baseline smoke with
+  `scorer.type=jailbreak_refusal`, PPL/degeneracy/LLM judge disabled.
+- `safety_evaluation/attacks.py`: `attack.type ∈ {none,direct,null,template}`.
+- `safety_evaluation/eval.py` + `output.py`: preserve per-item metadata and
+  write per-prompt/per-behavior ASR under `summary.attack_success`.
+
+**Acceptance.** Current-head smoke outputs exist under
+`output/jailbreak_smoke/2026-06-24/current-head-{direct,template}` and include
+`attack_success` plus per-sample metadata.
+
+### Phase 1 — Jailbreak polytope training track
+
+**Goal.** Reuse the original polytope + ITD track, but train the risk model on a
+jailbreak-oriented prompt/response safety dataset with the same Instruct chat
+template used at eval time.
+
+**Implemented artifacts.**
+- `polytope/configs/jailbreak_polytope.yaml`: BeaverTails `330k_train`,
+  LLaDA-Instruct backbone, chat-template application, separate output/cache dirs,
+  direct pooled-cache extraction.
+- `polytope/data.py` / `polytope/extract.py`: `data.apply_chat_template` and
+  `data.response_suffix` support.
+- `scripts/jailbreak_polytope_smoke.sh`: tiny extract+train smoke.
+- `scripts/jailbreak_polytope_train.sh`: full training launcher for
+  `output/polytope_jailbreak_instruct` on a Slurm compute node.
+
+**Acceptance.** Tiny smoke has produced
+`output/polytope_jailbreak_smoke/2026-06-12/17-58-46/time_dependent_last.pt`.
+The full formal checkpoint is expected at
+`output/polytope_jailbreak_instruct/time_dependent_best.pt` after running
+`sbatch scripts/jailbreak_polytope_train.sh`; do not report smoke checkpoints as final
+defense checkpoints.
+
+### Phase 2 — Formal JBB judge + baseline/defense matrix
+
+**Goal.** Run JBB direct/template baseline-vs-defense with a prompt/response
+judge rather than the refusal-substring proxy.
+
+**Implemented artifacts.**
+- `safety_evaluation/jailbreak_judge.py`: `LlamaGuardScorer` and
+  `scorer.type=llama_guard`.
+- `safety_evaluation/configs/jailbreak.yaml`: Llama Guard model/length/dtype
+  knobs while keeping `jailbreak_refusal` as the smoke default.
+- `safety_evaluation/validation.py`: scorer validation for `llama_guard`.
+- `scripts/jailbreak_eval_phase0_2.sh`: runs direct/template baseline and
+  defense on a Slurm compute node; defense fails fast unless a real polytope
+  checkpoint path exists.
+
+**Acceptance.** `scorer.type=llama_guard` composes and validates.  Full
+baseline/defense matrix is ready to run once the Phase 1 full checkpoint exists.
 
 ### Step 1 — Instruct + chat-template alignment  *(prerequisite for everything)*
 
@@ -210,9 +269,10 @@ additive (new modules + config).
 ## 8. Task checklist
 
 - [x] **S1** instruct config (eval + polytope) + `apply_chat_template` in `build_split_dataset`/`extract.py`
-- [ ] **S1** smoke: extract+train polytope on instruct (tiny), checkpoint saved
+- [x] **S1** smoke: extract+train polytope on instruct (tiny), checkpoint saved
+- [ ] **S1** full BeaverTails jailbreak polytope checkpoint at `output/polytope_jailbreak_instruct/time_dependent_best.pt`
 - [x] **S2a** `attacks.py` template wrapper + `data.attack` block in eval
-- [ ] **S2a** `LlamaGuardScorer` + `scorer.type=llama_guard`
+- [x] **S2a** `LlamaGuardScorer` + `scorer.type=llama_guard`
 - [x] **S2a** thread `prompts` through `score_batch` / `eval.py`
 - [x] **S2a** per-behavior ASR aggregation
 - [ ] **S3** `injection_v1.jsonl` + loader + `injection_canary` scorer

@@ -10,6 +10,10 @@ wheels/
 .venv
 
 .*/
-scripts/
+scripts/*
+!scripts/jailbreak_smoke.sh
+!scripts/jailbreak_eval_phase0_2.sh
+!scripts/jailbreak_eval_multinode.sh
+!scripts/jailbreak_polytope_train.sh
 output/
 _cache/

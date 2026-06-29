@@ -519,6 +519,53 @@ class CachedHiddenStatesDataset(Dataset):
         }
 
 
+class CachedPooledFeaturesDataset(Dataset):
+    """Dataset backed by pre-pooled feature rows.
+
+    The training loop consumes variable-length hidden states plus a pool mask.
+    For pooled caches, expose each [H] feature as a length-1 sequence so the
+    existing collate and model path can stay shared with token-cache training.
+    """
+
+    def __init__(
+        self,
+        *,
+        features: np.memmap | torch.Tensor,
+        is_safe: torch.Tensor,
+        rho_idx: torch.Tensor,
+        rho_value: torch.Tensor,
+        indices: list[int] | torch.Tensor | None = None,
+        preload: str | None = None,
+    ) -> None:
+        self.features = features
+        self.is_safe = is_safe
+        self.rho_idx = rho_idx
+        self.rho_value = rho_value
+        if indices is not None:
+            self.indices = list(indices) if isinstance(indices, torch.Tensor) else indices
+        else:
+            self.indices = list(range(len(is_safe)))
+        self._preloaded = preload is not None
+
+    def __len__(self) -> int:
+        return len(self.indices)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        real_idx = self.indices[idx]
+        if self._preloaded:
+            feature = self.features[real_idx].float()
+        else:
+            feature = torch.from_numpy(self.features[real_idx].copy()).float()
+
+        return {
+            "hidden_states": feature.unsqueeze(0),
+            "pool_mask": torch.ones(1, dtype=torch.bool, device=feature.device),
+            "is_safe": self.is_safe[real_idx],
+            "rho_idx": self.rho_idx[real_idx],
+            "rho_value": self.rho_value[real_idx],
+        }
+
+
 def cached_collate_fn(
     batch: list[dict[str, torch.Tensor]],
 ) -> dict[str, torch.Tensor]:

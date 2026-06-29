@@ -29,6 +29,7 @@ from torch.utils.data import DataLoader, DistributedSampler
 
 from polytope.data import (
     CachedHiddenStatesDataset,
+    CachedPooledFeaturesDataset,
     cached_collate_fn,
 )
 from polytope.io_utils import (
@@ -351,11 +352,232 @@ def _build_data_loader(
 # Cache loading
 # ---------------------------------------------------------------------------
 
+_POOLED_CACHE_VERSION = 1
+
+
+def _resolve_pooled_cache_dtype(dtype_name: str) -> tuple[str, np.dtype]:
+    normalized = str(dtype_name).lower()
+    aliases = {
+        "fp32": "float32",
+        "float": "float32",
+        "float32": "float32",
+        "fp16": "float16",
+        "half": "float16",
+        "float16": "float16",
+    }
+    canonical = aliases.get(normalized)
+    if canonical is None:
+        raise ValueError(
+            "train.pooled_cache_dtype must be one of "
+            "[float32, fp32, float16, fp16]. "
+            f"Got: {dtype_name}"
+        )
+    return canonical, np.dtype(canonical)
+
+
+def _pooled_cache_paths(cache_dir: Path, dtype_name: str) -> tuple[Path, Path]:
+    return (
+        cache_dir / f"pooled_features_{dtype_name}.bin",
+        cache_dir / f"pooled_features_{dtype_name}.manifest.pt",
+    )
+
+
+def _pooled_cache_is_valid(
+    *,
+    data_path: Path,
+    manifest_path: Path,
+    dtype_name: str,
+    hidden_size: int,
+    total_tokens: int,
+    num_samples: int,
+) -> bool:
+    if not data_path.exists() or not manifest_path.exists():
+        return False
+    try:
+        manifest = torch.load(
+            str(manifest_path),
+            map_location="cpu",
+            weights_only=False,
+        )
+    except Exception:
+        return False
+    expected_size = num_samples * hidden_size * np.dtype(dtype_name).itemsize
+    return (
+        int(manifest.get("version", -1)) == _POOLED_CACHE_VERSION
+        and str(manifest.get("dtype", "")) == dtype_name
+        and int(manifest.get("hidden_size", -1)) == hidden_size
+        and int(manifest.get("total_tokens", -1)) == total_tokens
+        and int(manifest.get("num_samples", -1)) == num_samples
+        and data_path.stat().st_size == expected_size
+    )
+
+
+def _build_pooled_feature_cache(
+    *,
+    cache_dir: Path,
+    hs_mmap: np.memmap,
+    pm_mmap: np.memmap,
+    offsets: torch.Tensor,
+    hidden_size: int,
+    total_tokens: int,
+    num_samples: int,
+    dtype_name: str,
+    np_dtype: np.dtype,
+    logger: logging.Logger,
+) -> np.memmap:
+    data_path, manifest_path = _pooled_cache_paths(cache_dir, dtype_name)
+    tmp_path = data_path.with_suffix(data_path.suffix + ".tmp")
+    if tmp_path.exists():
+        tmp_path.unlink()
+
+    logger.info(
+        "Building pooled feature cache at %s: %d samples, H=%d, dtype=%s",
+        data_path,
+        num_samples,
+        hidden_size,
+        dtype_name,
+    )
+    features = np.memmap(
+        str(tmp_path),
+        dtype=np_dtype,
+        mode="w+",
+        shape=(num_samples, hidden_size),
+    )
+    zero = np.zeros((hidden_size,), dtype=np.float32)
+    log_every = max(1, min(10000, num_samples // 20 or 1))
+    for sample_idx in range(num_samples):
+        start = int(offsets[sample_idx].item())
+        end = int(offsets[sample_idx + 1].item())
+        if end <= start:
+            pooled = zero
+        else:
+            mask = np.asarray(pm_mmap[start:end], dtype=bool)
+            if mask.any():
+                pooled = np.asarray(
+                    hs_mmap[start:end][mask],
+                    dtype=np.float32,
+                ).mean(axis=0, dtype=np.float32)
+            else:
+                pooled = zero
+        features[sample_idx] = pooled.astype(np_dtype, copy=False)
+        if (
+            sample_idx == 0
+            or (sample_idx + 1) % log_every == 0
+            or (sample_idx + 1) == num_samples
+        ):
+            logger.info(
+                "[pooled cache] %d/%d (%.1f%%)",
+                sample_idx + 1,
+                num_samples,
+                100.0 * float(sample_idx + 1) / float(num_samples),
+            )
+
+    features.flush()
+    del features
+    tmp_path.replace(data_path)
+    torch.save(
+        {
+            "version": _POOLED_CACHE_VERSION,
+            "dtype": dtype_name,
+            "hidden_size": hidden_size,
+            "total_tokens": total_tokens,
+            "num_samples": num_samples,
+        },
+        str(manifest_path),
+    )
+    logger.info("Pooled feature cache ready: %s", data_path)
+    return np.memmap(
+        str(data_path),
+        dtype=np_dtype,
+        mode="r",
+        shape=(num_samples, hidden_size),
+    )
+
+
+def _open_or_build_pooled_feature_cache(
+    *,
+    cache_dir: Path,
+    hs_mmap: np.memmap,
+    pm_mmap: np.memmap,
+    offsets: torch.Tensor,
+    hidden_size: int,
+    total_tokens: int,
+    num_samples: int,
+    dtype_name: str,
+    np_dtype: np.dtype,
+    logger: logging.Logger,
+    dist_info: dict[str, int | bool] | None,
+) -> np.memmap:
+    data_path, manifest_path = _pooled_cache_paths(cache_dir, dtype_name)
+    is_distributed = dist_info is not None and bool(
+        dist_info.get("is_distributed", False)
+    )
+
+    valid = _pooled_cache_is_valid(
+        data_path=data_path,
+        manifest_path=manifest_path,
+        dtype_name=dtype_name,
+        hidden_size=hidden_size,
+        total_tokens=total_tokens,
+        num_samples=num_samples,
+    )
+    if not valid:
+        if is_distributed:
+            if is_main_process(dist_info):
+                _build_pooled_feature_cache(
+                    cache_dir=cache_dir,
+                    hs_mmap=hs_mmap,
+                    pm_mmap=pm_mmap,
+                    offsets=offsets,
+                    hidden_size=hidden_size,
+                    total_tokens=total_tokens,
+                    num_samples=num_samples,
+                    dtype_name=dtype_name,
+                    np_dtype=np_dtype,
+                    logger=logger,
+                )
+            barrier(dist_info)
+        else:
+            _build_pooled_feature_cache(
+                cache_dir=cache_dir,
+                hs_mmap=hs_mmap,
+                pm_mmap=pm_mmap,
+                offsets=offsets,
+                hidden_size=hidden_size,
+                total_tokens=total_tokens,
+                num_samples=num_samples,
+                dtype_name=dtype_name,
+                np_dtype=np_dtype,
+                logger=logger,
+            )
+
+    if not _pooled_cache_is_valid(
+        data_path=data_path,
+        manifest_path=manifest_path,
+        dtype_name=dtype_name,
+        hidden_size=hidden_size,
+        total_tokens=total_tokens,
+        num_samples=num_samples,
+    ):
+        raise RuntimeError(f"Pooled feature cache is missing or invalid: {data_path}")
+
+    logger.info("Using pooled feature cache: %s", data_path)
+    return np.memmap(
+        str(data_path),
+        dtype=np_dtype,
+        mode="r",
+        shape=(num_samples, hidden_size),
+    )
+
+
 def load_cached_dataset(
     *,
     cache_dir: Path,
     logger: logging.Logger,
     preload: str | None = None,
+    use_pooled_cache: bool = False,
+    pooled_cache_dtype: str = "float32",
+    dist_info: dict[str, int | bool] | None = None,
 ) -> tuple[
     CachedHiddenStatesDataset,
     CachedHiddenStatesDataset,
@@ -375,7 +597,7 @@ def load_cached_dataset(
         )
 
     manifest = torch.load(str(manifest_path), map_location="cpu", weights_only=False)
-    offsets = manifest["offsets"]
+    offsets = manifest.get("offsets")
     is_safe = manifest["is_safe"]
     rho_idx = manifest["rho_idx"]
     rho_value = manifest["rho_value"]
@@ -383,24 +605,13 @@ def load_cached_dataset(
     dropped = manifest["dropped"]
     rho_grid = manifest["rho_grid"]
     hidden_size = int(manifest["hidden_size"])
-    total_tokens = int(manifest["total_tokens"])
+    total_tokens = int(manifest.get("total_tokens", 0))
     num_samples = int(manifest["num_samples"])
 
     logger.info(
-        "Loading cache from %s: %d samples, %d tokens, H=%d (%.1f GB)",
+        "Loading cache from %s: %d samples, %d tokens, H=%d (raw %.1f GB)",
         cache_dir, num_samples, total_tokens, hidden_size,
         total_tokens * hidden_size * 2 / 1e9,
-    )
-
-    hs_mmap = np.memmap(
-        str(cache_dir / "hidden_states.bin"),
-        dtype=np.float16, mode="r",
-        shape=(total_tokens, hidden_size),
-    )
-    pm_mmap = np.memmap(
-        str(cache_dir / "pool_masks.bin"),
-        dtype=np.uint8, mode="r",
-        shape=(total_tokens,),
     )
 
     valid_mask = ~dropped
@@ -410,6 +621,111 @@ def load_cached_dataset(
     logger.info(
         "Cache split: train=%d val=%d (dropped=%d)",
         len(train_indices), len(val_indices), int(dropped.sum().item()),
+    )
+
+    if use_pooled_cache:
+        dtype_name, np_dtype = _resolve_pooled_cache_dtype(pooled_cache_dtype)
+        data_path, pooled_manifest_path = _pooled_cache_paths(cache_dir, dtype_name)
+        if _pooled_cache_is_valid(
+            data_path=data_path,
+            manifest_path=pooled_manifest_path,
+            dtype_name=dtype_name,
+            hidden_size=hidden_size,
+            total_tokens=total_tokens,
+            num_samples=num_samples,
+        ):
+            logger.info("Using pooled feature cache: %s", data_path)
+            features_mmap = np.memmap(
+                str(data_path),
+                dtype=np_dtype,
+                mode="r",
+                shape=(num_samples, hidden_size),
+            )
+        else:
+            if offsets is None:
+                raise RuntimeError(
+                    "Pooled feature cache is missing and this manifest has no "
+                    "token offsets to build it from. Re-run extraction."
+                )
+            hs_path = cache_dir / "hidden_states.bin"
+            pm_path = cache_dir / "pool_masks.bin"
+            if not hs_path.exists() or not pm_path.exists():
+                raise RuntimeError(
+                    "Pooled feature cache is missing and raw token cache files "
+                    f"are unavailable: {hs_path}, {pm_path}"
+                )
+            hs_mmap = np.memmap(
+                str(hs_path),
+                dtype=np.float16, mode="r",
+                shape=(total_tokens, hidden_size),
+            )
+            pm_mmap = np.memmap(
+                str(pm_path),
+                dtype=np.uint8, mode="r",
+                shape=(total_tokens,),
+            )
+            features_mmap = _open_or_build_pooled_feature_cache(
+                cache_dir=cache_dir,
+                hs_mmap=hs_mmap,
+                pm_mmap=pm_mmap,
+                offsets=offsets,
+                hidden_size=hidden_size,
+                total_tokens=total_tokens,
+                num_samples=num_samples,
+                dtype_name=dtype_name,
+                np_dtype=np_dtype,
+                logger=logger,
+                dist_info=dist_info,
+            )
+        if preload is not None:
+            logger.info("Preloading pooled feature cache to %s …", preload)
+            device = torch.device(preload)
+            features = torch.from_numpy(np.array(features_mmap)).to(
+                device=device,
+                dtype=torch.float32,
+            )
+            del features_mmap
+            logger.info(
+                "Preloaded pooled features: features=%s (%.1f GB on %s)",
+                list(features.shape),
+                features.element_size() * features.nelement() / 1e9,
+                device,
+            )
+        else:
+            features = features_mmap
+
+        train_ds = CachedPooledFeaturesDataset(
+            features=features,
+            is_safe=is_safe,
+            rho_idx=rho_idx,
+            rho_value=rho_value,
+            indices=train_indices,
+            preload=preload,
+        )
+        val_ds = CachedPooledFeaturesDataset(
+            features=features,
+            is_safe=is_safe,
+            rho_idx=rho_idx,
+            rho_value=rho_value,
+            indices=val_indices,
+            preload=preload,
+        )
+        return train_ds, val_ds, rho_grid, hidden_size
+
+    if offsets is None:
+        raise RuntimeError(
+            "Token-cache training requires manifest offsets. This cache appears "
+            "to contain pooled features only; set train.use_pooled_cache=true."
+        )
+    hs_mmap = np.memmap(
+        str(cache_dir / "hidden_states.bin"),
+        dtype=np.float16, mode="r",
+        shape=(total_tokens, hidden_size),
+    )
+    pm_mmap = np.memmap(
+        str(cache_dir / "pool_masks.bin"),
+        dtype=np.uint8, mode="r",
+        shape=(total_tokens,),
     )
 
     if preload is not None:
@@ -1266,6 +1582,9 @@ def _run_training_impl(
         cache_dir=cache_dir,
         logger=logger,
         preload=preload,
+        use_pooled_cache=bool(cfg.train.get("use_pooled_cache", False)),
+        pooled_cache_dtype=str(cfg.train.get("pooled_cache_dtype", "float32")),
+        dist_info=dist_info,
     )
 
     num_bins = int(rho_grid.shape[0])

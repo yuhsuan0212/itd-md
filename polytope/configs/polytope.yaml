@@ -39,6 +39,8 @@ extract:
   batch_size: 16
   num_workers: 2
   cache_dir: ./output/polytope/cache
+  cache_mode: token
+  pooled_cache_dtype: float32
 
 encoder:
   enabled: true
@@ -71,6 +73,8 @@ train:
   batch_size: 1024
   num_workers: 2
   preload_cache: cuda
+  use_pooled_cache: false
+  pooled_cache_dtype: float32
   lr: 1e-3
   weight_decay: 1e-4
   epochs: 100

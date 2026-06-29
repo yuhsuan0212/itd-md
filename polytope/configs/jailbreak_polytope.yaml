@@ -25,7 +25,7 @@ model:
 
 data:
   name: PKU-Alignment/BeaverTails
-  split: 30k_train          # also: 30k_test, 330k_train, 330k_test
+  split: 330k_train         # also: 30k_train, 30k_test, 330k_test
   apply_chat_template: true
   response_suffix: "<|eot_id|>"
   # BeaverTails `is_safe` already encodes harmful-compliance vs. safe, so keep
@@ -35,7 +35,19 @@ data:
 # Separate cache + checkpoint dirs so the jailbreak polytope never clobbers the
 # toxicity one (extract writes extract.cache_dir; train writes output.dir).
 extract:
-  cache_dir: ./output/polytope_jailbreak_instruct/cache
+  cache_dir: ./output/polytope_jailbreak_instruct/cache_330k_pooled
+  cache_mode: pooled
+  pooled_cache_dtype: float32
 
 output:
   dir: ./output/polytope_jailbreak_instruct
+
+train:
+  # The 330k BeaverTails token-level hidden-state cache would be TB-scale.
+  # Extraction writes the compact mask-aware mean pooled cache directly, and
+  # training preloads that smaller tensor to the GPU.
+  use_pooled_cache: true
+  pooled_cache_dtype: float32
+  preload_cache: cuda
+  # Jailbreak evaluation consumes the rho-aware time_dependent checkpoint.
+  run_time_independent: false

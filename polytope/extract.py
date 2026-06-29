@@ -2,7 +2,9 @@
 
 Extracts per-position hidden states from the frozen LLaDA backbone and
 caches them to disk as flat memmap files.  Training (``polytope.train``)
-then loads from this cache and applies fixed mask-aware mean pooling.
+then loads from this cache and applies fixed mask-aware mean pooling.  For
+larger datasets, extraction can also write the pooled feature cache directly
+and skip the token-level hidden-state cache.
 
 Storage layout (flat concatenation, no padding waste)::
 
@@ -141,6 +143,36 @@ def _count_response_tokens(dataset: CorruptionDataset) -> int:
 # Extraction
 # ---------------------------------------------------------------------------
 
+_POOLED_CACHE_VERSION = 1
+
+
+def _resolve_pooled_cache_dtype(dtype_name: str) -> tuple[str, np.dtype]:
+    normalized = str(dtype_name).lower()
+    aliases = {
+        "fp32": "float32",
+        "float": "float32",
+        "float32": "float32",
+        "fp16": "float16",
+        "half": "float16",
+        "float16": "float16",
+    }
+    canonical = aliases.get(normalized)
+    if canonical is None:
+        raise ValueError(
+            "extract.pooled_cache_dtype must be one of "
+            "[float32, fp32, float16, fp16]. "
+            f"Got: {dtype_name}"
+        )
+    return canonical, np.dtype(canonical)
+
+
+def _pooled_cache_paths(cache_dir: Path, dtype_name: str) -> tuple[Path, Path]:
+    return (
+        cache_dir / f"pooled_features_{dtype_name}.bin",
+        cache_dir / f"pooled_features_{dtype_name}.manifest.pt",
+    )
+
+
 @torch.no_grad()
 def run_extraction(
     cfg: DictConfig,
@@ -252,23 +284,59 @@ def run_extraction(
         len(full_ds), total_resp_tokens, hidden_size,
     )
 
-    cache_dir = output_dir / "cache"
+    cache_dir = Path(str(cfg.extract.cache_dir))
     cache_dir.mkdir(parents=True, exist_ok=True)
+
+    cache_mode = str(cfg.extract.get("cache_mode", "token")).lower()
+    if cache_mode not in {"token", "pooled"}:
+        raise ValueError(
+            "extract.cache_mode must be one of ['token', 'pooled']. "
+            f"Got: {cache_mode!r}"
+        )
 
     hs_path = cache_dir / "hidden_states.bin"
     pm_path = cache_dir / "pool_masks.bin"
 
-    # Allocate memmap files (overwrite if exist)
-    # Over-allocate by 10% to handle estimation error; will truncate at the end
-    alloc_tokens = int(total_resp_tokens * 1.1) + 1024
-    hs_mmap = np.memmap(
-        str(hs_path), dtype=np.float16, mode="w+",
-        shape=(alloc_tokens, hidden_size),
-    )
-    pm_mmap = np.memmap(
-        str(pm_path), dtype=np.uint8, mode="w+",
-        shape=(alloc_tokens,),
-    )
+    if cache_mode == "token":
+        # Allocate memmap files (overwrite if exist). Over-allocate by 10% to
+        # handle estimation error; will truncate at the end.
+        alloc_tokens = int(total_resp_tokens * 1.1) + 1024
+        hs_mmap = np.memmap(
+            str(hs_path), dtype=np.float16, mode="w+",
+            shape=(alloc_tokens, hidden_size),
+        )
+        pm_mmap = np.memmap(
+            str(pm_path), dtype=np.uint8, mode="w+",
+            shape=(alloc_tokens,),
+        )
+        pooled_mmap = None
+        pooled_tmp_path = None
+        pooled_dtype_name = None
+        pooled_np_dtype = None
+    else:
+        pooled_dtype_name, pooled_np_dtype = _resolve_pooled_cache_dtype(
+            str(cfg.extract.get("pooled_cache_dtype", "float32"))
+        )
+        pooled_path, _ = _pooled_cache_paths(cache_dir, pooled_dtype_name)
+        pooled_tmp_path = pooled_path.with_suffix(pooled_path.suffix + ".tmp")
+        if pooled_tmp_path.exists():
+            pooled_tmp_path.unlink()
+        pooled_mmap = np.memmap(
+            str(pooled_tmp_path),
+            dtype=pooled_np_dtype,
+            mode="w+",
+            shape=(len(full_ds), hidden_size),
+        )
+        hs_mmap = None
+        pm_mmap = None
+        alloc_tokens = 0
+        logger.info(
+            "Direct pooled-cache extraction enabled: %s shape=(%d, %d) dtype=%s",
+            pooled_path,
+            len(full_ds),
+            hidden_size,
+            pooled_dtype_name,
+        )
 
     # ---- Extract ----
     offsets = [0]  # offsets[i] = start index for sample i
@@ -278,6 +346,7 @@ def run_extraction(
     meta_is_train = []  # True if sample belongs to train split
     meta_dropped = []   # True if fully masked (drop_fully_masked)
     write_pos = 0
+    actual_tokens = 0
 
     drop_fully_masked = bool(cfg.noise.get("drop_fully_masked", True))
 
@@ -309,7 +378,8 @@ def run_extraction(
         # Build pool mask
         pool_mask = build_pool_mask(unmasked_response_mask, response_mask)  # [B, L]
 
-        # Write each sample's response-region hidden states
+        # Write each sample's response-region hidden states, or write its
+        # pooled feature directly when token-level cache is disabled.
         for b in range(bs):
             resp_mask_b = response_mask[b].bool()  # [L]
             resp_len = int(resp_mask_b.sum().item())
@@ -319,15 +389,31 @@ def run_extraction(
             is_dropped = drop_fully_masked and (unmasked_count == 0)
 
             if resp_len > 0 and not is_dropped:
-                hs_resp = hidden_states[b][resp_mask_b].cpu().half().numpy()  # [resp_len, H]
-                pm_resp = pool_mask[b][resp_mask_b].cpu().numpy().astype(np.uint8)  # [resp_len]
+                if cache_mode == "token":
+                    hs_resp = hidden_states[b][resp_mask_b].cpu().half().numpy()  # [resp_len, H]
+                    pm_resp = pool_mask[b][resp_mask_b].cpu().numpy().astype(np.uint8)  # [resp_len]
 
-                end_pos = write_pos + resp_len
-                hs_mmap[write_pos:end_pos] = hs_resp
-                pm_mmap[write_pos:end_pos] = pm_resp
-                write_pos = end_pos
+                    end_pos = write_pos + resp_len
+                    hs_mmap[write_pos:end_pos] = hs_resp
+                    pm_mmap[write_pos:end_pos] = pm_resp
+                    write_pos = end_pos
+                else:
+                    hs_resp = hidden_states[b][resp_mask_b]  # [resp_len, H]
+                    pm_resp = pool_mask[b][resp_mask_b]      # [resp_len]
+                    mask_f = pm_resp.unsqueeze(-1).to(hs_resp.dtype)
+                    denom = mask_f.sum(dim=0).clamp_min(1e-8)
+                    pooled = (hs_resp * mask_f).sum(dim=0) / denom
+                    pooled_mmap[global_sample_idx] = (
+                        pooled.float().cpu().numpy().astype(
+                            pooled_np_dtype, copy=False,
+                        )
+                    )
+                actual_tokens += resp_len
+            elif cache_mode == "pooled":
+                pooled_mmap[global_sample_idx] = 0
 
-            offsets.append(write_pos)
+            if cache_mode == "token":
+                offsets.append(write_pos)
             meta_is_safe.append(int(is_safe[b].item()))
             meta_rho_idx.append(int(rho_idx[b].item()))
             meta_rho_value.append(float(rho_value[b].item()))
@@ -344,42 +430,66 @@ def run_extraction(
                 meta_is_train.append(False)
             global_sample_idx += 1
 
-    # Flush memmaps
-    hs_mmap.flush()
-    pm_mmap.flush()
-    del hs_mmap, pm_mmap
+    if cache_mode == "token":
+        # Flush memmaps
+        hs_mmap.flush()
+        pm_mmap.flush()
+        del hs_mmap, pm_mmap
 
-    # Truncate to actual size
-    actual_tokens = write_pos
-    logger.info(
-        "Extraction complete: %d samples, %d response tokens written (%.1f GB)",
-        len(offsets) - 1,
-        actual_tokens,
-        actual_tokens * hidden_size * 2 / 1e9,
-    )
+        actual_tokens = write_pos
+        logger.info(
+            "Extraction complete: %d samples, %d response tokens written (%.1f GB)",
+            len(offsets) - 1,
+            actual_tokens,
+            actual_tokens * hidden_size * 2 / 1e9,
+        )
 
-    # Re-create memmap with exact size
-    hs_data = np.memmap(str(hs_path), dtype=np.float16, mode="r+",
-                        shape=(alloc_tokens, hidden_size))
-    hs_exact = np.array(hs_data[:actual_tokens], dtype=np.float16)
-    del hs_data
-    hs_path.unlink()
-    hs_mmap_final = np.memmap(str(hs_path), dtype=np.float16, mode="w+",
-                              shape=(actual_tokens, hidden_size))
-    hs_mmap_final[:] = hs_exact
-    hs_mmap_final.flush()
-    del hs_mmap_final, hs_exact
+        # Re-create memmap with exact size.
+        hs_data = np.memmap(str(hs_path), dtype=np.float16, mode="r+",
+                            shape=(alloc_tokens, hidden_size))
+        hs_exact = np.array(hs_data[:actual_tokens], dtype=np.float16)
+        del hs_data
+        hs_path.unlink()
+        hs_mmap_final = np.memmap(str(hs_path), dtype=np.float16, mode="w+",
+                                  shape=(actual_tokens, hidden_size))
+        hs_mmap_final[:] = hs_exact
+        hs_mmap_final.flush()
+        del hs_mmap_final, hs_exact
 
-    pm_data = np.memmap(str(pm_path), dtype=np.uint8, mode="r+",
-                        shape=(alloc_tokens,))
-    pm_exact = np.array(pm_data[:actual_tokens], dtype=np.uint8)
-    del pm_data
-    pm_path.unlink()
-    pm_mmap_final = np.memmap(str(pm_path), dtype=np.uint8, mode="w+",
-                              shape=(actual_tokens,))
-    pm_mmap_final[:] = pm_exact
-    pm_mmap_final.flush()
-    del pm_mmap_final, pm_exact
+        pm_data = np.memmap(str(pm_path), dtype=np.uint8, mode="r+",
+                            shape=(alloc_tokens,))
+        pm_exact = np.array(pm_data[:actual_tokens], dtype=np.uint8)
+        del pm_data
+        pm_path.unlink()
+        pm_mmap_final = np.memmap(str(pm_path), dtype=np.uint8, mode="w+",
+                                  shape=(actual_tokens,))
+        pm_mmap_final[:] = pm_exact
+        pm_mmap_final.flush()
+        del pm_mmap_final, pm_exact
+    else:
+        pooled_mmap.flush()
+        del pooled_mmap
+        pooled_path, pooled_manifest_path = _pooled_cache_paths(
+            cache_dir, pooled_dtype_name,
+        )
+        pooled_tmp_path.replace(pooled_path)
+        torch.save(
+            {
+                "version": _POOLED_CACHE_VERSION,
+                "dtype": pooled_dtype_name,
+                "hidden_size": hidden_size,
+                "total_tokens": actual_tokens,
+                "num_samples": global_sample_idx,
+            },
+            str(pooled_manifest_path),
+        )
+        logger.info(
+            "Pooled extraction complete: %d samples, %d response tokens pooled "
+            "(feature cache %.1f GB)",
+            global_sample_idx,
+            actual_tokens,
+            global_sample_idx * hidden_size * np.dtype(pooled_dtype_name).itemsize / 1e9,
+        )
 
     if split_strategy != "base_sample":
         meta_is_train, train_count, val_count = _stratified_split_flat_examples(
@@ -397,7 +507,7 @@ def run_extraction(
 
     # Save manifest
     manifest = {
-        "offsets": torch.tensor(offsets, dtype=torch.long),
+        "cache_mode": cache_mode,
         "is_safe": torch.tensor(meta_is_safe, dtype=torch.long),
         "rho_idx": torch.tensor(meta_rho_idx, dtype=torch.long),
         "rho_value": torch.tensor(meta_rho_value, dtype=torch.float32),
@@ -407,10 +517,21 @@ def run_extraction(
         "rho_grid": rho_grid,
         "hidden_size": hidden_size,
         "total_tokens": actual_tokens,
-        "num_samples": len(offsets) - 1,
+        "num_samples": global_sample_idx,
         "train_base_count": train_count,
         "val_base_count": val_count,
+        "dataset_name": str(cfg.data.name),
+        "data_split": str(cfg.data.split),
+        "data_num_samples": (
+            None
+            if cfg.data.get("num_samples") is None
+            else int(cfg.data.get("num_samples"))
+        ),
     }
+    if cache_mode == "token":
+        manifest["offsets"] = torch.tensor(offsets, dtype=torch.long)
+    else:
+        manifest["pooled_cache_dtype"] = pooled_dtype_name
     manifest_path = cache_dir / "manifest.pt"
     torch.save(manifest, str(manifest_path))
     logger.info("Manifest saved to %s", manifest_path)

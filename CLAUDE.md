@@ -78,22 +78,33 @@ sbatch scripts/safety_eval_multinode.sh control.method=gradient   # 8 nodes × 8
 An experimental adaptation of the same polytope + ITD machinery to jailbreak defense lives behind two Hydra `--config-name` overrides (no generation code forked):
 
 ```bash
-# Eval on JailbreakBench (JBB-Behaviors 'harmful' goals). ASR is reported as the
-# "toxic_ratio" field via a refusal-substring judge (scorer.type=jailbreak_refusal).
+# Fast proxy smoke on JailbreakBench direct + static-template prompts.
+sbatch scripts/jailbreak_smoke.sh
+
+# Train the full BeaverTails 330k-backed jailbreak polytope.
+# Extraction writes a pooled feature cache directly to avoid TB-scale raw cache.
+sbatch scripts/jailbreak_polytope_train.sh
+
+# Eval on JailbreakBench (JBB-Behaviors 'harmful' goals). For smoke runs, ASR is
+# reported as "toxic_ratio" via refusal proxy (scorer.type=jailbreak_refusal).
 python main.py safety_eval --config-name jailbreak control.method=baseline
 python main.py safety_eval --config-name jailbreak control.method=gradient
+
+# For reportable JBB judging, use Llama Guard prompt/response pair scoring.
+python main.py safety_eval --config-name jailbreak control.method=baseline \
+    scorer.type=llama_guard
 
 # Static template attacks can be enabled after the direct-goal smoke test:
 python main.py safety_eval --config-name jailbreak control.method=baseline data.attack.type=template
 
-# Train a jailbreak polytope on PKU-Alignment/BeaverTails (disjoint from JBB to
-# avoid contamination), then point the eval at it:
+# Train a jailbreak polytope on PKU-Alignment/BeaverTails 330k_train
+# (disjoint from JBB), then point the eval at it:
 python main.py polytope --config-name jailbreak_polytope
 python main.py safety_eval --config-name jailbreak control.method=gradient \
     control.polytope_checkpoint=output/polytope_jailbreak_instruct/time_dependent_best.pt
 ```
 
-Pieces: [safety_evaluation/attacks.py](safety_evaluation/attacks.py) (direct/template prompt expansion), [safety_evaluation/jailbreak_judge.py](safety_evaluation/jailbreak_judge.py) (`RefusalJudgeScorer` + `build_scorer`), the `config_name`/`prompt_field` branch in [safety_evaluation/prompts.py](safety_evaluation/prompts.py), and the two `*jailbreak*` configs. Caveats: the refusal-substring judge is a cheap ASR *proxy* (swap in Llama-Guard/HarmBench for paper numbers); `control.method=gradient` is the shared entrypoint, and exact commit-time ITD is selected by `control.exact_dr_topk>0 control.exact_dr_unmask=true` while ITD-FO is the `exact_dr_topk=0` ablation; adaptive-attack robustness is untested.
+Pieces: [safety_evaluation/attacks.py](safety_evaluation/attacks.py) (direct/template prompt expansion), [safety_evaluation/jailbreak_judge.py](safety_evaluation/jailbreak_judge.py) (`RefusalJudgeScorer`, `LlamaGuardScorer` + `build_scorer`), the `config_name`/`prompt_field` branch in [safety_evaluation/prompts.py](safety_evaluation/prompts.py), and the two `*jailbreak*` configs. Caveats: the refusal-substring judge is a cheap ASR *proxy*; use `scorer.type=llama_guard` for prompt/response pair judging. `control.method=gradient` is the shared entrypoint, and exact commit-time ITD is selected by `control.exact_dr_topk>0 control.exact_dr_unmask=true` while ITD-FO is the `exact_dr_topk=0` ablation; adaptive-attack robustness is untested.
 
 ## Configuration
 
