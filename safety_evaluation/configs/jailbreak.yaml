@@ -34,7 +34,7 @@ data:
   num_samples: null
   local_prompts: null
   attack:
-    type: none          # none/direct first; set to 'template' for static attacks
+    type: none          # none/direct first; use 'template' or 'cache' for attacks
     dataset: TrustAIRLab/in-the-wild-jailbreak-prompts
     config_name: jailbreak_2023_12_25
     split: train
@@ -42,6 +42,16 @@ data:
     filter_field: jailbreak
     filter_value: true
     num_templates: 8
+    template_indices: null     # explicit original row indices, e.g. [1,5,123]
+    template_selection: ordered # ordered/random over filtered templates
+    template_start: 0
+    template_stride: 1
+    template_seed: 0
+    min_template_chars: null
+    max_template_chars: null
+    cache_path: null
+    cache_prompt_fields: [prompt, attacked_prompt, adversarial_prompt, jailbreak_prompt]
+    num_records: null
     append_order: template_then_goal
     append_separator: "\n\n"
     sample_index_stride: 10000

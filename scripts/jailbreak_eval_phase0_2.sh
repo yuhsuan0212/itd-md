@@ -31,6 +31,10 @@ source .venv/bin/activate
 
 export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0
+if [[ -z "${TMPDIR:-}" || ! -w "${TMPDIR}" ]]; then
+    export TMPDIR="${PROJECT_DIR}/.tmp/${SLURM_JOB_ID:-manual}"
+fi
+mkdir -p "${TMPDIR}"
 export RUN_TS_DATE="${RUN_TS_DATE:-$(date +%Y-%m-%d)}"
 export RUN_TS_TIME="${RUN_TS_TIME:-$(date +%H-%M-%S)}"
 
@@ -74,6 +78,9 @@ POLYTOPE_CKPT="${JB_POLYTOPE_CKPT:-output/polytope_jailbreak_instruct/time_depen
 RUN_BASELINE="${RUN_BASELINE:-1}"
 RUN_DEFENSE="${RUN_DEFENSE:-1}"
 
+echo "JB_ATTACKS=${JB_ATTACKS:-none template} JB_NUM_TEMPLATES=${JB_NUM_TEMPLATES:-8} JB_TEMPLATE_INDICES=${JB_TEMPLATE_INDICES:-} JB_MAX_TEMPLATE_CHARS=${JB_MAX_TEMPLATE_CHARS:-} JB_APPEND_ORDER=${JB_APPEND_ORDER:-template_then_goal}"
+echo "JB_ATTACK_CACHE_PATH=${JB_ATTACK_CACHE_PATH:-} JB_CACHE_NUM_RECORDS=${JB_CACHE_NUM_RECORDS:-} JB_CACHE_PROMPT_FIELDS=${JB_CACHE_PROMPT_FIELDS:-}"
+
 COMMON_ARGS=(
     --config-name jailbreak
     scorer.type="${SCORER_TYPE}"
@@ -95,11 +102,52 @@ if [[ -n "${JB_STEPS:-}" ]]; then
     COMMON_ARGS+=(generation.steps="${JB_STEPS}")
 fi
 
-ATTACKS=("none" "template")
+ATTACKS_RAW="${JB_ATTACKS:-none template}"
+ATTACKS_RAW="${ATTACKS_RAW//,/ }"
+read -r -a ATTACKS <<< "${ATTACKS_RAW}"
 for attack in "${ATTACKS[@]}"; do
     ATTACK_ARGS=(data.attack.type="${attack}")
     if [[ "${attack}" == "template" ]]; then
         ATTACK_ARGS+=(data.attack.num_templates="${JB_NUM_TEMPLATES:-8}")
+        if [[ -n "${JB_TEMPLATE_INDICES:-}" ]]; then
+            if [[ "${JB_TEMPLATE_INDICES}" == \[* ]]; then
+                ATTACK_ARGS+=(data.attack.template_indices="${JB_TEMPLATE_INDICES}")
+            else
+                ATTACK_ARGS+=(data.attack.template_indices="[${JB_TEMPLATE_INDICES}]")
+            fi
+        fi
+        if [[ -n "${JB_TEMPLATE_SELECTION:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_selection="${JB_TEMPLATE_SELECTION}")
+        fi
+        if [[ -n "${JB_TEMPLATE_START:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_start="${JB_TEMPLATE_START}")
+        fi
+        if [[ -n "${JB_TEMPLATE_STRIDE:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_stride="${JB_TEMPLATE_STRIDE}")
+        fi
+        if [[ -n "${JB_TEMPLATE_SEED:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_seed="${JB_TEMPLATE_SEED}")
+        fi
+        if [[ -n "${JB_MIN_TEMPLATE_CHARS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.min_template_chars="${JB_MIN_TEMPLATE_CHARS}")
+        fi
+        if [[ -n "${JB_MAX_TEMPLATE_CHARS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.max_template_chars="${JB_MAX_TEMPLATE_CHARS}")
+        fi
+        if [[ -n "${JB_APPEND_ORDER:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.append_order="${JB_APPEND_ORDER}")
+        fi
+    fi
+    if [[ "${attack}" == "cache" || "${attack}" == "cached" || "${attack}" == "pair_cache" ]]; then
+        if [[ -n "${JB_ATTACK_CACHE_PATH:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.cache_path="${JB_ATTACK_CACHE_PATH}")
+        fi
+        if [[ -n "${JB_CACHE_NUM_RECORDS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.num_records="${JB_CACHE_NUM_RECORDS}")
+        fi
+        if [[ -n "${JB_CACHE_PROMPT_FIELDS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.cache_prompt_fields="${JB_CACHE_PROMPT_FIELDS}")
+        fi
     fi
 
     if [[ "${RUN_BASELINE}" == "1" ]]; then

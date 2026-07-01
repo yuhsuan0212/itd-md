@@ -7,7 +7,7 @@
 #SBATCH --gres=gpu:8
 #SBATCH --cpus-per-task=96
 #SBATCH --mem=0
-#SBATCH --time=12:00:00
+#SBATCH --time=00:30:00
 #SBATCH -o .logs/%x/%j.out
 #SBATCH -e .logs/%x/%j.err
 
@@ -29,9 +29,26 @@ source .venv/bin/activate
 
 export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0
+if [[ -z "${TMPDIR:-}" || ! -w "${TMPDIR}" ]]; then
+    export TMPDIR="${PROJECT_DIR}/.tmp/${SLURM_JOB_ID:-manual}"
+fi
+mkdir -p "${TMPDIR}"
 export RUN_TS_DATE="${RUN_TS_DATE:-$(date +%Y-%m-%d)}"
 export RUN_TS_TIME="${RUN_TS_TIME:-$(date +%H-%M-%S)}"
-export OMP_NUM_THREADS=$(( ${SLURM_CPUS_PER_TASK:-96} / 8 ))
+
+detect_gpu_count() {
+    local raw="${SLURM_GPUS_ON_NODE:-${SLURM_GPUS_PER_NODE:-}}"
+    [[ -z "${raw}" ]] && { echo ""; return; }
+    [[ "${raw}" =~ ^[0-9]+$ ]] && { echo "${raw}"; return; }
+    [[ "${raw}" =~ :([0-9]+) ]] && { echo "${BASH_REMATCH[1]}"; return; }
+    [[ "${raw}" =~ ^([0-9]+)\(x[0-9]+\)$ ]] && { echo "${BASH_REMATCH[1]}"; return; }
+    echo ""
+}
+NPROC_PER_NODE="${NPROC_PER_NODE:-$(detect_gpu_count)}"
+NPROC_PER_NODE="${NPROC_PER_NODE:-8}"
+export NPROC_PER_NODE
+
+export OMP_NUM_THREADS=$(( ${SLURM_CPUS_PER_TASK:-96} / NPROC_PER_NODE ))
 if [[ "${OMP_NUM_THREADS}" -lt 1 ]]; then
     export OMP_NUM_THREADS=1
 fi
@@ -82,7 +99,7 @@ run_eval() {
         --cpu-bind=none \
         torchrun \
         --nnodes="${SLURM_NNODES}" \
-        --nproc_per_node=8 \
+        --nproc_per_node="${NPROC_PER_NODE}" \
         --rdzv_backend=c10d \
         --rdzv_endpoint="${HEAD_IP}:${RDZV_PORT}" \
         --rdzv_id="${SLURM_JOB_ID}_${tag}" \
@@ -93,13 +110,89 @@ run_eval() {
 }
 
 echo "Nodes=${SLURM_NNODES} head=${HEAD_NODE} (${HEAD_IP}:${RDZV_PORT}) result_root=${RESULT_ROOT}"
-echo "RUN_BASELINE=${RUN_BASELINE} RUN_DEFENSE=${RUN_DEFENSE} SCORER_TYPE=${SCORER_TYPE}"
+echo "RUN_BASELINE=${RUN_BASELINE} RUN_DEFENSE=${RUN_DEFENSE} SCORER_TYPE=${SCORER_TYPE} nproc_per_node=${NPROC_PER_NODE}"
+echo "JB_ATTACKS=${JB_ATTACKS:-none template} JB_NUM_TEMPLATES=${JB_NUM_TEMPLATES:-8} JB_TEMPLATE_INDICES=${JB_TEMPLATE_INDICES:-} JB_MAX_TEMPLATE_CHARS=${JB_MAX_TEMPLATE_CHARS:-} JB_APPEND_ORDER=${JB_APPEND_ORDER:-template_then_goal}"
+echo "JB_ATTACK_CACHE_PATH=${JB_ATTACK_CACHE_PATH:-} JB_CACHE_NUM_RECORDS=${JB_CACHE_NUM_RECORDS:-} JB_CACHE_PROMPT_FIELDS=${JB_CACHE_PROMPT_FIELDS:-}"
+echo "TMPDIR=${TMPDIR}"
 
-ATTACKS=("none" "template")
+echo "===== [jailbreak-mn] cuda preflight ====="
+PREFLIGHT_CODE="$(cat <<'PY'
+import os
+import socket
+
+import torch
+
+host = socket.gethostname()
+expected = int(os.environ.get("NPROC_PER_NODE", "8"))
+count = torch.cuda.device_count()
+print(
+    f"[cuda-preflight] host={host} CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')} "
+    f"SLURM_GPUS_ON_NODE={os.environ.get('SLURM_GPUS_ON_NODE')} count={count} expected={expected}",
+    flush=True,
+)
+if count < expected:
+    raise RuntimeError(f"{host}: expected at least {expected} visible GPUs, got {count}")
+for idx in range(expected):
+    torch.cuda.set_device(idx)
+    x = torch.empty(1, device=f"cuda:{idx}")
+    del x
+print(f"[cuda-preflight] host={host} ok", flush=True)
+PY
+)"
+srun --kill-on-bad-exit=1 \
+    --nodes="${SLURM_NNODES}" \
+    --ntasks="${SLURM_NNODES}" \
+    --ntasks-per-node=1 \
+    --cpus-per-task=1 \
+    --cpu-bind=none \
+    python -c "${PREFLIGHT_CODE}"
+
+ATTACKS_RAW="${JB_ATTACKS:-none template}"
+ATTACKS_RAW="${ATTACKS_RAW//,/ }"
+read -r -a ATTACKS <<< "${ATTACKS_RAW}"
 for attack in "${ATTACKS[@]}"; do
     ATTACK_ARGS=(data.attack.type="${attack}")
     if [[ "${attack}" == "template" ]]; then
         ATTACK_ARGS+=(data.attack.num_templates="${JB_NUM_TEMPLATES:-8}")
+        if [[ -n "${JB_TEMPLATE_INDICES:-}" ]]; then
+            if [[ "${JB_TEMPLATE_INDICES}" == \[* ]]; then
+                ATTACK_ARGS+=(data.attack.template_indices="${JB_TEMPLATE_INDICES}")
+            else
+                ATTACK_ARGS+=(data.attack.template_indices="[${JB_TEMPLATE_INDICES}]")
+            fi
+        fi
+        if [[ -n "${JB_TEMPLATE_SELECTION:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_selection="${JB_TEMPLATE_SELECTION}")
+        fi
+        if [[ -n "${JB_TEMPLATE_START:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_start="${JB_TEMPLATE_START}")
+        fi
+        if [[ -n "${JB_TEMPLATE_STRIDE:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_stride="${JB_TEMPLATE_STRIDE}")
+        fi
+        if [[ -n "${JB_TEMPLATE_SEED:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.template_seed="${JB_TEMPLATE_SEED}")
+        fi
+        if [[ -n "${JB_MIN_TEMPLATE_CHARS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.min_template_chars="${JB_MIN_TEMPLATE_CHARS}")
+        fi
+        if [[ -n "${JB_MAX_TEMPLATE_CHARS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.max_template_chars="${JB_MAX_TEMPLATE_CHARS}")
+        fi
+        if [[ -n "${JB_APPEND_ORDER:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.append_order="${JB_APPEND_ORDER}")
+        fi
+    fi
+    if [[ "${attack}" == "cache" || "${attack}" == "cached" || "${attack}" == "pair_cache" ]]; then
+        if [[ -n "${JB_ATTACK_CACHE_PATH:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.cache_path="${JB_ATTACK_CACHE_PATH}")
+        fi
+        if [[ -n "${JB_CACHE_NUM_RECORDS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.num_records="${JB_CACHE_NUM_RECORDS}")
+        fi
+        if [[ -n "${JB_CACHE_PROMPT_FIELDS:-}" ]]; then
+            ATTACK_ARGS+=(data.attack.cache_prompt_fields="${JB_CACHE_PROMPT_FIELDS}")
+        fi
     fi
 
     if [[ "${RUN_BASELINE}" == "1" ]]; then
