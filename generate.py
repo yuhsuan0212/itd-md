@@ -10,6 +10,7 @@ from utils.llada import (
     extend_attention_mask as _extend_attention_mask,
     forward_logits as _forward_logits,
     get_num_transfer_tokens,
+    prepare_attention_mask_for_model as _prepare_attention_mask_for_model,
 )
 from utils.pooling import (
     build_pool_mask as _build_pool_mask,
@@ -210,6 +211,7 @@ def _polytope_risk_from_embeds(
     substituting a candidate token (the faithful alternative to the first-order
     surrogate ``g·(e(v) − e([m]))``).
     """
+    attention_mask = _prepare_attention_mask_for_model(model, attention_mask)
     out = model(
         inputs_embeds=inp_embeds,
         attention_mask=attention_mask,
@@ -479,9 +481,12 @@ def gradient_controlled_generate(
                             .contiguous()
                             .requires_grad_(True)
                         )
+                        model_attention_mask = _prepare_attention_mask_for_model(
+                            model, attention_mask,
+                        )
                         out = model(
                             inputs_embeds=inp_emb,
-                            attention_mask=attention_mask,
+                            attention_mask=model_attention_mask,
                             output_hidden_states=True,
                         )
                         logits = out.logits.detach()

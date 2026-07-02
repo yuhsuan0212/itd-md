@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import torch
 
-from utils.llada import load_llada_model_and_tokenizer as _unified_load
+from utils.llada import (
+    load_llada_model_and_tokenizer as _unified_load,
+    prepare_attention_mask_for_model,
+)
 
 
 def load_llada_model_and_tokenizer(
@@ -28,6 +31,7 @@ class LLaDABackboneFeatureExtractor:
         self, *, input_ids: torch.Tensor, attention_mask: torch.Tensor
     ) -> torch.Tensor:
         """Run frozen backbone and return last-layer hidden states [B, L, H]."""
+        attention_mask = prepare_attention_mask_for_model(self.model, attention_mask)
         outputs = self.model(
             input_ids=input_ids,
             attention_mask=attention_mask,

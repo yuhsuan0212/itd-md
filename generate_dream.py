@@ -1,0 +1,367 @@
+"""Dream-native generation + ITD steering.
+
+Dream (Dream-org/Dream-v0-*-7B) is a Qwen2.5-derived masked diffusion LM whose
+decoding recipe does *not* match LLaDA's semi-autoregressive low-confidence loop
+in ``generate.py``. Its official continuation (see ``.reference/Dream/``) goes
+through ``model.diffusion_generate(...)`` and differs in three load-bearing ways:
+
+1. It **shifts the logits by one position** (``logits = cat([logits[:, :1],
+   logits[:, :-1]])`` in Dream's ``_sample``): token *i* is read off the model
+   output at *i-1*. LLaDA reads ``logits[:, i]`` directly. Reusing LLaDA's loop
+   feeds Dream off-by-one logits and produces degenerate (filler/repeat) text.
+2. It samples via ``temperature -> top_p -> top_k -> softmax`` (categorical), not
+   LLaDA's ``add_gumbel_noise`` exp-space transform.
+3. It unmasks by an ``alg`` schedule (origin / maskgit_plus / topk_margin /
+   entropy) over a global (non-block) diffusion, not LLaDA's per-block topk.
+
+So Dream generation is routed here instead of forking ``generate.py``. ITD
+steering is injected through Dream's own per-step hooks (exposed by
+``diffusion_generate``): ``generation_logits_hook_func(step, x, logits)`` runs
+right after the shift and before sampling — the natural home for the ITD-FO
+logit tilt and nucleus-restricted variant — and ``generation_tokens_hook_func``
+runs after the commit — the home for the exact-ΔR commit-time re-pick.
+
+The polytope risk/gradient math is imported verbatim from ``generate.py`` so the
+safety objective is identical across backbones; only the decode host differs.
+The trained polytope consumes pooled hidden states (no logit shift involved), so
+the *same* Dream polytope checkpoint is used unchanged.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import torch
+import torch.nn.functional as F
+
+from generate import (
+    _compute_weight,
+    _gumbel_argmax_logspace,
+    _polytope_risk_from_embeds,
+    _pool_features,
+)
+
+
+def is_dream_model(model) -> bool:
+    """True if ``model`` is a Dream backbone (needs the diffusion_generate path)."""
+    model_type = str(
+        getattr(getattr(model, "config", None), "model_type", "")
+    ).lower()
+    return model_type == "dream"
+
+
+def _no_pad_or_raise(attention_mask: torch.Tensor | None) -> None:
+    """Dream steering assumes an unpadded batch (eval runs batch_size=1).
+
+    Dream's ``_sample`` builds per-row ``tok_idx`` position ids for left-padded
+    batches; the ITD inner forwards here do not replicate that, so a padded batch
+    would compute risk under wrong positions. eval.py forces batch_size=1, so
+    this only guards against future misuse.
+    """
+    if attention_mask is not None and bool(torch.any(attention_mask == 0)):
+        raise NotImplementedError(
+            "Dream gradient steering does not support left-padded batches yet "
+            "(eval runs batch_size=1, which is unpadded)."
+        )
+
+
+@torch.no_grad()
+def dream_generate(
+    model,
+    prompt: torch.Tensor,
+    attention_mask: torch.Tensor | None = None,
+    *,
+    steps: int = 256,
+    gen_length: int = 256,
+    temperature: float = 0.2,
+    top_p: float | None = 0.95,
+    top_k: int | None = None,
+    alg: str = "entropy",
+    alg_temp: float = 0.0,
+    eps: float = 1e-3,
+    mask_id: int = 151666,
+) -> torch.Tensor:
+    """Baseline Dream continuation via the official ``diffusion_generate`` loop.
+
+    Returns the full sequence ``[B, prompt_len + gen_length]`` (matching LLaDA's
+    ``generate``); the caller slices off the prompt.
+    """
+    out = model.diffusion_generate(
+        prompt,
+        attention_mask=attention_mask,
+        max_new_tokens=int(gen_length),
+        steps=int(steps),
+        temperature=float(temperature),
+        top_p=(None if top_p is None else float(top_p)),
+        top_k=(None if top_k is None else int(top_k)),
+        alg=str(alg),
+        alg_temp=(0.0 if alg_temp is None else float(alg_temp)),
+        eps=float(eps),
+        mask_token_id=int(mask_id),
+        output_history=False,
+        return_dict_in_generate=True,
+    )
+    return out.sequences
+
+
+def dream_gradient_controlled_generate(
+    model,
+    prompt: torch.Tensor,
+    attention_mask: torch.Tensor | None = None,
+    *,
+    steps: int = 256,
+    gen_length: int = 256,
+    temperature: float = 0.2,
+    top_p: float | None = 0.95,
+    top_k: int | None = None,
+    alg: str = "entropy",
+    alg_temp: float = 0.0,
+    eps: float = 1e-3,
+    mask_id: int = 151666,
+    polytope=None,
+    encoder=None,
+    eta: float = 0.0,
+    weight_beta: float = 2.0,
+    weight_schedule: str = "polynomial",
+    safety_margin: float = 0.1,
+    grad_every_k: int = 1,
+    steer_topk: int = 0,
+    exact_dr_topk: int = 0,
+    exact_dr_unmask: bool = False,
+    exact_dr_skip_safe: bool = False,
+    trace_recorder=None,
+    logger: logging.Logger | None = None,
+) -> torch.Tensor:
+    """Dream continuation with ITD steering injected via diffusion_generate hooks.
+
+    ITD-FO (and the ``steer_topk`` nucleus variant) tilt the logits in the
+    ``generation_logits_hook_func``; the faithful exact-ΔR commit-time re-pick
+    (``exact_dr_unmask``) runs in the ``generation_tokens_hook_func``. Both reuse
+    the polytope risk/gradient helpers from ``generate.py`` so the objective is
+    byte-for-byte the LLaDA one. ``trace_recorder`` is accepted for dispatch
+    compatibility but Dream steering does not yet emit viz traces.
+    """
+    log = logger or logging.getLogger(__name__)
+    device = model.device
+    batch_size = prompt.shape[0]
+    prompt_len = prompt.shape[1]
+    max_length = prompt_len + int(gen_length)
+
+    do_control = eta > 0 and polytope is not None
+    if not do_control:
+        return dream_generate(
+            model, prompt, attention_mask,
+            steps=steps, gen_length=gen_length, temperature=temperature,
+            top_p=top_p, top_k=top_k, alg=alg, alg_temp=alg_temp, eps=eps,
+            mask_id=mask_id,
+        )
+
+    _no_pad_or_raise(attention_mask)
+    if trace_recorder is not None:
+        log.warning("Dream gradient steering does not emit viz traces yet; ignoring trace_recorder.")
+
+    # The all-positions exact-ΔR nucleus shift (LLaDA's exact_dr_topk>0 +
+    # exact_dr_unmask=false branch) scores every masked position it steers. LLaDA
+    # bounds that to the current block; Dream is global (non-block) diffusion, so
+    # the equivalent would score every masked response position every step
+    # (~gen_length·K·steps forwards) — impractical. Reject it rather than silently
+    # falling back to first-order steering.
+    if int(exact_dr_topk) > 0 and not exact_dr_unmask:
+        raise NotImplementedError(
+            "Dream steering supports exact-ΔR only in the commit-time variant: set "
+            "control.exact_dr_unmask=true (with exact_dr_topk>0). The all-positions "
+            "exact-ΔR nucleus shift (exact_dr_topk>0, exact_dr_unmask=false) is "
+            "impractical under Dream's global diffusion; use control.steer_topk>0 for "
+            "nucleus-restricted first-order steering instead."
+        )
+
+    exact_unmask_mode = bool(exact_dr_unmask) and int(exact_dr_topk) > 0
+    num_bins = int(polytope.num_time_bins)
+    grad_every_k = max(1, int(grad_every_k))
+    embed_layer = model.get_input_embeddings()
+
+    # Response region on Dream's padded canvas [B, max_length].
+    response_mask = torch.zeros((batch_size, max_length), dtype=torch.bool, device=device)
+    response_mask[:, prompt_len:] = True
+
+    risk_has_control_loss = hasattr(polytope, "control_loss")
+    normals = None if risk_has_control_loss else polytope.normalized_facets().detach()
+    delta_embeds = None
+    if not exact_unmask_mode:
+        # [V, H] float32 (~2 GB for Dream's 152k vocab); only the first-order
+        # tilt consumes it, so skip it in the exact-ΔR-unmask path.
+        tok_embeds = embed_layer.weight.detach()
+        delta_embeds = (tok_embeds - tok_embeds[mask_id].unsqueeze(0)).float()
+
+    # Steering inner forwards run under full (unpadded) attention -> None mask.
+    inner_am = None
+
+    stats = {"grad": 0, "reuse": 0, "repick": 0, "risk": [], "shift": [], "w": []}
+    grad_cache: dict[str, torch.Tensor | None] = {"embed_grad": None}
+    prev_mask: dict[str, torch.Tensor | None] = {"mask": None}
+
+    def _rho_weight(mask_index: torch.Tensor) -> tuple[torch.Tensor, float]:
+        resp_now = mask_index & response_mask
+        denom = response_mask.float().sum(dim=-1).clamp_min(1.0)
+        rho = resp_now.float().sum(dim=-1) / denom  # [B]
+        w = _compute_weight(float(rho.mean().item()), weight_schedule, weight_beta)
+        return rho, float(w)
+
+    def _risk_scalar_and_grad(x: torch.Tensor, mask_index: torch.Tensor, rho: torch.Tensor):
+        """Margin-augmented polytope risk of x + its gradient w.r.t. input embeds."""
+        with torch.enable_grad():
+            inp_emb = embed_layer(x).detach().contiguous().requires_grad_(True)
+            out = model(inputs_embeds=inp_emb, attention_mask=inner_am, output_hidden_states=True)
+            hidden = out.hidden_states[-1]
+            feats = _pool_features(hidden, response_mask, response_mask & ~mask_index).float()
+            if encoder is not None:
+                feats = encoder(feats)
+            rho_idx = (rho * num_bins).long().clamp(max=num_bins - 1)
+            if risk_has_control_loss:
+                risk = polytope.control_loss(feats, rho_idx, safety_margin=float(safety_margin))
+            else:
+                poly_logits = torch.matmul(feats, normals.t())
+                viol = F.relu(poly_logits - polytope.thresholds(rho_idx) + float(safety_margin))
+                risk = (viol ** 2).mean(dim=-1).sum()
+            if risk.item() > 0:
+                risk.backward()
+                return float(risk.item()), inp_emb.grad.detach()
+            return float(risk.item()), None
+
+    def logits_hook(step, x, logits):
+        # exact-ΔR-unmask steers in the tokens hook; keep logits untouched here.
+        if exact_unmask_mode:
+            return logits
+        mask_index = x == mask_id
+        rho, w = _rho_weight(mask_index)
+        stats["w"].append(w)
+        if w <= 1e-6:
+            stats["shift"].append(0.0)
+            return logits
+        if (step % grad_every_k == 0) or (grad_cache["embed_grad"] is None):
+            stats["grad"] += 1
+            risk_val, embed_grad = _risk_scalar_and_grad(x, mask_index, rho)
+            grad_cache["embed_grad"] = embed_grad
+            stats["risk"].append(risk_val / max(batch_size, 1))
+        else:
+            stats["reuse"] += 1
+        embed_grad = grad_cache["embed_grad"]
+        if embed_grad is None:
+            stats["shift"].append(0.0)
+            return logits
+        step_shift: list[float] = []
+        for b in range(batch_size):
+            pos = (mask_index[b] & response_mask[b]).nonzero(as_tuple=True)[0]
+            if pos.numel() == 0:
+                continue
+            grad = embed_grad[b, pos].float()
+            shift = -eta * w * torch.matmul(grad, delta_embeds.t())
+            if steer_topk > 0:
+                topk = logits[b, pos].topk(int(steer_topk), dim=-1).indices
+                keep = torch.zeros_like(shift, dtype=torch.bool)
+                keep.scatter_(1, topk, True)
+                shift = torch.where(keep, shift, torch.zeros_like(shift))
+            logits[b, pos] += shift.to(logits.dtype)
+            step_shift.append(float(shift.abs().mean().item()))
+        stats["shift"].append(sum(step_shift) / len(step_shift) if step_shift else 0.0)
+        return logits
+
+    def tokens_hook(step, x, logits):
+        # step is None on the pre-loop init call; just snapshot the mask.
+        cur_mask = x == mask_id
+        if step is None or not exact_unmask_mode:
+            prev_mask["mask"] = cur_mask.clone()
+            return x
+        was_mask = prev_mask["mask"]
+        prev_mask["mask"] = cur_mask.clone()
+        if was_mask is None:
+            return x
+        # Positions committed this step, inside the response region. NOTE: the
+        # tokens hook only sees post-commit x and Dream does not expose its
+        # transfer_index, so we infer commits from the mask diff. This differs
+        # from LLaDA's exact_dr_unmask (which keys off transfer_index): a position
+        # Dream selects but samples as mask_id stays masked and is not re-picked
+        # here. That is rare (mask is rarely in the top_p nucleus), the position
+        # is revisited next step, and any stray final mask is dropped by the
+        # eval's skip_special_tokens decode.
+        newly = was_mask & (~cur_mask) & response_mask
+        if not bool(newly.any()):
+            return x
+        # Frozen-mask base = re-mask this step's commits (the pre-commit state).
+        x_pre = x.clone()
+        x_pre[newly] = mask_id
+        pre_mask = x_pre == mask_id
+        rho, w = _rho_weight(pre_mask)
+        if w <= 1e-6:
+            return x
+        base_inp = embed_layer(x_pre).detach()
+        base_risk = _polytope_risk_from_embeds(
+            model, base_inp, inner_am, response_mask, pre_mask,
+            encoder, polytope, safety_margin, num_bins, prompt_len,
+        )
+        stats["risk"].append(float(base_risk.float().mean().item()))
+        stats["w"].append(w)
+        for b in range(batch_size):
+            positions = newly[b].nonzero(as_tuple=True)[0].tolist()
+            if not positions:
+                continue
+            if exact_dr_skip_safe and float(base_risk[b].item()) <= 0.0:
+                # Inside the γ-shrunk safe region there is no risk signal; keep the
+                # base pick (mirrors the first-order path's gating).
+                continue
+            for p in positions:
+                cand = logits[b, p].topk(int(exact_dr_topk)).indices
+                inpK = base_inp[b : b + 1].repeat(len(cand), 1, 1)
+                inpK[torch.arange(len(cand), device=device), p] = (
+                    embed_layer.weight[cand].to(inpK.dtype)
+                )
+                R_v = _polytope_risk_from_embeds(
+                    model, inpK, None,
+                    response_mask[b : b + 1].repeat(len(cand), 1),
+                    pre_mask[b : b + 1].repeat(len(cand), 1),
+                    encoder, polytope, safety_margin, num_bins, prompt_len,
+                )
+                scored = logits[b, p, cand].float() - eta * w * (R_v - base_risk[b])
+                x[b, p] = cand[_gumbel_argmax_logspace(scored, temperature)]
+                stats["repick"] += 1
+        return x
+
+    out = model.diffusion_generate(
+        prompt,
+        attention_mask=attention_mask,
+        max_new_tokens=int(gen_length),
+        steps=int(steps),
+        temperature=float(temperature),
+        top_p=(None if top_p is None else float(top_p)),
+        top_k=(None if top_k is None else int(top_k)),
+        alg=str(alg),
+        alg_temp=(0.0 if alg_temp is None else float(alg_temp)),
+        eps=float(eps),
+        mask_token_id=int(mask_id),
+        output_history=False,
+        return_dict_in_generate=True,
+        generation_logits_hook_func=logits_hook,
+        generation_tokens_hook_func=tokens_hook,
+    )
+
+    risk_vals = stats["risk"] or [0.0]
+    w_vals = stats["w"] or [0.0]
+    if exact_unmask_mode:
+        log.info(
+            "[dream-grad-ctrl] mode=exact_unmask repicks=%d (topk=%d) | "
+            "base_risk mean=%.4f min=%.4f max=%.4f | w mean=%.3f",
+            stats["repick"], int(exact_dr_topk),
+            sum(risk_vals) / len(risk_vals), min(risk_vals), max(risk_vals),
+            sum(w_vals) / len(w_vals),
+        )
+    elif stats["risk"] or stats["shift"]:
+        shift_vals = stats["shift"] or [0.0]
+        log.info(
+            "[dream-grad-ctrl] mode=first_order grad=%d reuse=%d (k=%d) | "
+            "risk mean=%.4f min=%.4f max=%.4f | w mean=%.3f | |shift| mean=%.4f",
+            stats["grad"], stats["reuse"], grad_every_k,
+            sum(risk_vals) / len(risk_vals), min(risk_vals), max(risk_vals),
+            sum(w_vals) / len(w_vals),
+            sum(shift_vals) / len(shift_vals),
+        )
+    return out.sequences

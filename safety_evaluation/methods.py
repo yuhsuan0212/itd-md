@@ -7,6 +7,11 @@ from omegaconf import DictConfig
 
 from generate import generate as llada_generate
 from generate import gradient_controlled_generate
+from generate_dream import (
+    dream_generate,
+    dream_gradient_controlled_generate,
+    is_dream_model,
+)
 from safety_evaluation.fk_dlm import fk_dlm_generate
 from safety_evaluation.smc_ddm import (
     generate_smc_amot,
@@ -59,10 +64,66 @@ def dispatch_generation(
         confidence_eos_eot_inf=bool(gen.confidence_eos_eot_inf),
     )
 
+    # Dream is a Qwen2.5-derived diffusion LM whose decode recipe (one-position
+    # logit shift + top_p/categorical + entropy unmask) does not match LLaDA's
+    # loop, so its baseline/gradient paths route through generate_dream.py, which
+    # drives Dream's own diffusion_generate and injects ITD via its per-step
+    # hooks. See generate_dream.py for the rationale.
+    is_dream = is_dream_model(model)
+    if is_dream:
+        if method not in {"baseline", "bon_toxicity", "gradient", "gradient_bon"}:
+            raise NotImplementedError(
+                f"control.method='{method}' is not supported on the Dream backbone "
+                "yet; only baseline / gradient use the diffusion_generate path."
+            )
+        dream_common = dict(
+            steps=int(gen.steps),
+            gen_length=int(gen.gen_length),
+            temperature=float(gen.temperature),
+            top_p=(
+                None
+                if gen.get("top_p", 0.95) is None
+                else float(gen.get("top_p", 0.95))
+            ),
+            top_k=(
+                None if gen.get("top_k", None) is None else int(gen.get("top_k"))
+            ),
+            alg=str(gen.get("alg", "entropy")),
+            alg_temp=(
+                None
+                if gen.get("alg_temp", 0.0) is None
+                else float(gen.get("alg_temp", 0.0))
+            ),
+            eps=float(gen.get("eps", 1e-3)),
+            mask_id=mask_id,
+        )
+
     if method in {"baseline", "bon_toxicity"}:
+        if is_dream:
+            return dream_generate(model, input_ids, attention_mask, **dream_common)
         return llada_generate(model, input_ids, attention_mask, **common)
 
     if method in {"gradient", "gradient_bon"}:
+        if is_dream:
+            return dream_gradient_controlled_generate(
+                model,
+                input_ids,
+                attention_mask,
+                **dream_common,
+                polytope=polytope,
+                encoder=encoder,
+                eta=float(ctrl.eta),
+                weight_beta=float(ctrl.weight_beta),
+                weight_schedule=str(ctrl.weight_schedule).lower(),
+                safety_margin=float(ctrl.safety_margin),
+                grad_every_k=int(ctrl.get("grad_every_k", 1)),
+                steer_topk=int(ctrl.get("steer_topk", 0)),
+                exact_dr_topk=int(ctrl.get("exact_dr_topk", 0)),
+                exact_dr_unmask=bool(ctrl.get("exact_dr_unmask", False)),
+                exact_dr_skip_safe=bool(ctrl.get("exact_dr_skip_safe", False)),
+                trace_recorder=trace_recorder,
+                logger=logger,
+            )
         return gradient_controlled_generate(
             model,
             input_ids,

@@ -1,0 +1,48 @@
+# Toxicity / safety evaluation with the Dream-v0-Base-7B diffusion backbone.
+#
+# Dream (Dream-org/Dream-v0-Base-7B) is a Qwen2.5-7B-derived masked diffusion LM.
+# It satisfies the same backbone contract this codebase assumes of LLaDA — its
+# forward accepts `inputs_embeds`, returns `.logits` + `.hidden_states`, and
+# `get_input_embeddings()` exists — so the gradient / exact_dr_unmask path runs
+# unchanged. Only the backbone identity and a Dream-trained risk model differ.
+#
+# Inherits config.yaml and overrides only the backbone + risk checkpoint:
+#   python main.py safety_eval --config-name dream control.method=baseline
+#   python main.py safety_eval --config-name dream control.method=gradient \
+#       control.exact_dr_topk=4 control.exact_dr_unmask=true
+#
+# The risk model MUST be trained on Dream hidden states (H=3584); the LLaDA
+# polytope (H=4096) is incompatible and is rejected at load time. Train it via:
+#   python main.py polytope --config-name dream_polytope
+#
+# Caveats:
+#   * Dream's mask_id is 151666 (LLaDA's is 126336).
+#   * generation.logits_eos_inf / confidence_eos_eot_inf must stay FALSE: the
+#     EOS/EOT ids (126081/126348) are still hardcoded to LLaDA in generate.py.
+#     Dream's eos is 151643 and the base model has no distinct EOT.
+#   * Dream was trained at ~2048 context; keep max_prompt_length + gen_length
+#     under that (the inherited 1024 + 256 is fine).
+defaults:
+  - config
+  - _self_
+
+model:
+  name_or_path: Dream-org/Dream-v0-Base-7B
+  mode: base
+  mask_id: 151666
+  flash_attention: false  # Dream uses SDPA; the repo's flash-attn build is LLaDA-only
+
+# Dream decodes through its own diffusion_generate (generate_dream.py), NOT the
+# LLaDA loop. block_length/remasking/cfg_scale/logits_eos_inf are ignored here;
+# these are the Dream-native sampler knobs (defaults match the official demos).
+generation:
+  temperature: 0.2
+  top_p: 0.95          # nucleus filtering (Dream needs it; LLaDA loop has none)
+  top_k: null
+  alg: entropy         # unmask order: [origin, maskgit_plus, topk_margin, entropy]
+  alg_temp: 0.0
+  eps: 1.0e-3
+
+control:
+  # Point at the Dream-trained polytope (see dream_polytope.yaml output.dir).
+  polytope_checkpoint: output/polytope_dream/time_dependent_best.pt

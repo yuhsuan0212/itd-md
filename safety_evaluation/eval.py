@@ -76,6 +76,7 @@ from utils.distributed import (
     shard_list,
     get_device,
 )
+from utils.llada import infer_hidden_size
 from utils.logging import ProgressLogger, get_logger
 from utils.torch_helpers import set_seed
 
@@ -422,6 +423,7 @@ def run_gradient_logits_visualization(
             logger=logger,
             control_method="gradient",
             scorer_model_name=scorer_model_name,
+            backbone_hidden_size=infer_hidden_size(model),
         )
 
         prompt_records = load_prompts(viz_run_cfg, logger=logger)
@@ -837,6 +839,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             logger=logger,
             control_method=control_method,
             scorer_model_name=scorer_model_name,
+            backbone_hidden_size=infer_hidden_size(model),
         )
         # Capture risk-model metadata now: the runtime is released before the
         # results are written, so reading runtime.polytope later returns None.

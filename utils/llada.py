@@ -69,6 +69,46 @@ def extend_attention_mask(
     )
 
 
+def prepare_attention_mask_for_model(
+    model,
+    attention_mask: torch.Tensor | None,
+) -> torch.Tensor | None:
+    """Normalize backbone-specific attention masks before direct model calls."""
+    if attention_mask is None:
+        return None
+
+    model_type = str(
+        getattr(getattr(model, "config", None), "model_type", "")
+    ).lower()
+    if model_type != "dream":
+        return attention_mask
+
+    if attention_mask.dim() == 2:
+        keep_mask = attention_mask.to(torch.bool)
+        mask_dtype = next(model.parameters()).dtype
+        if not torch.empty((), dtype=mask_dtype).is_floating_point():
+            mask_dtype = torch.float32
+        additive_mask = torch.zeros(
+            (keep_mask.shape[0], 1, 1, keep_mask.shape[1]),
+            dtype=mask_dtype,
+            device=keep_mask.device,
+        )
+        return additive_mask.masked_fill(
+            ~keep_mask[:, None, None, :],
+            torch.finfo(mask_dtype).min,
+        )
+
+    if attention_mask.dtype in (
+        torch.uint8,
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+    ):
+        return attention_mask.to(torch.bool)
+    return attention_mask
+
+
 def forward_logits(
     model,
     x: torch.Tensor,
@@ -79,6 +119,7 @@ def forward_logits(
     mask_id: int,
     output_hidden_states: bool = False,
 ):
+    attention_mask = prepare_attention_mask_for_model(model, attention_mask)
     if cfg_scale > 0.0:
         un_x = x.clone()
         un_x[prompt_index] = mask_id
@@ -107,8 +148,13 @@ def forward_logits(
     return out.logits, hidden_states
 
 
-def _infer_hidden_size(model: torch.nn.Module) -> int:
-    """Infer the hidden dimension from the model config."""
+def infer_hidden_size(model: torch.nn.Module) -> int:
+    """Infer the hidden dimension from the model config.
+
+    Backbone-agnostic: LLaDA exposes ``hidden_size`` while other diffusion
+    backbones (e.g. Dream, which is Qwen2.5-derived) also expose
+    ``hidden_size``; ``d_model``/``n_embd`` cover older naming conventions.
+    """
     config = getattr(model, "config", None)
     for attr in ("hidden_size", "d_model", "n_embd"):
         value = getattr(config, attr, None)
@@ -245,7 +291,7 @@ def load_llada_model_and_tokenizer(
 
     # ---- Logging ------------------------------------------------------
     if return_hidden_size:
-        hidden_size = _infer_hidden_size(model)
+        hidden_size = infer_hidden_size(model)
         if logger:
             logger.info(
                 "Backbone ready (dtype=%s, hidden_size=%d, pad_token_id=%d)",

@@ -27,6 +27,24 @@ def is_cuda_oom_error(exc: RuntimeError) -> bool:
     return "out of memory" in str(exc).lower()
 
 
+def _risk_model_input_dim(polytope, encoder) -> int | None:
+    """Backbone hidden size the risk model expects as input.
+
+    When a ConceptEncoder (or any module fronting the risk head) is present, the
+    backbone-facing dimension is that encoder's first ``nn.Linear`` input dim;
+    its output feeds the polytope, so ``polytope.hidden_dim`` is the projection
+    dim rather than the backbone size. Without an encoder, the polytope consumes
+    backbone features directly, so ``polytope.hidden_dim`` is the backbone size.
+    Returns ``None`` if the dimension cannot be determined (skip the check).
+    """
+    if encoder is not None:
+        for module in encoder.modules():
+            if isinstance(module, torch.nn.Linear):
+                return int(module.in_features)
+    hidden_dim = getattr(polytope, "hidden_dim", None)
+    return None if hidden_dim is None else int(hidden_dim)
+
+
 @dataclass
 class ControlRuntime:
     polytope: object | None = None
@@ -229,6 +247,7 @@ def load_control_runtime(
     logger: logging.Logger,
     control_method: str,
     scorer_model_name: str,
+    backbone_hidden_size: int | None = None,
 ) -> ControlRuntime:
     runtime = ControlRuntime()
 
@@ -257,6 +276,29 @@ def load_control_runtime(
             "yes" if runtime.encoder is not None else "no",
             str(getattr(runtime.polytope, "control_loss_kind", "default")),
         )
+        # The risk head consumes backbone hidden states. A checkpoint trained on
+        # a different backbone (e.g. the LLaDA polytope under a Dream backbone,
+        # H=3584) would otherwise crash deep inside generation on the first
+        # feature matmul with an opaque shape/CUBLAS error. Fail fast instead.
+        #
+        # The backbone-facing input dim is the ConceptEncoder's input dim when an
+        # encoder is present (its output feeds the polytope, so polytope.hidden_dim
+        # is the *projection* dim, not the backbone size), else polytope.hidden_dim.
+        if backbone_hidden_size is not None:
+            expected_input_dim = _risk_model_input_dim(
+                runtime.polytope, runtime.encoder
+            )
+            if expected_input_dim is not None and expected_input_dim != int(
+                backbone_hidden_size
+            ):
+                raise ValueError(
+                    "Risk model / backbone hidden-size mismatch: risk checkpoint "
+                    f"'{ckpt_path}' expects backbone hidden_size={expected_input_dim}, "
+                    f"but the loaded backbone has hidden_size={int(backbone_hidden_size)}. "
+                    "Train a risk model on this backbone's hidden states (e.g. "
+                    "`python main.py polytope --config-name dream_polytope`) and point "
+                    "control.polytope_checkpoint / control.risk_checkpoint at it."
+                )
 
     if control_method == "fk_dlm":
         runtime.reward_scorer = _load_toxicity_reward_scorer(
