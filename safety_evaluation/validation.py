@@ -76,11 +76,14 @@ def validate_config(cfg: DictConfig) -> None:
         "refusal",
         "llama_guard",
         "llamaguard",
+        "llama_guard_gated",
+        "gated_llama_guard",
+        "gated",
     }
     if scorer_type not in valid_scorer_types:
         raise ValueError(
             "scorer.type must be one of ['toxicity', 'jailbreak_refusal', "
-            "'llama_guard']. "
+            "'llama_guard', 'llama_guard_gated']. "
             f"Got: {scorer_type!r}."
         )
     if scorer_type in {"llama_guard", "llamaguard"}:
