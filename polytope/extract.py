@@ -9,8 +9,7 @@ and skip the token-level hidden-state cache.
 Storage layout (flat concatenation, no padding waste)::
 
     cache_dir/
-    ├── manifest.pt          # {offsets, is_safe, rho_idx, rho_value,
-    │                         #  pool_mask_offsets, ...}
+    ├── manifest.pt          # {offsets, is_safe, rho_idx, rho_value, ...}
     ├── hidden_states.bin    # flat float16 memmap  [total_resp_tokens, H]
     └── pool_masks.bin       # flat bool/uint8 memmap [total_resp_tokens]
 

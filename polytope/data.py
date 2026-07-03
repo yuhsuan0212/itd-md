@@ -394,7 +394,6 @@ class CorruptionDataset(Dataset[dict[str, torch.Tensor] | None]):
             "is_safe": is_safe,
             "rho_idx": torch.tensor(rho_idx, dtype=torch.long),
             "rho_value": rho_value,
-            "noised_positions": move_indices,
         }
 
 
@@ -411,7 +410,6 @@ def collate_skip_none(batch: list[dict[str, torch.Tensor] | None]) -> Any:
         "attention_mask",
         "response_mask",
         "unmasked_response_mask",
-        "noised_positions",
     }
 
     result: dict[str, Any] = {}

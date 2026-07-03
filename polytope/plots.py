@@ -519,7 +519,6 @@ def build_evaluation_plots(
     *,
     output_dir: Path,
     rho_grid: torch.Tensor,
-    val_loader: Any | None = None,
     td_val_loader: Any | None = None,
     ti_val_loader: Any | None = None,
     device: torch.device,
@@ -536,8 +535,8 @@ def build_evaluation_plots(
 
     rhos = rho_grid.detach().cpu().numpy().astype(float)
     num_bins = int(rho_grid.shape[0])
-    td_loader = td_val_loader if td_val_loader is not None else val_loader
-    ti_loader = ti_val_loader if ti_val_loader is not None else val_loader
+    td_loader = td_val_loader
+    ti_loader = ti_val_loader
 
     td_scores_labels: dict[int, dict[str, torch.Tensor]] | None = None
     ti_scores_labels: dict[int, dict[str, torch.Tensor]] | None = None

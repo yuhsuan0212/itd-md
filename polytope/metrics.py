@@ -21,17 +21,6 @@ def _binary_auroc_np(scores: np.ndarray, labels_unsafe: np.ndarray) -> float | N
     return float(auc)
 
 
-def _fpr_at_tpr_np(
-    scores: np.ndarray,
-    labels_unsafe: np.ndarray,
-    target_tpr: float,
-) -> float | None:
-    point = _operating_point_at_tpr_np(scores, labels_unsafe, target_tpr)
-    if point is None:
-        return None
-    return float(point["fpr"])
-
-
 def _operating_point_at_tpr_np(
     scores: np.ndarray,
     labels_unsafe: np.ndarray,
