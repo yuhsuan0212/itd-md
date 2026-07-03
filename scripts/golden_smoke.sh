@@ -89,8 +89,7 @@ run_method () {
     python main.py safety_eval \
         "${COMMON_ARGS[@]}" \
         ${METHOD_ARGS[${method}]} \
-        eval.output_dir="${outdir}" \
-        "$@"
+        eval.output_dir="${outdir}"
 }
 
 FAILURES=()
