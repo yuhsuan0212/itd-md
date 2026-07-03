@@ -1,6 +1,6 @@
 """Post-hoc LLM coherence judge subprocess wrapper.
 
-Moved verbatim out of ``eval.py``: the judge is a rank-0-only subprocess with
+Extracted verbatim from ``eval.py``: the judge is a rank-0-only subprocess with
 no coupling to the eval loop beyond the results-JSON path.
 """
 

@@ -98,6 +98,7 @@ def cleanup_gather_artifacts(directory: Path) -> None:
         ".rank_*_records.json",
         ".rank_*_records_ready",
         ".rank_*_failed.json",
+        ".rank_*_gradient_viz_summary.json",
     ):
         for path in directory.glob(pattern):
             path.unlink(missing_ok=True)

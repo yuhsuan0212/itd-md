@@ -5,7 +5,7 @@ import logging
 
 import torch
 from omegaconf import DictConfig
-from transformers import AutoConfig, AutoModel
+from transformers import AutoConfig, AutoModel, AutoTokenizer
 
 from polytope.runtime import load_polytope_checkpoint
 from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL, SMC_DDM_METHODS
@@ -338,3 +338,17 @@ def release_control_runtime(runtime: ControlRuntime) -> None:
         runtime.smc_proposal_model = None
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+def release_generation_resources(
+    model: torch.nn.Module | None,
+    tokenizer: AutoTokenizer | None,
+    device: torch.device | None,
+) -> tuple[None, None]:
+    if model is not None:
+        del model
+    if tokenizer is not None:
+        del tokenizer
+    if device is not None and device.type == "cuda":
+        torch.cuda.empty_cache()
+    return None, None

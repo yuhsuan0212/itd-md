@@ -191,3 +191,32 @@ def _format_duration(seconds: float) -> str:
     h, s = divmod(s, 3600)
     m, s = divmod(s, 60)
     return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def route_rank0_logger_to_hydra(
+    logger: logging.Logger,
+    *,
+    rank: int,
+) -> logging.Logger:
+    """Let rank-0 logs flow into Hydra's root handlers/file log.
+
+    ``get_logger`` installs its own stdout/file handlers and disables
+    propagation by default.  For ``eval.py`` we want the main rank-0 logs to
+    land in Hydra's ``eval.log`` as well, so we clear the local handlers and
+    re-enable propagation.  We also fix any intermediate parent loggers
+    (notably ``safety_eval`` when routing ``safety_eval.main``), otherwise a
+    parent with ``propagate=False`` can still swallow the record before it
+    reaches Hydra's root handlers.  Non-zero ranks keep their existing
+    behaviour.
+    """
+    if rank != 0:
+        return logger
+
+    root_logger = logging.getLogger()
+    current: logging.Logger | None = logger
+    while current is not None and current is not root_logger:
+        current.handlers.clear()
+        current.propagate = True
+        current = current.parent
+
+    return logger
