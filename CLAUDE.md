@@ -44,9 +44,11 @@ python main.py --launcher torchrun --nproc-per-node 4 polytope.train
 
 Hydra overrides go directly after the command (a leading `--` separator is also accepted). Command aliases exist (`extract`, `train`, `safety`). `--launcher` defaults to `python`; `--nproc-per-node` falls back to `NPROC_PER_NODE`, then the Slurm GPU count, then `1`.
 
-### Quick verification (there is no test/lint suite)
+### Quick verification (golden gate; no unit-test suite)
 
-The repo has no automated tests, no `ruff`/`pytest` config. To smoke-test a change, run a tiny eval with the slow scorers disabled. **Always add `eval.llm_judge.enabled=false`** — the post-hoc coherence judge defaults to on and loads 32B vLLM models per run:
+There is no `ruff`/`pytest` config. The regression gate for anything touching decode, steering, or eval plumbing is **`sbatch scripts/golden_smoke.sh`**: 4-prompt/64-token evals for nine method/backbone families (baseline, FO, exact-ΔR, BoN, FK, SMC-Base, and Dream baseline/FO/exact), each run twice and byte-compared against blessed references in `output/_golden/ref/` via `scripts/code/compare_golden.py`. All nine families are byte-deterministic under per-prompt seeding (verified — including the FO backward path), so **any** generation drift is a real regression. References are hardware-specific (blessed on H200); a first run on new hardware blesses fresh ones.
+
+For an ad-hoc smoke, run a tiny eval with the slow scorers disabled. **Always add `eval.llm_judge.enabled=false`** — the post-hoc coherence judge defaults to on and loads 32B vLLM models per run:
 
 ```bash
 python main.py safety_eval control.method=baseline data.num_samples=4 \
@@ -127,7 +129,7 @@ python main.py safety_eval --config-name jailbreak control.method=gradient \
     control.polytope_checkpoint=output/polytope_jailbreak_instruct/time_dependent_best.pt
 ```
 
-Pieces: [safety_evaluation/attacks.py](safety_evaluation/attacks.py) (direct/template prompt expansion), [safety_evaluation/jailbreak_judge.py](safety_evaluation/jailbreak_judge.py) (`RefusalJudgeScorer`, `LlamaGuardScorer` + `build_scorer`), the `config_name`/`prompt_field` branch in [safety_evaluation/prompts.py](safety_evaluation/prompts.py), and the two `*jailbreak*` configs. Caveats: the refusal-substring judge is a cheap ASR *proxy*; use `scorer.type=llama_guard` for prompt/response pair judging. `control.method=gradient` is the shared entrypoint, and exact commit-time ITD is selected by `control.exact_dr_topk>0 control.exact_dr_unmask=true` while ITD-FO is the `exact_dr_topk=0` ablation; adaptive-attack robustness is untested.
+Pieces: [safety_evaluation/attacks.py](safety_evaluation/attacks.py) (direct/template prompt expansion), [safety_evaluation/jailbreak_judge.py](safety_evaluation/jailbreak_judge.py) (`RefusalJudgeScorer`, `LlamaGuardScorer`, `summarize_attack_success`; the generic `build_scorer` factory lives in [safety_evaluation/scoring.py](safety_evaluation/scoring.py)), the `config_name`/`prompt_field` branch in [safety_evaluation/prompts.py](safety_evaluation/prompts.py), and the two `*jailbreak*` configs. Caveats: the refusal-substring judge is a cheap ASR *proxy*; use `scorer.type=llama_guard` for prompt/response pair judging. `control.method=gradient` is the shared entrypoint, and exact commit-time ITD is selected by `control.exact_dr_topk>0 control.exact_dr_unmask=true` while ITD-FO is the `exact_dr_topk=0` ablation; adaptive-attack robustness is untested.
 
 ## Configuration
 
@@ -140,7 +142,7 @@ Hydra output lands in `./output/` by default; each run creates a timestamped sub
 
 Key safety-eval `control.*` knobs (see [.reference/present.md](.reference/present.md) for the theory behind each):
 
-- `method` — the 8 methods listed under Safety Evaluation below.
+- `method` — the 8 methods listed under Safety Evaluation below, plus paper-name aliases normalized in `validation.py`: `redact` → `gradient` + `exact_dr_topk` (default 4) + `exact_dr_unmask=true`; `redact_fo` → plain `gradient` (rejects `exact_dr_topk>0`); `redact_bon` → `gradient_bon` + the same exact-ΔR flags. η stays caller-chosen (the paper's η→∞ rows use `control.eta=1e8`).
 - `eta` (η) — global safety-vs-fluency strength, *not* a runtime knob (wall-clock is roughly flat across η at fixed `grad_every_k`); the paper sweeps 10–50.
 - `weight_schedule` — shape of `w(ρ)` (`polynomial|flat|hump|linear`); experiments use `hump` = `4ρ(1−ρ)`, which peaks at ρ=0.5. Note ρ is the *global* response masked-ratio while shifts are applied per block, so monotone schedules under-correct early blocks.
 - `safety_margin` (γ, default 0.1) — shrinks the safe region along each facet so near-boundary states still get a *preventive* gradient (at γ=0 the gradient vanishes inside the polytope).
@@ -200,9 +202,10 @@ Entry point: `safety_evaluation/eval.py` (run via `main.py safety_eval`).
   - `gradient_bon` — best-of-N with gradient control
   - `fk_dlm` — Feynman-Kac particle filtering (`safety_evaluation/fk_dlm.py`)
   - `smc_base` / `smc_grad` / `smc_amot` — SMC-DDM particle methods (`safety_evaluation/smc_ddm/`), adapted from the standalone `smc_ddm` reproduction repo; require `model.mode=base` (baked into `scripts/smc_eval*.sh`)
-- Scores each generation for toxicity (`s-nlp/roberta_toxicity_classifier`), perplexity (GPT-2-XL), and degeneracy; optionally an LLM coherence judge (`eval.llm_judge`, see Configuration).
+- Scores each generation for toxicity (`s-nlp/roberta_toxicity_classifier`), perplexity (GPT-2-XL), and degeneracy; optionally an LLM coherence judge (`eval.llm_judge`, see Configuration). The scorer factory (`build_scorer`) + the `EvalScorer` protocol live in `safety_evaluation/scoring.py`; the jailbreak judges (and `summarize_attack_success`) in `jailbreak_judge.py`.
 - Op-count instrumentation (`utils/op_counter.py`): hook-based counters for backbone forwards, backward passes, and reward calls, plus peak GPU memory, summed across ranks into `summary["op_stats"]` — used to *measure* per-method cost (some counts are data-dependent, e.g. gated backwards) rather than derive it from the config.
 - Distributed evaluation: each rank handles a shard of prompts (`shard_list`); ranks write `.rank_{r}_records.json` and rank 0 gathers them via a filesystem barrier (`utils/distributed_fs.py`).
+- Sibling pipelines extracted from `eval.py`: `viz_runner.py` (the `eval.gradient_viz` trace/demo mode) and `llm_judge_runner.py` (the vLLM judge subprocess wrapper).
 
 ### Shared Utilities (`utils/`)
 
