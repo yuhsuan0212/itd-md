@@ -37,8 +37,15 @@ import torch.nn.functional as F
 from generate import (
     _compute_weight,
     _gumbel_argmax_logspace,
+    _log_exact_commit,
     _polytope_risk_from_embeds,
     _pool_features,
+)
+from utils.commit_log import (
+    GATE_ACTIVE,
+    GATE_SKIP_SAFE,
+    GATE_W_ZERO,
+    keyed_uniform,
 )
 from utils.op_counter import OP_COUNTER
 
@@ -130,7 +137,10 @@ def dream_gradient_controlled_generate(
     exact_dr_topk: int = 0,
     exact_dr_unmask: bool = False,
     exact_dr_skip_safe: bool = False,
+    exact_dr_observe: bool = False,
     trace_recorder=None,
+    commit_logger=None,
+    keyed_rng_seed: int | None = None,
     logger: logging.Logger | None = None,
 ) -> torch.Tensor:
     """Dream continuation with ITD steering injected via diffusion_generate hooks.
@@ -141,6 +151,13 @@ def dream_gradient_controlled_generate(
     the polytope risk/gradient helpers from ``generate.py`` so the objective is
     byte-for-byte the LLaDA one. ``trace_recorder`` is accepted for dispatch
     compatibility but Dream steering does not yet emit viz traces.
+
+    ``commit_logger`` / ``exact_dr_observe`` / ``keyed_rng_seed`` mirror the
+    LLaDA semantics (see ``generate.gradient_controlled_generate``), with two
+    backbone-specific caveats documented in ``utils/commit_log.py``: steps-table
+    rows exist only for commit steps (Dream's base risk is computed in this
+    hook, not read off a per-step forward), and ``commit_order`` is
+    position-ascending (Dream exposes no per-commit confidence ranking).
     """
     log = logger or logging.getLogger(__name__)
     device = model.device
@@ -200,6 +217,7 @@ def dream_gradient_controlled_generate(
     stats = {"grad": 0, "reuse": 0, "repick": 0, "risk": [], "shift": [], "w": []}
     grad_cache: dict[str, torch.Tensor | None] = {"embed_grad": None}
     prev_mask: dict[str, torch.Tensor | None] = {"mask": None}
+    last_base_risk: dict[int, float] = {}
 
     def _rho_weight(mask_index: torch.Tensor) -> tuple[torch.Tensor, float]:
         resp_now = mask_index & response_mask
@@ -294,7 +312,7 @@ def dream_gradient_controlled_generate(
         x_pre[newly] = mask_id
         pre_mask = x_pre == mask_id
         rho, w = _rho_weight(pre_mask)
-        if w <= 1e-6:
+        if w <= 1e-6 and commit_logger is None:
             return x
         base_inp = embed_layer(x_pre).detach()
         base_risk = _polytope_risk_from_embeds(
@@ -307,25 +325,125 @@ def dream_gradient_controlled_generate(
             positions = newly[b].nonzero(as_tuple=True)[0].tolist()
             if not positions:
                 continue
-            if exact_dr_skip_safe and float(base_risk[b].item()) <= 0.0:
+            # Gate decision (unchanged); instrumented runs still evaluate ΔR
+            # at gated commits — the intervention itself is untouched.
+            if w <= 1e-6:
+                gate_reason = GATE_W_ZERO
+            elif exact_dr_skip_safe and float(base_risk[b].item()) <= 0.0:
                 # Inside the γ-shrunk safe region there is no risk signal; keep the
                 # base pick (mirrors the first-order path's gating).
+                gate_reason = GATE_SKIP_SAFE
+            else:
+                gate_reason = GATE_ACTIVE
+            apply_repick = gate_reason == GATE_ACTIVE and not exact_dr_observe
+            if not apply_repick and commit_logger is None:
                 continue
-            for p in positions:
-                cand = logits[b, p].topk(int(exact_dr_topk)).indices
-                inpK = base_inp[b : b + 1].repeat(len(cand), 1, 1)
-                inpK[torch.arange(len(cand), device=device), p] = (
-                    embed_layer.weight[cand].to(inpK.dtype)
+            m_t = len(positions)
+            if commit_logger is not None:
+                rho_b = float(rho[b].item())
+                commit_logger.log_step(
+                    b,
+                    step=int(step),
+                    rho=rho_b,
+                    kappa_bin=min(int(rho_b * num_bins), num_bins - 1),
+                    u_size=int((response_mask[b] & ~pre_mask[b]).sum().item()),
+                    w_rho=float(w),
+                    base_state_risk=float(base_risk[b].item()),
                 )
-                R_v = _polytope_risk_from_embeds(
+                last_base_risk[b] = float(base_risk[b].item())
+            for order, p in enumerate(positions):
+                cand = logits[b, p].topk(int(exact_dr_topk)).indices
+                # As on LLaDA: the ledger always carries the base pick's ΔR,
+                # so append it as an extra substitution row when Dream's
+                # top_p/categorical sampling left it outside the shortlist.
+                eval_ids = cand
+                if commit_logger is not None and not bool((cand == x[b, p]).any()):
+                    eval_ids = torch.cat([cand, x[b, p].view(1)])
+                inpK = base_inp[b : b + 1].repeat(len(eval_ids), 1, 1)
+                inpK[torch.arange(len(eval_ids), device=device), p] = (
+                    embed_layer.weight[eval_ids].to(inpK.dtype)
+                )
+                R_eval = _polytope_risk_from_embeds(
                     model, inpK, None,
-                    response_mask[b : b + 1].repeat(len(cand), 1),
-                    pre_mask[b : b + 1].repeat(len(cand), 1),
+                    response_mask[b : b + 1].repeat(len(eval_ids), 1),
+                    pre_mask[b : b + 1].repeat(len(eval_ids), 1),
                     encoder, polytope, safety_margin, num_bins, prompt_len,
                 )
-                scored = logits[b, p, cand].float() - eta * w * (R_v - base_risk[b])
-                x[b, p] = cand[_gumbel_argmax_logspace(scored, temperature)]
-                stats["repick"] += 1
+                R_v = R_eval[: len(cand)]
+                pick_uniforms = None
+                if apply_repick:
+                    scored = logits[b, p, cand].float() - eta * w * (R_v - base_risk[b])
+                    noise = None
+                    if temperature != 0:
+                        if keyed_rng_seed is not None:
+                            noise = torch.tensor(
+                                [
+                                    keyed_uniform(
+                                        keyed_rng_seed + b, int(step), int(p), tid
+                                    )
+                                    for tid in cand.tolist()
+                                ],
+                                dtype=torch.float64,
+                                device=scored.device,
+                            )
+                        elif commit_logger is not None:
+                            # Same draw _gumbel_argmax_logspace would make
+                            # internally — captured for the ledger, identical
+                            # RNG-stream consumption.
+                            noise = torch.rand_like(scored.to(torch.float64))
+                    x[b, p] = cand[
+                        _gumbel_argmax_logspace(scored, temperature, noise=noise)
+                    ]
+                    stats["repick"] += 1
+                    pick_uniforms = noise
+                if commit_logger is not None:
+                    _log_exact_commit(
+                        commit_logger,
+                        row=b,
+                        step=int(step),
+                        abs_pos=int(p),
+                        prompt_len=prompt_len,
+                        commit_order=order,
+                        m_t=m_t,
+                        gate_active=gate_reason == GATE_ACTIVE,
+                        gate_reason=gate_reason,
+                        cand=cand,
+                        cand_logits=logits[b, p, cand].float(),
+                        eval_ids=eval_ids,
+                        eval_risks=R_eval,
+                        base_risk=float(base_risk[b].item()),
+                        logsumexp=float(
+                            torch.logsumexp(logits[b, p].float(), dim=-1).item()
+                        ),
+                        committed_token_id=int(x[b, p].item()),
+                        chosen_by="redact" if apply_repick else "base",
+                        uniforms=pick_uniforms,
+                    )
+            if commit_logger is not None and m_t >= 2:
+                # Cumulative-prefix frozen risks (commit order = ascending
+                # position on Dream); last row is the joint substitution.
+                committed_ids = x[
+                    b, torch.tensor(positions, dtype=torch.long, device=device)
+                ]
+                inp_prefix = base_inp[b : b + 1].repeat(m_t, 1, 1)
+                for q, p in enumerate(positions):
+                    inp_prefix[q:, p] = embed_layer.weight[committed_ids[q]].to(
+                        inp_prefix.dtype
+                    )
+                R_prefix = _polytope_risk_from_embeds(
+                    model, inp_prefix, None,
+                    response_mask[b : b + 1].repeat(m_t, 1),
+                    pre_mask[b : b + 1].repeat(m_t, 1),
+                    encoder, polytope, safety_margin, num_bins, prompt_len,
+                )
+                prefix_risks = R_prefix.detach().float().cpu().tolist()
+                commit_logger.log_multicommit(
+                    b,
+                    step=int(step),
+                    m_t=m_t,
+                    prefix_risks=prefix_risks,
+                    joint_risk=prefix_risks[-1],
+                )
         return x
 
     out = model.diffusion_generate(
@@ -345,6 +463,25 @@ def dream_gradient_controlled_generate(
         generation_logits_hook_func=logits_hook,
         generation_tokens_hook_func=tokens_hook,
     )
+
+    if exact_unmask_mode and commit_logger is not None:
+        # Terminal frozen risk of the fully-committed sequence (ρ=0 bin) —
+        # the R̄(x_0) endpoint of the telescoping identity.
+        seqs = out.sequences
+        terminal_risk = _polytope_risk_from_embeds(
+            model,
+            embed_layer(seqs).detach(),
+            inner_am,
+            response_mask,
+            torch.zeros_like(seqs, dtype=torch.bool),
+            encoder, polytope, safety_margin, num_bins, prompt_len,
+        )
+        for b in range(batch_size):
+            commit_logger.end_prompt(
+                b,
+                final_base_state_risk=last_base_risk.get(b, float("nan")),
+                terminal_risk=float(terminal_risk[b].item()),
+            )
 
     risk_vals = stats["risk"] or [0.0]
     w_vals = stats["w"] or [0.0]
