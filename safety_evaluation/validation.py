@@ -23,7 +23,37 @@ def _require_positive_float(value, name: str) -> float:
     return parsed
 
 
+# Paper-name aliases (REDACT = Risk-Evaluated Decoding At Commit-Time):
+#   redact     -> gradient + exact_dr_topk>0 + exact_dr_unmask=true
+#   redact_fo  -> gradient with exact_dr_topk=0 (the first-order surrogate)
+#   redact_bon -> gradient_bon + the same exact-Delta-R flags
+# eta is left to the caller; the paper's eta->infinity rows use control.eta=1e8.
+METHOD_ALIASES = {
+    "redact": "gradient",
+    "redact_fo": "gradient",
+    "redact_bon": "gradient_bon",
+}
+
+
+def _normalize_method_aliases(cfg: DictConfig) -> None:
+    raw = str(cfg.control.method).lower()
+    if raw not in METHOD_ALIASES:
+        return
+    if raw in {"redact", "redact_bon"}:
+        if int(cfg.control.get("exact_dr_topk", 0)) <= 0:
+            cfg.control.exact_dr_topk = 4
+        cfg.control.exact_dr_unmask = True
+    elif raw == "redact_fo" and int(cfg.control.get("exact_dr_topk", 0)) > 0:
+        raise ValueError(
+            "control.method=redact_fo is the first-order variant and requires "
+            "exact_dr_topk=0; use control.method=redact for exact commit-time "
+            "evaluation."
+        )
+    cfg.control.method = METHOD_ALIASES[raw]
+
+
 def validate_config(cfg: DictConfig) -> None:
+    _normalize_method_aliases(cfg)
     model_mode = str(cfg.model.mode).lower()
     if model_mode not in {"instruct", "base"}:
         raise ValueError(
