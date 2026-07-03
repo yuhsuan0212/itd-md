@@ -3,14 +3,15 @@
 Expects a run root produced by scripts/commit_log_accept.sh:
 
     <root>/a1_redact/            REDACT K=4, no logging
-    <root>/a2_redact_log/        same seed + control.commit_log_dir=commit_log
+    <root>/a2_redact_log/        same seed + commit_log_dir (+ dual-head aux)
     <root>/b1_baseline/          uncontrolled baseline
     <root>/b2_observe_k4/        observer mode, K=4, logging
     <root>/c1_observe_k8/        observer mode, K=8, logging
     <root>/times.json            {leg: wall_seconds} written by the sbatch script
 
 Checks (mapping to the acceptance-test list):
-  1. logging on/off -> identical generations (a1 vs a2).
+  1. logging on/off -> identical generations (a1 vs a2; a2 also carries the
+     aux head, so this doubles as aux non-interference).
   2. observer == plain baseline (b1 vs b2).
   3. schema: every commit row carries exactly K candidates in the documented
      order; the K=4 observer's shortlist equals the first 4 of the K=8
@@ -18,8 +19,13 @@ Checks (mapping to the acceptance-test list):
   4. telescoping: per prompt, sum(committed ΔR) + χ + step residuals
      reproduces terminal − first-base; prints the residual / cross-check
      distributions.
-  5. storage per prompt within the 50 KB budget; wall-clock overhead of
+  5. ledger completeness: every commit row (incl. gate-off and observer
+     commits) carries the committed token's ΔR; the observer runs must
+     exercise the off-shortlist append-row path.
+  6. storage per prompt within the 50 KB budget; wall-clock overhead of
      logging reported (and loosely bounded).
+  7. dual-head: aux_* columns fully populated in a2, null in the aux-less
+     observer legs; aux array lengths match the shortlist.
 
 Exit code 0 iff all checks pass.
 """
@@ -158,7 +164,50 @@ def main(root: Path) -> int:
         f"{0 if multi is None else multi.num_rows} rows",
     )
 
-    # 5. storage + wall-clock
+    # 5. ledger completeness: committed dR present at every commit; the
+    # observer runs (full-vocab base sampling) must hit the append-row path.
+    a2_rows = commits_by_key(root / "a2_redact_log" / "commit_log")
+    for label, rows in (("a2 REDACT", a2_rows), ("K=4 observer", k4), ("K=8 observer", k8)):
+        nan_rows = sum(
+            1 for r in rows.values() if r["committed_delta_r"] != r["committed_delta_r"]
+        )
+        check(nan_rows == 0, f"5. committed dR present at every commit ({label})", f"{nan_rows} NaN rows")
+    n_off = sum(1 for r in k4.values() if r["committed_index"] < 0)
+    gate_off = sum(1 for r in a2_rows.values() if not r["gate_active"])
+    check(n_off > 0, "5. off-shortlist append-row path exercised (observer)", f"{n_off}/{len(k4)} commits")
+    print(f"    gate-off commits ledgered in a2: {gate_off}/{len(a2_rows)}")
+
+    # 7. dual-head: aux populated in a2, null in observer legs
+    aux_missing = sum(
+        1
+        for r in a2_rows.values()
+        if r["aux_cand_delta_r"] is None
+        or len(r["aux_cand_delta_r"]) != len(r["cand_token_ids"])
+        or r["aux_committed_delta_r"] is None
+        or r["aux_gate_active"] is None
+    )
+    check(aux_missing == 0, "7. aux_* columns populated in dual-head run", f"{aux_missing} bad rows")
+    a2_steps = read_log_table(root / "a2_redact_log" / "commit_log", "steps").to_pylist()
+    check(
+        all(s["aux_base_state_risk"] is not None for s in a2_steps),
+        "7. aux base risk on every step row",
+    )
+    a2_multi = multi.to_pylist()
+    check(
+        all(m["aux_prefix_risks"] is not None and m["aux_joint_risk"] is not None for m in a2_multi),
+        "7. aux prefix/joint risks on multi-commit rows",
+    )
+    a2_prompts = read_log_table(root / "a2_redact_log" / "commit_log", "prompts").to_pylist()
+    check(
+        all(p["aux_terminal_risk"] is not None for p in a2_prompts),
+        "7. aux terminal risk per prompt",
+    )
+    check(
+        all(r["aux_cand_delta_r"] is None for r in k4.values()),
+        "7. aux columns null without an aux head (observer leg)",
+    )
+
+    # 6. storage + wall-clock
     n_prompts = len(a1)
     for leg in ("a2_redact_log", "b2_observe_k4", "c1_observe_k8"):
         log_dir = root / leg / "commit_log"
@@ -166,7 +215,7 @@ def main(root: Path) -> int:
         per_prompt = size / n_prompts
         check(
             per_prompt <= STORAGE_BUDGET_BYTES,
-            f"5. storage budget ({leg})",
+            f"6. storage budget ({leg})",
             f"{per_prompt / 1024:.1f} KB/prompt (budget 50 KB)",
         )
     times_path = root / "times.json"
@@ -180,7 +229,7 @@ def main(root: Path) -> int:
                 f"({ratio:.2f}x; extra forwards from Tasks 3-4: gate-off dR, "
                 f"multi-commit prefixes, terminal risk)"
             )
-            check(ratio < 2.5, "5. logging wall-clock overhead within bound", f"{ratio:.2f}x")
+            check(ratio < 2.5, "6. logging wall-clock overhead within bound", f"{ratio:.2f}x")
         base_t = float(times.get("b1_baseline", 0))
         obs_t = float(times.get("b2_observe_k4", 0))
         if base_t > 0:

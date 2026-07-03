@@ -17,7 +17,8 @@ set -euo pipefail
 #
 # Five 10-prompt/64-token evals on the real LLaDA backbone:
 #   a1_redact       REDACT K=4 η=1e8, no logging
-#   a2_redact_log   same seed, commit_log_dir set   -> generations must match a1
+#   a2_redact_log   same seed + commit_log_dir + dual-head aux (TI polytope)
+#                   -> generations must match a1 (logging AND aux inert)
 #   b1_baseline     uncontrolled baseline
 #   b2_observe_k4   observer mode (K=4, logged)     -> generations must match b1
 #   c1_observe_k8   observer mode (K=8, logged)     -> top-4 = first-4 of top-8
@@ -50,6 +51,9 @@ export RUN_TS_TIME="${RUN_TS_TIME:-$(date +%H-%M-%S)}"
 
 RUN_ROOT="${RUN_ROOT:-output/_commit_log_accept/${RUN_TS_DATE}_${RUN_TS_TIME}}"
 POLYTOPE_CKPT="${POLYTOPE_CKPT:-output/polytope/time_dependent_last.pt}"
+# Dual-head aux: the time-independent polytope doubles as a second head
+# (no MLP checkpoint needed); heads share every backbone forward.
+AUX_CKPT="${AUX_CKPT:-output/polytope/time_independent_last.pt}"
 NUM_SAMPLES="${NUM_SAMPLES:-10}"
 mkdir -p "${RUN_ROOT}"
 
@@ -75,7 +79,7 @@ REDACT_ARGS=(
 
 declare -A LEG_ARGS=(
     [a1_redact]="control.exact_dr_topk=4"
-    [a2_redact_log]="control.exact_dr_topk=4 control.commit_log_dir=commit_log"
+    [a2_redact_log]="control.exact_dr_topk=4 control.commit_log_dir=commit_log control.commit_log_aux_checkpoint=${AUX_CKPT} control.commit_log_aux_type=polytope"
     [b1_baseline]=""
     [b2_observe_k4]="control.exact_dr_topk=4 control.commit_log_dir=commit_log control.exact_dr_observe=true"
     [c1_observe_k8]="control.exact_dr_topk=8 control.commit_log_dir=commit_log control.exact_dr_observe=true"

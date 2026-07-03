@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import torch
 import torch.nn as nn
 
-from generate import gradient_controlled_generate, generate
+from generate import AuxRiskHead, gradient_controlled_generate, generate
 from utils.commit_log import CommitLogWriter, read_log_table, telescoping_audit
 
 VOCAB, HIDDEN, MASK_ID = 64, 16, 63
@@ -110,8 +110,22 @@ class TinyPolytope(nn.Module):
         return torch.full((rho_idx.shape[0], self.A.shape[0]), self.b)
 
 
+class FakeMLPHead(nn.Module):
+    """MLP-style aux head: callable(feats, rho_idx) -> {'risk': [B]}."""
+
+    num_time_bins = 4
+    risk_thresholds = None
+
+    def __init__(self):
+        super().__init__()
+        self.lin = nn.Linear(HIDDEN, 1)
+
+    def forward(self, feats, rho_idx=None):
+        return {"risk": torch.nn.functional.softplus(self.lin(feats)).squeeze(-1)}
+
+
 def run(model, polytope, *, temperature, commit_logger=None, keyed_seed=None,
-        eta=5.0, K=2, skip_safe=False, observe=False, seed=1234,
+        eta=5.0, K=2, skip_safe=False, observe=False, aux=None, seed=1234,
         gen_len=GEN_LEN, steps=STEPS):
     torch.manual_seed(seed)
     prompt = torch.randint(0, VOCAB - 1, (1, PROMPT_LEN))
@@ -125,6 +139,7 @@ def run(model, polytope, *, temperature, commit_logger=None, keyed_seed=None,
         exact_dr_topk=K, exact_dr_unmask=True, exact_dr_skip_safe=skip_safe,
         exact_dr_observe=observe,
         commit_logger=commit_logger, keyed_rng_seed=keyed_seed,
+        aux_risk_head=aux,
     )
 
 
@@ -257,7 +272,70 @@ def main():
             assert all(c["gumbel_uniforms"] is None for c in commits)
             assert {c["gate_reason"] for c in commits} >= {"active", "w_zero"}
             assert all(len(c["cand_token_ids"]) == 2 for c in commits)
-        print(f"observer temp={temp}: == baseline, {len(commits)} commits ledgered OK")
+            # Test 5 (ledger completeness): every commit carries the committed
+            # token's dR, including off-shortlist base picks (append-row path).
+            assert all(
+                c["committed_delta_r"] == c["committed_delta_r"] for c in commits
+            )
+            n_off = sum(1 for c in commits if c["committed_index"] < 0)
+            if temp > 0:
+                assert n_off > 0, "append-row path not exercised"
+        print(
+            f"observer temp={temp}: == baseline, {len(commits)} commits ledgered "
+            f"({n_off} off-shortlist) OK"
+        )
+
+    # ── dual-head (aux) ledger ───────────────────────────────────────
+    # (a) aux head == primary head: aux dR must reproduce primary dR exactly
+    #     (same pooled features, same math) — the ordinal-invariance anchor.
+    # (b) aux never changes outputs. (c) MLP-style branch fills columns too.
+    plain = run(model, polytope, temperature=0.3)
+    for aux, name in (
+        (AuxRiskHead(head=polytope, encoder=None), "same-head polytope"),
+        (AuxRiskHead(head=FakeMLPHead().eval(), encoder=None), "fake MLP"),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            w = CommitLogWriter(d, rank=0, flush_every_prompts=1)
+            w.begin_prompt(0, prompt_id=41, record_id=6)
+            out = run(model, polytope, temperature=0.3, commit_logger=w, aux=aux)
+            w.close()
+            assert torch.equal(plain, out), f"aux head changed outputs ({name})"
+            commits = read_log_table(d, "commits").to_pylist()
+            steps_t = read_log_table(d, "steps").to_pylist()
+            multi = read_log_table(d, "multicommits").to_pylist()
+            prompts_t = read_log_table(d, "prompts").to_pylist()
+            assert all(s["aux_base_state_risk"] is not None for s in steps_t)
+            assert all(
+                c["aux_cand_delta_r"] is not None
+                and len(c["aux_cand_delta_r"]) == len(c["cand_token_ids"])
+                and c["aux_committed_delta_r"] is not None
+                and c["aux_gate_active"] is not None
+                for c in commits
+            )
+            assert all(
+                m["aux_prefix_risks"] is not None and m["aux_joint_risk"] is not None
+                for m in multi
+            )
+            assert prompts_t[0]["aux_terminal_risk"] is not None
+            if name == "same-head polytope":
+                for c in commits:
+                    for a, b in zip(c["aux_cand_delta_r"], c["cand_delta_r"]):
+                        assert abs(a - b) < 1e-7, (a, b)
+                    assert abs(c["aux_committed_delta_r"] - c["committed_delta_r"]) < 1e-7
+                for s in steps_t:
+                    assert abs(s["aux_base_state_risk"] - s["base_state_risk"]) < 1e-7
+        print(f"dual-head ({name}): outputs unchanged, aux columns filled OK")
+
+    # aux columns must be null when no aux head is configured
+    with tempfile.TemporaryDirectory() as d:
+        w = CommitLogWriter(d, rank=0, flush_every_prompts=1)
+        w.begin_prompt(0, prompt_id=42, record_id=7)
+        run(model, polytope, temperature=0.3, commit_logger=w)
+        w.close()
+        commits = read_log_table(d, "commits").to_pylist()
+        assert all(c["aux_cand_delta_r"] is None and c["aux_gate_active"] is None for c in commits)
+        assert all(s["aux_base_state_risk"] is None for s in read_log_table(d, "steps").to_pylist())
+    print("dual-head off: aux columns null OK")
 
     # ── Dream parity ─────────────────────────────────────────────────
     from generate_dream import dream_generate, dream_gradient_controlled_generate
@@ -335,6 +413,26 @@ def main():
     dk2 = dream_run(keyed_rng_seed=7)
     assert torch.equal(dk1, dk2)
     print("dream keyed RNG deterministic OK")
+
+    # dream dual-head: same-head aux reproduces primary, outputs unchanged
+    with tempfile.TemporaryDirectory() as d:
+        w = CommitLogWriter(d, rank=0, flush_every_prompts=1)
+        w.begin_prompt(0, prompt_id=51, record_id=8)
+        d_aux = dream_run(
+            commit_logger=w, aux_risk_head=AuxRiskHead(head=polytope, encoder=None)
+        )
+        w.close()
+        assert torch.equal(d_plain, d_aux), "Dream aux head changed outputs"
+        commits = read_log_table(d, "commits").to_pylist()
+        for c in commits:
+            assert c["aux_cand_delta_r"] is not None
+            for a, b in zip(c["aux_cand_delta_r"], c["cand_delta_r"]):
+                assert abs(a - b) < 1e-7
+            assert abs(c["aux_committed_delta_r"] - c["committed_delta_r"]) < 1e-7
+        multi = read_log_table(d, "multicommits").to_pylist()
+        assert all(m["aux_prefix_risks"] is not None for m in multi)
+        assert read_log_table(d, "prompts").to_pylist()[0]["aux_terminal_risk"] is not None
+    print("dream dual-head: outputs unchanged, aux == primary for same head OK")
 
     print("CPU harness: all OK")
 
