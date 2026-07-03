@@ -980,6 +980,36 @@ def gradient_controlled_generate(
                                 ),
                                 uniforms=pick_uniforms,
                             )
+                    if commit_logger is not None and m_t >= 2:
+                        # Ordered cumulative-prefix frozen risks R̄(x^(1)) ..
+                        # R̄(x^(m_t)): row q substitutes the first q+1 committed
+                        # tokens (in commit order) into the pre-commit state,
+                        # so the last row is the joint substitution — one extra
+                        # batched forward makes the telescoping cross-term χ_t
+                        # directly measurable.
+                        committed_ids = x0[
+                            j, torch.tensor(pos_list, dtype=torch.long, device=device)
+                        ]
+                        committed_emb = embed_layer.weight[committed_ids]
+                        inp_prefix = base_inp.repeat(m_t, 1, 1)
+                        for q, p in enumerate(pos_list):
+                            inp_prefix[q:, p] = committed_emb[q].to(inp_prefix.dtype)
+                        R_prefix = _polytope_risk_from_embeds(
+                            model, inp_prefix,
+                            _repeat_optional_mask(attention_mask, j, m_t),
+                            response_mask[j : j + 1].repeat(m_t, 1),
+                            mask_index[j : j + 1].repeat(m_t, 1),
+                            encoder, polytope, safety_margin, num_rho_bins,
+                            prompt_len,
+                        )
+                        prefix_risks = R_prefix.detach().float().cpu().tolist()
+                        commit_logger.log_multicommit(
+                            j,
+                            step=global_step,
+                            m_t=m_t,
+                            prefix_risks=prefix_risks,
+                            joint_risk=prefix_risks[-1],
+                        )
 
             if trace_recorder is not None and do_control:
                 transferred_positions: list[dict[str, float | int]] = []
@@ -1079,6 +1109,21 @@ def gradient_controlled_generate(
             x[transfer_index] = x0[transfer_index]
 
     if exact_unmask_mode and commit_logger is not None:
+        # Terminal frozen risk of the fully-committed sequence (mask empty,
+        # ρ=0 bin) — the R̄(x_0) endpoint of the telescoping identity. One
+        # extra forward per prompt; no RNG.
+        terminal_risk = _polytope_risk_from_embeds(
+            model,
+            embed_layer(x).detach(),
+            attention_mask,
+            response_mask,
+            torch.zeros_like(x, dtype=torch.bool),
+            encoder,
+            polytope,
+            safety_margin,
+            num_rho_bins,
+            prompt_len,
+        )
         for j in range(batch_size):
             commit_logger.end_prompt(
                 j,
@@ -1087,6 +1132,7 @@ def gradient_controlled_generate(
                     if exact_base_risk is not None
                     else float("nan")
                 ),
+                terminal_risk=float(terminal_risk[j].item()),
             )
 
     if do_control and weights:

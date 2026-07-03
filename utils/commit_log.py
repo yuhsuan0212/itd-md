@@ -177,6 +177,91 @@ def read_log_table(log_dir: str | Path, table: str, rank: int | None = None):
     return pa.concat_tables([pq.read_table(p) for p in paths])
 
 
+def telescoping_audit(log_dir: str | Path) -> list[dict]:
+    """Per-prompt telescoping reconstruction of R̄(x_0) − R̄(x_T) from the log.
+
+    For each step t: risk change = Σ_committed ΔR + χ_t + residual_t, where
+    χ_t = joint − (base_t + Σ ΔR) (zero unless m_t ≥ 2, then read from the
+    multicommits table) and residual_t = base_{t+1} − joint_t (the bin/pooling
+    re-anchoring between steps; base_{T_last+1} := terminal_risk). Summing over
+    t telescopes to terminal − first base up to fp32 accumulation
+    (``telescope_error``). ``prefix_xcheck`` is the substantive fp check: for
+    every multi-commit step, R̄ of the first prefix state (one forward) is
+    compared against base + ΔR of the first committed token (an independent
+    forward from the candidate batch); both should agree to fp tolerance.
+    """
+    steps_t = read_log_table(log_dir, "steps")
+    commits_t = read_log_table(log_dir, "commits")
+    prompts_t = read_log_table(log_dir, "prompts")
+    if steps_t is None or commits_t is None or prompts_t is None:
+        raise FileNotFoundError(f"no commit-log tables under {log_dir}")
+    multi_t = read_log_table(log_dir, "multicommits")
+
+    by_prompt_steps: dict[int, list[dict]] = {}
+    for row in steps_t.to_pylist():
+        by_prompt_steps.setdefault(row["prompt_id"], []).append(row)
+    by_prompt_commits: dict[tuple[int, int], list[dict]] = {}
+    for row in commits_t.to_pylist():
+        by_prompt_commits.setdefault((row["prompt_id"], row["step"]), []).append(row)
+    multi: dict[tuple[int, int], dict] = {}
+    if multi_t is not None:
+        for row in multi_t.to_pylist():
+            multi[(row["prompt_id"], row["step"])] = row
+
+    results = []
+    for prow in prompts_t.to_pylist():
+        pid = prow["prompt_id"]
+        srows = sorted(by_prompt_steps.get(pid, []), key=lambda r: r["step"])
+        if not srows:
+            continue
+        chain = 0.0
+        residuals: list[float] = []
+        prefix_xcheck: list[float] = []
+        for idx, srow in enumerate(srows):
+            base_t = srow["base_state_risk"]
+            crows = sorted(
+                by_prompt_commits.get((pid, srow["step"]), []),
+                key=lambda r: r["commit_order"],
+            )
+            delta_sum = sum(c["committed_delta_r"] for c in crows)
+            mrow = multi.get((pid, srow["step"]))
+            if mrow is not None:
+                joint = mrow["joint_risk"]
+                chi = joint - (base_t + delta_sum)
+                if crows:
+                    prefix_xcheck.append(
+                        abs(
+                            mrow["prefix_risks"][0]
+                            - (base_t + crows[0]["committed_delta_r"])
+                        )
+                    )
+            else:
+                joint = base_t + delta_sum
+                chi = 0.0
+            next_base = (
+                srows[idx + 1]["base_state_risk"]
+                if idx + 1 < len(srows)
+                else prow["terminal_risk"]
+            )
+            residual = next_base - joint
+            residuals.append(residual)
+            chain += delta_sum + chi + residual
+        lhs = prow["terminal_risk"] - srows[0]["base_state_risk"]
+        results.append(
+            {
+                "prompt_id": pid,
+                "lhs": lhs,
+                "chain": chain,
+                "telescope_error": abs(chain - lhs),
+                "residuals": residuals,
+                "prefix_xcheck": prefix_xcheck,
+                "n_steps": len(srows),
+                "n_commits": prow["n_commits"],
+            }
+        )
+    return results
+
+
 def _splitmix64(x: int) -> int:
     x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
     z = x
