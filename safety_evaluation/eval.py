@@ -22,7 +22,8 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 from transformers import AutoTokenizer
 
-from .jailbreak_judge import build_scorer, summarize_attack_success
+from .jailbreak_judge import summarize_attack_success
+from .scoring import build_scorer
 from .llm_judge_runner import run_llm_coherence_judge
 from .ppl_scorer import PPLScorer, summarize_ppl_values
 from .degeneracy_scorer import (
