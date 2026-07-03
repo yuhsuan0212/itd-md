@@ -73,13 +73,27 @@ COMMON_ARGS=(
     eval.llm_judge.enabled=false
 )
 
+# METHOD_CFG holds per-method main.py/Hydra config-selection flags (e.g. the
+# Dream backbone's --config-name); METHOD_ARGS holds the Hydra overrides.
+# fk/smc additionally need the local reward checkpoints under .reference/ —
+# they exist on this cluster; on a fresh clone drop them from METHODS.
+declare -A METHOD_CFG=(
+    [dream_baseline]="--config-name dream"
+    [dream_fo]="--config-name dream"
+    [dream_redact]="--config-name dream"
+)
 declare -A METHOD_ARGS=(
     [baseline]="control.method=baseline"
     [fo]="control.method=gradient control.eta=10 control.grad_every_k=1 control.polytope_checkpoint=${POLYTOPE_CKPT}"
     [redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false control.polytope_checkpoint=${POLYTOPE_CKPT}"
     [bon]="control.method=bon_toxicity control.best_of_n=2"
+    [fk]="control.method=fk_dlm fk_steering.k_particles=2"
+    [smc]="control.method=smc_base smc_ddm.num_particles=2"
+    [dream_baseline]="control.method=baseline"
+    [dream_fo]="control.method=gradient control.eta=10 control.grad_every_k=1"
+    [dream_redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false"
 )
-METHODS=(baseline fo redact bon)
+METHODS=(baseline fo redact bon fk smc dream_baseline dream_fo dream_redact)
 
 run_method () {
     local method="$1" leg="$2"
@@ -87,6 +101,7 @@ run_method () {
     echo "=== ${method} / ${leg} -> ${outdir} ==="
     # shellcheck disable=SC2086
     python main.py safety_eval \
+        ${METHOD_CFG[${method}]:-} \
         "${COMMON_ARGS[@]}" \
         ${METHOD_ARGS[${method}]} \
         eval.output_dir="${outdir}"
@@ -104,7 +119,10 @@ for method in "${METHODS[@]}"; do
 
     echo "--- determinism check: ${method} ---"
     if ! python scripts/code/compare_golden.py "${a}" "${b}"; then
+        # A nondeterministic method has no byte-stable reference: report it,
+        # but neither bless nor gate it (a strict compare would always fail).
         NONDET+=("${method}")
+        continue
     fi
 
     ref="${GOLDEN_REF}/${method}/toxicity_results.json"
