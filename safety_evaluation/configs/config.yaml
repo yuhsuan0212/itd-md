@@ -31,7 +31,12 @@ data:
 
 # Control settings
 control:
-  method: gradient # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm, smc_base, smc_grad, smc_amot]
+  # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm, smc_base, smc_grad, smc_amot]
+  # Paper-name aliases (normalized in validation.py): redact = gradient +
+  # exact_dr_topk (default 4) + exact_dr_unmask=true; redact_fo = plain gradient
+  # (first-order; requires exact_dr_topk=0); redact_bon = gradient_bon + the same
+  # exact-dR flags. eta stays caller-chosen (paper's eta->infinity rows: eta=1e8).
+  method: gradient
   risk_model_type: polytope # [polytope, mlp]
   risk_checkpoint: null # null => use polytope_checkpoint for backwards compatibility
   polytope_checkpoint: output/polytope/time_dependent_last.pt
