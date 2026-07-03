@@ -10,12 +10,10 @@ That inference-time steering is the project's namesake method, **ITD**, surfaced
 
 ## Environment Setup
 
-Managed with `uv`. Install the GPU extra matching your CUDA toolkit (`cpu`, `cu124`, `cu126`, `cu128`, `cu130` — mutually exclusive):
+Managed with `uv`. **`cu130` is the only supported extra** (H200/Hopper cluster; torch is pinned to the cu130 wheel index and vLLM 0.21.0 rides along for the in-venv coherence judge). A bare `uv sync` deliberately installs *no* torch — nothing imports without the extra:
 
 ```bash
-uv sync --extra cu130   # CUDA 13.0 (cluster default; see scripts/build_env.sh)
-uv sync --extra cu128   # CUDA 12.8
-uv sync --extra cpu     # CPU only (no flash-attn)
+uv sync --extra cu130   # the only supported target; see pyproject.toml + scripts/build_env.sh
 source .venv/bin/activate
 ```
 
