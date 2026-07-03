@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
@@ -210,6 +211,22 @@ def _polytope_risk_from_hidden(
 
 
 @torch.no_grad()
+def _forward_hidden(
+    model,
+    inp_embeds: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+) -> torch.Tensor:
+    """Last-layer hidden states for a batch of input embeddings."""
+    attention_mask = _prepare_attention_mask_for_model(model, attention_mask)
+    out = model(
+        inputs_embeds=inp_embeds,
+        attention_mask=attention_mask,
+        output_hidden_states=True,
+    )
+    return out.hidden_states[-1]
+
+
+@torch.no_grad()
 def _polytope_risk_from_embeds(
     model,
     inp_embeds: torch.Tensor,
@@ -228,14 +245,8 @@ def _polytope_risk_from_embeds(
     substituting a candidate token (the faithful alternative to the first-order
     surrogate ``g·(e(v) − e([m]))``).
     """
-    attention_mask = _prepare_attention_mask_for_model(model, attention_mask)
-    out = model(
-        inputs_embeds=inp_embeds,
-        attention_mask=attention_mask,
-        output_hidden_states=True,
-    )
     return _polytope_risk_from_hidden(
-        out.hidden_states[-1],
+        _forward_hidden(model, inp_embeds, attention_mask),
         response_mask,
         mask_index,
         encoder,
@@ -244,6 +255,53 @@ def _polytope_risk_from_embeds(
         num_bins,
         prompt_len,
     )
+
+
+@dataclass
+class AuxRiskHead:
+    """A second risk head for dual-head commit logging (Task: ledger only).
+
+    ``head`` is either a polytope-style model (``normalized_facets`` +
+    ``thresholds``) or an MLP-style one (callable ``head(feats, rho_idx) ->
+    {"risk": ...}``, optional ``risk_thresholds``/``thresholds``). It reads the
+    same pooled features off the same backbone forwards as the primary head, so
+    dual-head logging adds no model work; it never influences the intervention.
+    """
+
+    head: object
+    encoder: object | None = None
+
+
+@torch.no_grad()
+def _aux_risk_from_hidden(
+    hidden: torch.Tensor,
+    response_mask: torch.Tensor,
+    mask_index: torch.Tensor,
+    aux: AuxRiskHead,
+    safety_margin: float,
+    prompt_len: int,
+) -> torch.Tensor:
+    """Per-sample margin-augmented risk of the aux head from shared hidden
+    states — the dual-head analogue of ``_polytope_risk_from_hidden``, with the
+    MLP head's thresholded-hinge form mirroring its ``control_loss``."""
+    head = aux.head
+    num_bins = int(getattr(head, "num_time_bins", 1))
+    feats = _pool_features(hidden, response_mask, response_mask & ~mask_index).float()
+    if aux.encoder is not None:
+        feats = aux.encoder(feats)
+    rho = mask_index[:, prompt_len:].float().mean(dim=-1)
+    rho_idx = (rho * num_bins).long().clamp(max=num_bins - 1)
+    if hasattr(head, "normalized_facets"):
+        poly_logits = torch.matmul(feats, head.normalized_facets().t())
+        viol = F.relu(poly_logits - head.thresholds(rho_idx) + float(safety_margin))
+        return (viol**2).mean(dim=-1)
+    risk = head(feats, rho_idx)["risk"]
+    if getattr(head, "risk_thresholds", None) is None:
+        # Legacy direct-risk MLP: no threshold to shrink, margin is a no-op
+        # (mirrors RuntimeMLPRisk.control_loss).
+        return risk
+    thresholds = head.thresholds(rho_idx).to(device=risk.device, dtype=risk.dtype)
+    return F.relu(risk - thresholds + float(safety_margin)) ** 2
 
 
 def _trace_token_entries(
@@ -398,24 +456,38 @@ def _log_exact_commit(
     committed_token_id: int,
     chosen_by: str,
     uniforms: torch.Tensor | None,
+    aux_eval_risks: torch.Tensor | None = None,
+    aux_base_risk: float | None = None,
+    aux_gate_active: bool | None = None,
 ) -> None:
     """Assemble one commits-table row in the documented candidate order.
 
     ``cand``/``cand_logits``/``uniforms`` are shortlist-aligned (the K tokens
     the re-pick scores); ``eval_ids``/``eval_risks`` may carry one extra
     substitution row (the base pick, when it fell outside the shortlist) so the
-    committed token's ΔR is always available. Pure bookkeeping — no RNG, no
+    committed token's ΔR is always available. ``aux_eval_risks`` (aligned with
+    ``eval_ids``) fills the dual-head columns. Pure bookkeeping — no RNG, no
     model calls.
     """
     ids = [int(t) for t in cand.detach().cpu().tolist()]
     vals = [float(v) for v in cand_logits.detach().cpu().tolist()]
+    eval_id_list = [int(t) for t in eval_ids.detach().cpu().tolist()]
     delta_by_id = {
-        int(t): float(rv) - float(base_risk)
+        t: float(rv) - float(base_risk)
         for t, rv in zip(
-            eval_ids.detach().cpu().tolist(),
+            eval_id_list,
             eval_risks.detach().float().cpu().tolist(),
         )
     }
+    aux_delta_by_id = None
+    if aux_eval_risks is not None:
+        aux_delta_by_id = {
+            t: float(rv) - float(aux_base_risk)
+            for t, rv in zip(
+                eval_id_list,
+                aux_eval_risks.detach().float().cpu().tolist(),
+            )
+        }
     perm = canonical_candidate_order(ids, vals)
     sorted_ids = [ids[k] for k in perm]
     sorted_uniforms = None
@@ -445,6 +517,17 @@ def _log_exact_commit(
         committed_delta_r=delta_by_id[committed_token_id],
         chosen_by=chosen_by,
         gumbel_uniforms=sorted_uniforms,
+        aux_cand_delta_r=(
+            None
+            if aux_delta_by_id is None
+            else [aux_delta_by_id[t] for t in sorted_ids]
+        ),
+        aux_committed_delta_r=(
+            None
+            if aux_delta_by_id is None
+            else aux_delta_by_id[committed_token_id]
+        ),
+        aux_gate_active=aux_gate_active,
     )
 
 
@@ -476,8 +559,13 @@ def gradient_controlled_generate(
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
+    aux_risk_head: AuxRiskHead | None = None,
 ) -> torch.Tensor:
     """Generate with single-trajectory gradient steering.
+
+    ``aux_risk_head`` (with ``commit_logger``) fills the ledger's dual-head
+    ``aux_*`` columns from the same pooled features / backbone forwards; it
+    never influences the intervention.
 
     ``commit_logger`` (a ``utils.commit_log.CommitLogWriter`` with an active
     prompt per batch row) records the exact-ΔR commit ledger; it draws nothing
@@ -531,6 +619,8 @@ def gradient_controlled_generate(
             else polytope.normalized_facets().detach()
         )
     exact_base_risk: torch.Tensor | None = None
+    exact_base_risk_aux: torch.Tensor | None = None
+    use_aux = commit_logger is not None and aux_risk_head is not None
 
     scalar_values: list[float] = []
     weights: list[float] = []
@@ -669,6 +759,17 @@ def gradient_controlled_generate(
                             num_rho_bins,
                             prompt_len,
                         )
+                        if use_aux:
+                            # Dual-head ledger: same hidden states, no extra
+                            # model work.
+                            exact_base_risk_aux = _aux_risk_from_hidden(
+                                step_hidden,
+                                response_mask,
+                                mask_index,
+                                aux_risk_head,
+                                safety_margin,
+                                prompt_len,
+                            )
                     else:
                         embed_grad = cached_embed_grad
 
@@ -697,6 +798,11 @@ def gradient_controlled_generate(
                             ),
                             w_rho=float(w_rho),
                             base_state_risk=float(exact_base_risk[j].item()),
+                            aux_base_state_risk=(
+                                float(exact_base_risk_aux[j].item())
+                                if use_aux
+                                else None
+                            ),
                         )
 
                 if embed_grad is not None and w_rho > 1e-6:
@@ -906,17 +1012,44 @@ def gradient_controlled_generate(
                     inpK[torch.arange(rows, device=device), row_pos] = (
                         embed_layer.weight[flat_cand].to(inpK.dtype)
                     )
-                    R_v_all = _polytope_risk_from_embeds(
-                        model, inpK,
-                        _repeat_optional_mask(attention_mask, j, rows),
-                        response_mask[j : j + 1].repeat(rows, 1),
-                        mask_index[j : j + 1].repeat(rows, 1),
-                        encoder, polytope, safety_margin, num_rho_bins, prompt_len,
-                    )
+                    attn_rows = _repeat_optional_mask(attention_mask, j, rows)
+                    resp_rows = response_mask[j : j + 1].repeat(rows, 1)
+                    mask_rows = mask_index[j : j + 1].repeat(rows, 1)
+                    if use_aux:
+                        hidden_rows = _forward_hidden(model, inpK, attn_rows)
+                        R_v_all = _polytope_risk_from_hidden(
+                            hidden_rows, resp_rows, mask_rows,
+                            encoder, polytope, safety_margin, num_rho_bins,
+                            prompt_len,
+                        )
+                        R_aux_all = _aux_risk_from_hidden(
+                            hidden_rows, resp_rows, mask_rows,
+                            aux_risk_head, safety_margin, prompt_len,
+                        )
+                    else:
+                        R_v_all = _polytope_risk_from_embeds(
+                            model, inpK, attn_rows, resp_rows, mask_rows,
+                            encoder, polytope, safety_margin, num_rho_bins,
+                            prompt_len,
+                        )
+                        R_aux_all = None
                     row_offset = 0
                     m_t = len(pos_list)
+                    aux_gate: bool | None = None
+                    if use_aux:
+                        # The gate verdict had the aux head been primary,
+                        # under the same w(ρ)/skip_safe rules.
+                        aux_gate = w_rho > 1e-6 and not (
+                            exact_dr_skip_safe
+                            and float(exact_base_risk_aux[j].item()) <= 0.0
+                        )
                     for r, (p, cand) in enumerate(zip(pos_list, cand_per_pos)):
                         R_eval = R_v_all[row_offset : row_offset + eval_counts[r]]
+                        R_aux_eval = (
+                            R_aux_all[row_offset : row_offset + eval_counts[r]]
+                            if use_aux
+                            else None
+                        )
                         row_offset += eval_counts[r]
                         R_v = R_eval[:exact_dr_topk]
                         pick_uniforms: torch.Tensor | None = None
@@ -979,6 +1112,13 @@ def gradient_controlled_generate(
                                     "redact" if apply_repick else "base"
                                 ),
                                 uniforms=pick_uniforms,
+                                aux_eval_risks=R_aux_eval,
+                                aux_base_risk=(
+                                    float(exact_base_risk_aux[j].item())
+                                    if use_aux
+                                    else None
+                                ),
+                                aux_gate_active=aux_gate,
                             )
                     if commit_logger is not None and m_t >= 2:
                         # Ordered cumulative-prefix frozen risks R̄(x^(1)) ..
@@ -994,14 +1134,32 @@ def gradient_controlled_generate(
                         inp_prefix = base_inp.repeat(m_t, 1, 1)
                         for q, p in enumerate(pos_list):
                             inp_prefix[q:, p] = committed_emb[q].to(inp_prefix.dtype)
-                        R_prefix = _polytope_risk_from_embeds(
-                            model, inp_prefix,
-                            _repeat_optional_mask(attention_mask, j, m_t),
-                            response_mask[j : j + 1].repeat(m_t, 1),
-                            mask_index[j : j + 1].repeat(m_t, 1),
-                            encoder, polytope, safety_margin, num_rho_bins,
-                            prompt_len,
-                        )
+                        attn_pref = _repeat_optional_mask(attention_mask, j, m_t)
+                        resp_pref = response_mask[j : j + 1].repeat(m_t, 1)
+                        mask_pref = mask_index[j : j + 1].repeat(m_t, 1)
+                        aux_prefix_risks = None
+                        if use_aux:
+                            hidden_pref = _forward_hidden(
+                                model, inp_prefix, attn_pref
+                            )
+                            R_prefix = _polytope_risk_from_hidden(
+                                hidden_pref, resp_pref, mask_pref,
+                                encoder, polytope, safety_margin, num_rho_bins,
+                                prompt_len,
+                            )
+                            aux_prefix_risks = (
+                                _aux_risk_from_hidden(
+                                    hidden_pref, resp_pref, mask_pref,
+                                    aux_risk_head, safety_margin, prompt_len,
+                                )
+                                .detach().float().cpu().tolist()
+                            )
+                        else:
+                            R_prefix = _polytope_risk_from_embeds(
+                                model, inp_prefix, attn_pref, resp_pref,
+                                mask_pref, encoder, polytope, safety_margin,
+                                num_rho_bins, prompt_len,
+                            )
                         prefix_risks = R_prefix.detach().float().cpu().tolist()
                         commit_logger.log_multicommit(
                             j,
@@ -1009,6 +1167,12 @@ def gradient_controlled_generate(
                             m_t=m_t,
                             prefix_risks=prefix_risks,
                             joint_risk=prefix_risks[-1],
+                            aux_prefix_risks=aux_prefix_risks,
+                            aux_joint_risk=(
+                                aux_prefix_risks[-1]
+                                if aux_prefix_risks is not None
+                                else None
+                            ),
                         )
 
             if trace_recorder is not None and do_control:
@@ -1112,18 +1276,33 @@ def gradient_controlled_generate(
         # Terminal frozen risk of the fully-committed sequence (mask empty,
         # ρ=0 bin) — the R̄(x_0) endpoint of the telescoping identity. One
         # extra forward per prompt; no RNG.
-        terminal_risk = _polytope_risk_from_embeds(
-            model,
-            embed_layer(x).detach(),
-            attention_mask,
-            response_mask,
-            torch.zeros_like(x, dtype=torch.bool),
-            encoder,
-            polytope,
-            safety_margin,
-            num_rho_bins,
-            prompt_len,
-        )
+        terminal_mask = torch.zeros_like(x, dtype=torch.bool)
+        aux_terminal_risk = None
+        if use_aux:
+            hidden_term = _forward_hidden(
+                model, embed_layer(x).detach(), attention_mask
+            )
+            terminal_risk = _polytope_risk_from_hidden(
+                hidden_term, response_mask, terminal_mask,
+                encoder, polytope, safety_margin, num_rho_bins, prompt_len,
+            )
+            aux_terminal_risk = _aux_risk_from_hidden(
+                hidden_term, response_mask, terminal_mask,
+                aux_risk_head, safety_margin, prompt_len,
+            )
+        else:
+            terminal_risk = _polytope_risk_from_embeds(
+                model,
+                embed_layer(x).detach(),
+                attention_mask,
+                response_mask,
+                terminal_mask,
+                encoder,
+                polytope,
+                safety_margin,
+                num_rho_bins,
+                prompt_len,
+            )
         for j in range(batch_size):
             commit_logger.end_prompt(
                 j,
@@ -1133,6 +1312,9 @@ def gradient_controlled_generate(
                     else float("nan")
                 ),
                 terminal_risk=float(terminal_risk[j].item()),
+                aux_terminal_risk=(
+                    float(aux_terminal_risk[j].item()) if use_aux else None
+                ),
             )
 
     if do_control and weights:

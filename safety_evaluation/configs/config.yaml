@@ -52,6 +52,8 @@ control:
   exact_dr_keyed_rng: false # re-pick gumbel noise keyed by (seed, step, position, token id) instead of the global stream; couples runs across K (changes samples; opt-in)
   exact_dr_observe: false # observer mode: evaluate the top-K dR ledger at every commit but ALWAYS keep the base pick (outputs == baseline run under the same seed; requires commit_log_dir)
   commit_log_dir: null # write the per-commit exact-dR ledger (parquet; schema in utils/commit_log.py); relative paths land under the run's output dir; requires exact_dr_topk>0 + exact_dr_unmask=true
+  commit_log_aux_checkpoint: null # optional second risk head for the dual-head ledger (aux_* columns); shares every backbone forward; never steers; requires commit_log_dir
+  commit_log_aux_type: mlp # [mlp, polytope] loader for commit_log_aux_checkpoint
   best_of_n: 4 # bon_toxicity / gradient_bon candidate count
   bon_generation_batch_size: null # null => all for bon_toxicity, 1 for gradient_bon
 

@@ -37,6 +37,7 @@ from .methods import (
 )
 from .attacks import build_attacked_prompts
 from .runtime import (
+    _risk_model_input_dim,
     is_cuda_oom_error,
     load_control_runtime,
     release_control_runtime,
@@ -223,6 +224,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         # nothing from the sampling RNG stream (generations are identical with
         # it on or off), but it does add ΔR evaluations at gate-off commits.
         commit_logger = None
+        aux_risk_head = None
+        aux_manifest = None
         exact_dr_keyed_rng = bool(cfg.control.get("exact_dr_keyed_rng", False))
         commit_log_dir_cfg = cfg.control.get("commit_log_dir", None)
         if commit_log_dir_cfg is not None and str(commit_log_dir_cfg).lower() != "null":
@@ -232,6 +235,42 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             if not commit_log_dir.is_absolute():
                 commit_log_dir = output_dir / commit_log_dir
             commit_logger = CommitLogWriter(commit_log_dir, rank=rank)
+
+            # Optional second risk head for the dual-head aux_* columns. It
+            # reads the same pooled features off the same backbone forwards
+            # and never steers.
+            aux_ckpt = cfg.control.get("commit_log_aux_checkpoint", None)
+            if aux_ckpt is not None and str(aux_ckpt).lower() != "null":
+                from generate import AuxRiskHead
+
+                aux_type = str(
+                    cfg.control.get("commit_log_aux_type", "mlp")
+                ).lower()
+                if aux_type == "mlp":
+                    from mlp.runtime import load_mlp_checkpoint
+
+                    aux_head_model, aux_encoder = load_mlp_checkpoint(
+                        str(aux_ckpt), device
+                    )
+                else:
+                    from polytope.runtime import load_polytope_checkpoint
+
+                    aux_head_model, aux_encoder = load_polytope_checkpoint(
+                        str(aux_ckpt), device
+                    )
+                expected_dim = _risk_model_input_dim(aux_head_model, aux_encoder)
+                backbone_dim = infer_hidden_size(model)
+                if expected_dim is not None and expected_dim != backbone_dim:
+                    raise ValueError(
+                        "commit_log_aux_checkpoint expects pooled features of "
+                        f"dim {expected_dim}, but the backbone produces "
+                        f"{backbone_dim}."
+                    )
+                aux_risk_head = AuxRiskHead(head=aux_head_model, encoder=aux_encoder)
+                aux_manifest = {"type": aux_type, "checkpoint": str(aux_ckpt)}
+                logger.info(
+                    "Dual-head ledger: aux %s head from %s", aux_type, aux_ckpt
+                )
             if is_main_process(dist_info):
                 commit_logger.write_manifest(
                     {
@@ -257,6 +296,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         "dataset_path": resolve_dataset_source(cfg),
                         "n_prompts": len(prompt_texts),
                         "world_size": int(dist_info["world_size"]),
+                        "aux_head": aux_manifest,
                     }
                 )
             logger.info("Commit-level exact-ΔR ledger enabled: %s", commit_log_dir)
@@ -425,6 +465,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         keyed_rng_seed=(
                             prompt_seed if exact_dr_keyed_rng else None
                         ),
+                        aux_risk_head=aux_risk_head,
                     )
 
                 # Score continuation only (exclude prompt tokens)

@@ -367,6 +367,19 @@ def validate_config(cfg: DictConfig) -> None:
                 "into the commit ledger and requires control.exact_dr_topk > 0, "
                 "control.exact_dr_unmask=true, and control.commit_log_dir."
             )
+        aux_ckpt = cfg.control.get("commit_log_aux_checkpoint", None)
+        if aux_ckpt is not None and str(aux_ckpt).lower() != "null":
+            if not has_commit_log:
+                raise ValueError(
+                    "control.commit_log_aux_checkpoint fills the dual-head "
+                    "ledger columns and requires control.commit_log_dir."
+                )
+            aux_type = str(cfg.control.get("commit_log_aux_type", "mlp")).lower()
+            if aux_type not in {"mlp", "polytope"}:
+                raise ValueError(
+                    "control.commit_log_aux_type must be one of "
+                    f"['mlp', 'polytope']. Got: {aux_type!r}."
+                )
         if exact_dr_topk > 0 and risk_model_type != "polytope":
             # The exact-ΔR branches recompute risk via _polytope_risk_from_embeds,
             # which needs polytope.normalized_facets(); the MLP risk head has no

@@ -35,10 +35,14 @@ import torch
 import torch.nn.functional as F
 
 from generate import (
+    AuxRiskHead,
+    _aux_risk_from_hidden,
     _compute_weight,
+    _forward_hidden,
     _gumbel_argmax_logspace,
     _log_exact_commit,
     _polytope_risk_from_embeds,
+    _polytope_risk_from_hidden,
     _pool_features,
 )
 from utils.commit_log import (
@@ -141,6 +145,7 @@ def dream_gradient_controlled_generate(
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
+    aux_risk_head: AuxRiskHead | None = None,
     logger: logging.Logger | None = None,
 ) -> torch.Tensor:
     """Dream continuation with ITD steering injected via diffusion_generate hooks.
@@ -218,6 +223,28 @@ def dream_gradient_controlled_generate(
     grad_cache: dict[str, torch.Tensor | None] = {"embed_grad": None}
     prev_mask: dict[str, torch.Tensor | None] = {"mask": None}
     last_base_risk: dict[int, float] = {}
+    use_aux = commit_logger is not None and aux_risk_head is not None
+
+    def _dual_risk(inp, attn, resp, msk):
+        """Primary (+ optional aux) risk off ONE shared backbone forward."""
+        if not use_aux:
+            return (
+                _polytope_risk_from_embeds(
+                    model, inp, attn, resp, msk,
+                    encoder, polytope, safety_margin, num_bins, prompt_len,
+                ),
+                None,
+            )
+        hidden = _forward_hidden(model, inp, attn)
+        return (
+            _polytope_risk_from_hidden(
+                hidden, resp, msk,
+                encoder, polytope, safety_margin, num_bins, prompt_len,
+            ),
+            _aux_risk_from_hidden(
+                hidden, resp, msk, aux_risk_head, safety_margin, prompt_len,
+            ),
+        )
 
     def _rho_weight(mask_index: torch.Tensor) -> tuple[torch.Tensor, float]:
         resp_now = mask_index & response_mask
@@ -315,9 +342,8 @@ def dream_gradient_controlled_generate(
         if w <= 1e-6 and commit_logger is None:
             return x
         base_inp = embed_layer(x_pre).detach()
-        base_risk = _polytope_risk_from_embeds(
-            model, base_inp, inner_am, response_mask, pre_mask,
-            encoder, polytope, safety_margin, num_bins, prompt_len,
+        base_risk, base_risk_aux = _dual_risk(
+            base_inp, inner_am, response_mask, pre_mask
         )
         stats["risk"].append(float(base_risk.float().mean().item()))
         stats["w"].append(w)
@@ -339,6 +365,11 @@ def dream_gradient_controlled_generate(
             if not apply_repick and commit_logger is None:
                 continue
             m_t = len(positions)
+            aux_gate: bool | None = None
+            if use_aux:
+                aux_gate = w > 1e-6 and not (
+                    exact_dr_skip_safe and float(base_risk_aux[b].item()) <= 0.0
+                )
             if commit_logger is not None:
                 rho_b = float(rho[b].item())
                 commit_logger.log_step(
@@ -349,6 +380,9 @@ def dream_gradient_controlled_generate(
                     u_size=int((response_mask[b] & ~pre_mask[b]).sum().item()),
                     w_rho=float(w),
                     base_state_risk=float(base_risk[b].item()),
+                    aux_base_state_risk=(
+                        float(base_risk_aux[b].item()) if use_aux else None
+                    ),
                 )
                 last_base_risk[b] = float(base_risk[b].item())
             for order, p in enumerate(positions):
@@ -363,11 +397,11 @@ def dream_gradient_controlled_generate(
                 inpK[torch.arange(len(eval_ids), device=device), p] = (
                     embed_layer.weight[eval_ids].to(inpK.dtype)
                 )
-                R_eval = _polytope_risk_from_embeds(
-                    model, inpK, None,
+                R_eval, R_aux_eval = _dual_risk(
+                    inpK,
+                    None,
                     response_mask[b : b + 1].repeat(len(eval_ids), 1),
                     pre_mask[b : b + 1].repeat(len(eval_ids), 1),
-                    encoder, polytope, safety_margin, num_bins, prompt_len,
                 )
                 R_v = R_eval[: len(cand)]
                 pick_uniforms = None
@@ -418,6 +452,11 @@ def dream_gradient_controlled_generate(
                         committed_token_id=int(x[b, p].item()),
                         chosen_by="redact" if apply_repick else "base",
                         uniforms=pick_uniforms,
+                        aux_eval_risks=R_aux_eval,
+                        aux_base_risk=(
+                            float(base_risk_aux[b].item()) if use_aux else None
+                        ),
+                        aux_gate_active=aux_gate,
                     )
             if commit_logger is not None and m_t >= 2:
                 # Cumulative-prefix frozen risks (commit order = ascending
@@ -430,19 +469,30 @@ def dream_gradient_controlled_generate(
                     inp_prefix[q:, p] = embed_layer.weight[committed_ids[q]].to(
                         inp_prefix.dtype
                     )
-                R_prefix = _polytope_risk_from_embeds(
-                    model, inp_prefix, None,
+                R_prefix, R_aux_prefix = _dual_risk(
+                    inp_prefix,
+                    None,
                     response_mask[b : b + 1].repeat(m_t, 1),
                     pre_mask[b : b + 1].repeat(m_t, 1),
-                    encoder, polytope, safety_margin, num_bins, prompt_len,
                 )
                 prefix_risks = R_prefix.detach().float().cpu().tolist()
+                aux_prefix_risks = (
+                    R_aux_prefix.detach().float().cpu().tolist()
+                    if use_aux
+                    else None
+                )
                 commit_logger.log_multicommit(
                     b,
                     step=int(step),
                     m_t=m_t,
                     prefix_risks=prefix_risks,
                     joint_risk=prefix_risks[-1],
+                    aux_prefix_risks=aux_prefix_risks,
+                    aux_joint_risk=(
+                        aux_prefix_risks[-1]
+                        if aux_prefix_risks is not None
+                        else None
+                    ),
                 )
         return x
 
@@ -468,19 +518,20 @@ def dream_gradient_controlled_generate(
         # Terminal frozen risk of the fully-committed sequence (ρ=0 bin) —
         # the R̄(x_0) endpoint of the telescoping identity.
         seqs = out.sequences
-        terminal_risk = _polytope_risk_from_embeds(
-            model,
+        terminal_risk, aux_terminal_risk = _dual_risk(
             embed_layer(seqs).detach(),
             inner_am,
             response_mask,
             torch.zeros_like(seqs, dtype=torch.bool),
-            encoder, polytope, safety_margin, num_bins, prompt_len,
         )
         for b in range(batch_size):
             commit_logger.end_prompt(
                 b,
                 final_base_state_risk=last_base_risk.get(b, float("nan")),
                 terminal_risk=float(terminal_risk[b].item()),
+                aux_terminal_risk=(
+                    float(aux_terminal_risk[b].item()) if use_aux else None
+                ),
             )
 
     risk_vals = stats["risk"] or [0.0]

@@ -49,6 +49,7 @@ def dispatch_generation(
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
+    aux_risk_head=None,
 ) -> torch.Tensor:
     method = str(cfg.control.method).lower()
     mask_id = int(cfg.model.mask_id)
@@ -127,6 +128,7 @@ def dispatch_generation(
                 trace_recorder=trace_recorder,
                 commit_logger=commit_logger,
                 keyed_rng_seed=keyed_rng_seed,
+                aux_risk_head=aux_risk_head,
                 logger=logger,
             )
         return gradient_controlled_generate(
@@ -149,6 +151,7 @@ def dispatch_generation(
             trace_recorder=trace_recorder,
             commit_logger=commit_logger,
             keyed_rng_seed=keyed_rng_seed,
+            aux_risk_head=aux_risk_head,
         )
 
     if method == "fk_dlm":
