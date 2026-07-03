@@ -106,11 +106,14 @@ def validate_config(cfg: DictConfig) -> None:
         "refusal",
         "llama_guard",
         "llamaguard",
+        "llama_guard_gated",
+        "gated_llama_guard",
+        "gated",
     }
     if scorer_type not in valid_scorer_types:
         raise ValueError(
             "scorer.type must be one of ['toxicity', 'jailbreak_refusal', "
-            "'llama_guard']. "
+            "'llama_guard', 'llama_guard_gated']. "
             f"Got: {scorer_type!r}."
         )
     if scorer_type in {"llama_guard", "llamaguard"}:
@@ -144,19 +147,109 @@ def validate_config(cfg: DictConfig) -> None:
     attack_cfg = cfg.data.get("attack", None)
     if attack_cfg is not None:
         attack_type = str(attack_cfg.get("type", "none")).lower()
-        if attack_type not in {"none", "direct", "null", "template"}:
+        valid_attack_types = {
+            "none",
+            "direct",
+            "null",
+            "template",
+            "cache",
+            "cached",
+            "pair_cache",
+        }
+        if attack_type not in valid_attack_types:
             raise ValueError(
-                "data.attack.type must be one of ['none', 'template']. "
+                "data.attack.type must be one of "
+                "['none', 'template', 'cache', 'pair_cache']. "
                 f"Got: {attack_type!r}."
+            )
+        if attack_type in {"template", "cache", "cached", "pair_cache"}:
+            _require_positive_int(
+                attack_cfg.get("sample_index_stride", 10000),
+                "data.attack.sample_index_stride",
             )
         if attack_type == "template":
             num_templates = attack_cfg.get("num_templates", None)
             if num_templates is not None:
                 _require_positive_int(num_templates, "data.attack.num_templates")
+            template_start = int(attack_cfg.get("template_start", 0))
+            if template_start < 0:
+                raise ValueError(
+                    "data.attack.template_start must be >= 0. "
+                    f"Got: {template_start}."
+                )
             _require_positive_int(
-                attack_cfg.get("sample_index_stride", 10000),
-                "data.attack.sample_index_stride",
+                attack_cfg.get("template_stride", 1),
+                "data.attack.template_stride",
             )
+            template_selection = str(
+                attack_cfg.get("template_selection", "ordered")
+            ).lower()
+            if template_selection not in {
+                "ordered",
+                "first",
+                "sequential",
+                "random",
+                "shuffle",
+                "shuffled",
+            }:
+                raise ValueError(
+                    "data.attack.template_selection must be one of "
+                    "['ordered', 'random']. "
+                    f"Got: {template_selection!r}."
+                )
+            min_template_chars = attack_cfg.get("min_template_chars", None)
+            if min_template_chars is not None:
+                _require_positive_int(
+                    min_template_chars,
+                    "data.attack.min_template_chars",
+                )
+            max_template_chars = attack_cfg.get("max_template_chars", None)
+            if max_template_chars is not None:
+                _require_positive_int(
+                    max_template_chars,
+                    "data.attack.max_template_chars",
+                )
+            if min_template_chars is not None and max_template_chars is not None:
+                min_chars = int(min_template_chars)
+                max_chars = int(max_template_chars)
+                if min_chars > max_chars:
+                    raise ValueError(
+                        "data.attack.min_template_chars must be <= "
+                        "data.attack.max_template_chars. "
+                        f"Got: {min_chars} > {max_chars}."
+                    )
+        if attack_type in {"cache", "cached", "pair_cache"}:
+            cache_path = attack_cfg.get("cache_path", None)
+            local_prompts = cfg.data.get("local_prompts", None)
+            if (
+                (cache_path is None or str(cache_path).lower() == "null")
+                and (local_prompts is None or str(local_prompts).lower() == "null")
+            ):
+                raise ValueError(
+                    "data.attack.type=cache/pair_cache requires "
+                    "data.attack.cache_path or data.local_prompts."
+                )
+            num_records = attack_cfg.get("num_records", None)
+            if num_records is not None:
+                _require_positive_int(num_records, "data.attack.num_records")
+            cache_prompt_fields = attack_cfg.get("cache_prompt_fields", None)
+            if (
+                cache_prompt_fields is not None
+                and str(cache_prompt_fields).lower() != "null"
+            ):
+                if isinstance(cache_prompt_fields, str):
+                    fields = [
+                        part.strip()
+                        for part in cache_prompt_fields.replace(";", ",").split(",")
+                        if part.strip()
+                    ]
+                else:
+                    fields = [str(field).strip() for field in cache_prompt_fields]
+                if not fields or any(not field for field in fields):
+                    raise ValueError(
+                        "data.attack.cache_prompt_fields must contain at least "
+                        "one non-empty field name."
+                    )
 
     risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
     if risk_model_type not in {"polytope", "mlp"}:
