@@ -48,7 +48,9 @@ All six cells (K∈{4,8} × η∈{50,500,2000,∞}) come from
 Produced by `scripts/taylor_faithfulness.sh` → `scripts/code/taylor_faithfulness.py`,
 which reads on-policy states from
 `output/safety_evaluation/baseline-eta10_grad_every_k1/2026-06-04/15-26-56/`.
-⚠ TODO: record where the audit's own result files were written.
+The audit prints its Spearman tables to stdout only — the numbers live in the
+SLURM logs `.logs/taylor-faith/{88164,88168}.out`. **Archive those .out files
+with the results** (or re-run with a `--json-out` added).
 
 ## Analysis sections
 
@@ -69,12 +71,15 @@ which reads on-policy states from
 | Dream polytope (H=3584) | `output/polytope_dream/` |
 | Jailbreak polytopes (experimental, not in paper) | `output/polytope_jailbreak_instruct/`, `output/polytope_jb_*` |
 
-## Superseded / non-paper runs (do not cite; candidates for GC)
+## Ancillary experiment: gen-length-64 replication
 
-- `output/sweep64/` (2026-06-21/22) — a 64-GPU repeat of the gradient/exactdr/methods
-  grids whose ratios are systematically higher than the paper runs (e.g. REDACT
-  K4 η→∞: 0.1548 vs 0.1035). ⚠ TODO: record why (pre-fix code? different pass?)
-  before deleting.
+- `output/sweep64/` (2026-06-21/22) is **not** a broken repeat: its runs use
+  `gen_length=64 steps=64` (verified via the summary `generation_config`; paper
+  runs are 256/256). It is the gen-length-64 replication listed in the
+  supplement's pending checklist — keep it, but never cite it as the main-table
+  numbers.
+
+## Superseded / non-paper runs (do not cite; candidates for GC)
 - `output/full/` — earlier single-run η grid incl. `*_rerun1` and pre-logspace
   variants; the paper's REDACT numbers come from `sweeps/…_exactdr`, not here.
   Keep `topk_eta50_k1` (nucleus ablation) and the `_logspace` run (0.1048,
