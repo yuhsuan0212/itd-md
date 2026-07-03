@@ -224,7 +224,10 @@ def run_extraction(
 
     rho_grid = build_uniform_rho_grid(int(cfg.noise.rhos_number))
 
-    split_strategy = str(cfg.data.get("split_strategy", "base_sample")).lower()
+    # Fallback matches polytope.yaml. Do NOT default to "base_sample": that split
+    # trains a markedly worse polytope, and a silently dropped YAML key would
+    # degrade results without any visible error.
+    split_strategy = str(cfg.data.get("split_strategy", "flat_pair")).lower()
     if split_strategy == "base_sample":
         # Split at base-sample level BEFORE extraction (same split used in training)
         train_samples, val_samples = stratified_split_base_samples(

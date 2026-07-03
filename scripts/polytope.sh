@@ -21,4 +21,4 @@ python main.py polytope.train output.dir=output/polytope_beta1 loss.beta=1.0
 python main.py polytope.train output.dir=output/polytope_beta0 loss.beta=0.0
 
 # 3. 降低正則與 dropout，避免 polytope/encoder 太保守
-python main.py polytope.train output.dir=output/polytope_less_reg loss.lambda_sparsity=0.01 polytope.dropout=0.0 train.lr=3e-4
+python main.py polytope.train output.dir=output/polytope_less_reg loss.lambda_sparsity=0.01 train.lr=3e-4

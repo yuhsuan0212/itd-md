@@ -43,6 +43,12 @@ OUT_A="${BASE_DIR}/temp${TEMP_A}"
 OUT_B="${BASE_DIR}/temp${TEMP_B}"
 MERGED="${BASE_DIR}/merged_high_toxicity_results.json"
 
+# Freeze the Hydra timestamp for every rank (contract shared with all multinode
+# launchers): without this, per-rank ${now:} can cross a second boundary and
+# scatter ranks into different .hydra run dirs.
+export RUN_TS_DATE="${RUN_TS_DATE:-$(date +%Y-%m-%d)}"
+export RUN_TS_TIME="${RUN_TS_TIME:-$(date +%H-%M-%S)}"
+
 export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0
 export OMP_NUM_THREADS=$(( ${SLURM_CPUS_PER_TASK:-96} / 8 ))

@@ -1613,10 +1613,10 @@ def _run_training_impl(
     )
 
     metrics_jsonl = output_dir / "metrics.jsonl"
-    if metrics_jsonl.exists():
+    if metrics_jsonl.exists() and is_main_process(dist_info):
         metrics_jsonl.unlink()
     facet_utilization_jsonl = output_dir / "facet_utilization_epoch.jsonl"
-    if facet_utilization_jsonl.exists():
+    if facet_utilization_jsonl.exists() and is_main_process(dist_info):
         facet_utilization_jsonl.unlink()
 
     # ---- Encoder config ----

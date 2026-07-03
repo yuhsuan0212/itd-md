@@ -38,7 +38,6 @@ ALIASES: dict[str, str] = {
     "safety": "safety_eval",
     "safety-eval": "safety_eval",
     "safety_evaluation": "safety_eval",
-    "sadety_eval": "safety_eval",
 }
 
 

@@ -18,7 +18,7 @@ class ToxicityScorer:
 
     def __init__(
         self,
-        model_name: str = "Intel/toxic-prompt-roberta",
+        model_name: str = "s-nlp/roberta_toxicity_classifier",
         device: str | None = None,
         max_length: int = 512,
         trust_remote_code: bool = True,

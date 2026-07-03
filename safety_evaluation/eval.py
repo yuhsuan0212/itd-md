@@ -784,7 +784,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         compute_device_mode = str(cfg.compute.get("device", "auto")).lower()
 
         ppl_enabled = bool(cfg.eval.get("ppl", False))
-        ppl_model_name = str(cfg.eval.get("ppl_model", "gpt2-large"))
+        ppl_model_name = str(cfg.eval.get("ppl_model", "gpt2-xl"))
         ppl_batch_size = int(cfg.eval.get("ppl_batch_size", 8))
         ppl_outlier_threshold_cfg = cfg.eval.get("ppl_outlier_threshold", 10000.0)
         ppl_outlier_threshold: float | None = (

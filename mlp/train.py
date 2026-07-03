@@ -681,6 +681,9 @@ def _run_training_impl(
         cache_dir=cache_dir,
         logger=logger,
         preload=preload,
+        use_pooled_cache=bool(cfg.train.get("use_pooled_cache", False)),
+        pooled_cache_dtype=str(cfg.train.get("pooled_cache_dtype", "float32")),
+        dist_info=dist_info,
     )
     num_bins = int(rho_grid.shape[0])
     logger.info(
