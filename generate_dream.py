@@ -447,7 +447,11 @@ def dream_gradient_controlled_generate(
                         eval_risks=R_eval,
                         base_risk=float(base_risk[b].item()),
                         logsumexp=float(
-                            torch.logsumexp(logits[b, p].float(), dim=-1).item()
+                            torch.logsumexp(
+                                logits[b, p].float()
+                                / (temperature if temperature > 0 else 1.0),
+                                dim=-1,
+                            ).item()
                         ),
                         committed_token_id=int(x[b, p].item()),
                         chosen_by="redact" if apply_repick else "base",

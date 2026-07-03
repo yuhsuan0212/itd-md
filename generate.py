@@ -1104,7 +1104,9 @@ def gradient_controlled_generate(
                                 base_risk=float(exact_base_risk[j].item()),
                                 logsumexp=float(
                                     torch.logsumexp(
-                                        logits[j, p].float(), dim=-1
+                                        logits[j, p].float()
+                                        / (temperature if temperature > 0 else 1.0),
+                                        dim=-1,
                                     ).item()
                                 ),
                                 committed_token_id=int(x0[j, p].item()),

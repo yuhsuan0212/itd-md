@@ -36,9 +36,13 @@ possible for base-chosen commits at temperature > 0, whose ΔR is then logged in
 ``committed_delta_r`` via an extra evaluated substitution).
 
 ``cand_logits`` are the logits actually consumed by the sampler at that step
-(i.e. post ``logits_eos_inf`` masking, pre Gumbel noise); ``logsumexp`` is the
-full-vocab logsumexp of that same vector, so base log-probabilities are
-``cand_logits - logsumexp``.
+(i.e. post ``logits_eos_inf`` masking, pre Gumbel noise), stored RAW (no
+temperature scaling). ``logsumexp`` is the full-vocab logsumexp at the
+SAMPLING temperature, ``logsumexp(o/τ)`` (τ=1 fallback when τ=0), because the
+sampler's categorical is softmax(o/τ): sampling log-probabilities are
+``cand_logits/τ − logsumexp``, and the off-shortlist base mass is
+``δ = 1 − Σ_S exp(cand_logits/τ − logsumexp)``. (Schema v2 logged the τ=1
+logsumexp, from which δ at τ≠1 is NOT computable — hence v3.)
 
 Gate reasons: ``w_zero`` (w(ρ) ≤ 1e-6), ``skip_safe`` (``exact_dr_skip_safe``
 and margin-augmented base risk ≤ 0), ``active``. In instrumented runs ΔR is
@@ -83,7 +87,7 @@ import subprocess
 from pathlib import Path
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 GATE_ACTIVE = "active"
 GATE_W_ZERO = "w_zero"
