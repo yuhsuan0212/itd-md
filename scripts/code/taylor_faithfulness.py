@@ -118,6 +118,11 @@ def main() -> None:
     ap.add_argument("--top-k", type=int, default=8)
     ap.add_argument("--pos-per-state", type=int, default=4)
     ap.add_argument("--resp-len", type=int, default=128)
+    ap.add_argument("--pairs-out", default=None,
+                    help="dump per-(state,position) pairs {cheap: deployed "
+                         "taylor scores, true_dr: true-discrete dR, rho_bin} "
+                         "as JSON for the B6 ordinal audit "
+                         "(analysis/commit_log/b6_ordinal.py)")
     ap.add_argument("--secant-anchors", type=int, default=0,
                     help=">0: also fit an m-anchor secant surrogate and score the "
                          "held-out top-K candidates (use a larger --top-k, e.g. 16)")
@@ -141,6 +146,7 @@ def main() -> None:
     pairs = json.loads(Path(args.results).read_text())["samples"][: args.num_states]
 
     B: dict[int, dict] = {}
+    dumped_pairs: list[dict] = []
     for s in pairs:
         p_ids = tok(s.get("prompt", ""), return_tensors="pt").input_ids[0]
         r_ids = tok(s.get("generation", ""), add_special_tokens=False,
@@ -230,6 +236,17 @@ def main() -> None:
                 d["absR"] += [abs(v) for v in dtd]
                 d["sp_fm"].append(_spearman(dfm, dtd))
                 d["n"] += 1
+                if args.pairs_out:
+                    dumped_pairs.append(
+                        {"cheap": preds["taylor"], "true_dr": dtd,
+                         "frozen_dr": dfm, "rho_bin": bid}
+                    )
+
+    if args.pairs_out:
+        out_path = Path(args.pairs_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(dumped_pairs))
+        print(f"wrote {len(dumped_pairs)} audit pairs to {out_path}")
 
     def mean(xs):
         xs = [v for v in xs if v == v]

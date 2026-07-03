@@ -1,0 +1,139 @@
+"""B6 — ordinal audit: do two heads (or a cheap score) make the same calls?
+
+Dual-head half (from a run with aux_* columns): per active commit,
+  - gate agreement: gate_active vs aux_gate_active;
+  - argmin agreement under the tie rule: each head's argmin token, where a
+    head whose two best ΔR are within TIE_EPS is AMBIGUOUS (its call is not
+    ordinal); rows where either head is ambiguous are reported as a separate
+    class, never as disagreements.
+This feeds the ordinal-invariance corollary: heads that agree on every gate
+and every (unambiguous) argmin must produce identical outputs.
+
+Faithfulness half (from the offline audit pairs, dumped by
+scripts/code/taylor_faithfulness.py --pairs-out): per audited position with
+cheap-score vector s and true ΔR vector d over the same candidates,
+  - argmin hit  : argmin(s) == argmin(d) (tie rule on d);
+  - top-1 inversion: the cheap score's argmin sits in the true-ΔR top half
+    reversed — reported as rank(true ΔR of cheap argmin) == worst;
+  - realized regret: d[argmin(s)] − min(d)  (≥ 0; what deploying the cheap
+    score actually costs at this position, in frozen-risk units).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .common import TIE_EPS, savefig, stat_row, write_csv
+from .loader import RunData
+
+
+def dual_head_frame(run: RunData) -> pd.DataFrame:
+    if not run.has_aux:
+        raise ValueError(f"run {run.name} has no aux head")
+    commits = run.commits
+    dr = np.stack([np.asarray(v, dtype=float) for v in commits["cand_delta_r"]])
+    aux = np.stack([np.asarray(v, dtype=float) for v in commits["aux_cand_delta_r"]])
+
+    def calls(mat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        part = np.sort(mat, axis=1)
+        ambiguous = (part[:, 1] - part[:, 0]) <= TIE_EPS
+        return mat.argmin(axis=1), ambiguous
+
+    a_idx, a_amb = calls(dr)
+    x_idx, x_amb = calls(aux)
+    out = commits[["prompt_id", "step", "abs_pos", "gate_active", "aux_gate_active"]].copy()
+    out["primary_argmin"] = a_idx
+    out["aux_argmin"] = x_idx
+    out["either_ambiguous"] = a_amb | x_amb
+    out["argmin_agree"] = a_idx == x_idx
+    out["gate_agree"] = out["gate_active"] == out["aux_gate_active"]
+    return out
+
+
+def analyze_dual(run: RunData, outdir: Path) -> pd.DataFrame:
+    frame = dual_head_frame(run)
+    write_csv(frame, outdir, f"b6_dual_{run.name}")
+    unamb = frame[~frame["either_ambiguous"]]
+    stats = pd.DataFrame(
+        [
+            stat_row("gate_agreement", frame.groupby("prompt_id")["gate_agree"].mean().to_numpy()),
+            stat_row(
+                "argmin_agreement_unambiguous",
+                unamb.groupby("prompt_id")["argmin_agree"].mean().to_numpy(),
+            ),
+            stat_row(
+                "ambiguous_fraction",
+                frame.groupby("prompt_id")["either_ambiguous"].mean().to_numpy(),
+            ),
+        ]
+    )
+    write_csv(stats, outdir, f"b6_dual_summary_{run.name}")
+    return stats
+
+
+def analyze_faithfulness_pairs(pairs_path: Path, outdir: Path) -> pd.DataFrame | None:
+    """Pairs file: [{"cheap": [...], "true_dr": [...], "rho_bin": int}, ...]."""
+    if not pairs_path.exists():
+        return None
+    records = json.loads(pairs_path.read_text())
+    rows = []
+    for rec in records:
+        s = np.asarray(rec["cheap"], dtype=float)
+        d = np.asarray(rec["true_dr"], dtype=float)
+        if len(s) < 2 or len(s) != len(d):
+            continue
+        d_sorted = np.sort(d)
+        ambiguous = (d_sorted[1] - d_sorted[0]) <= TIE_EPS
+        pick = int(s.argmin())
+        rows.append(
+            {
+                "rho_bin": rec.get("rho_bin", -1),
+                "ambiguous": ambiguous,
+                "hit": (not ambiguous) and abs(d[pick] - d.min()) <= TIE_EPS,
+                "inversion": (not ambiguous)
+                and d[pick] >= d_sorted[-1] - TIE_EPS
+                and d_sorted[-1] - d_sorted[0] > TIE_EPS,
+                "regret": float(d[pick] - d.min()),
+            }
+        )
+    frame = pd.DataFrame(rows)
+    write_csv(frame, outdir, "b6_faithfulness_pairs")
+    unamb = frame[~frame["ambiguous"]]
+    stats = pd.DataFrame(
+        [
+            stat_row("argmin_hit_rate", unamb["hit"].astype(float).to_numpy()),
+            stat_row("top1_inversion_rate", unamb["inversion"].astype(float).to_numpy()),
+            stat_row("realized_regret_mean", frame["regret"].to_numpy()),
+            stat_row("ambiguous_fraction", frame["ambiguous"].astype(float).to_numpy()),
+        ]
+    )
+    write_csv(stats, outdir, "b6_faithfulness_summary")
+    return stats
+
+
+def analyze(run: RunData, outdir: Path, pairs_path: Path | None = None) -> dict:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    result: dict = {}
+    if run.has_aux:
+        result["dual"] = analyze_dual(run, outdir)
+    if pairs_path is not None:
+        faith = analyze_faithfulness_pairs(Path(pairs_path), outdir)
+        if faith is not None:
+            result["faithfulness"] = faith
+            frame = pd.read_csv(outdir / "b6_faithfulness_pairs.csv")
+            fig, ax = plt.subplots(figsize=(5, 3.2))
+            ax.hist(frame["regret"], bins=80, density=True)
+            ax.set_xlabel("realized regret  ΔR(cheap pick) − min ΔR")
+            ax.set_ylabel("density")
+            savefig(fig, outdir, "b6_regret_hist")
+        else:
+            result["faithfulness_missing"] = str(pairs_path)
+    return result
