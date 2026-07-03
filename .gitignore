@@ -7,14 +7,19 @@ wheels/
 *.egg-info
 
 # Virtual environments
-.venv
+.venv/
+.venv-judge/
 
-.*/
-scripts/*
-!scripts/jailbreak_smoke.sh
-!scripts/jailbreak_eval_phase0_2.sh
-!scripts/jailbreak_eval_multinode.sh
-!scripts/jailbreak_polytope_train.sh
-!scripts/dream_smoke.sh
+# Local dot-directories (explicit — do NOT blanket-ignore `.*/`,
+# it would silently swallow a future .github/ etc.)
+.claude/
+.logs/
+.tmp/
+.reference/
+
+# Cluster scratch convention: underscore-prefixed scripts are local one-offs
+scripts/_*
+
+# Experiment outputs and caches
 output/
 _cache/
