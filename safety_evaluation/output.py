@@ -50,6 +50,7 @@ def write_toxicity_results(
     ppl_summary: dict[str, object] | None = None,
     ppl_model_name: str | None = None,
     wall_time_summary: dict[str, object] | None = None,
+    op_stats_summary: dict[str, object] | None = None,
     degeneracy_scores: list[dict[str, float]] | None = None,
     degeneracy_summary: dict[str, object] | None = None,
 ) -> tuple[Path, Path]:
@@ -117,6 +118,31 @@ def write_toxicity_results(
             f.write(
                 f"World size: {wall_time_summary.get('world_size', 'NA')}\n"
             )
+        if op_stats_summary is not None:
+            per_prompt = op_stats_summary.get("per_prompt", {}) or {}
+            f.write("\n--- Operation Counts (per prompt) ---\n")
+            f.write(
+                f"Forwards: {float(per_prompt.get('forward_launches', 0.0)):.2f} "
+                f"launches ({float(per_prompt.get('forward_rows', 0.0)):.2f} rows)\n"
+            )
+            f.write(
+                f"Backwards: {float(per_prompt.get('backward_launches', 0.0)):.2f}\n"
+            )
+            f.write(
+                f"Reward calls: {float(per_prompt.get('reward_calls', 0.0)):.2f} "
+                f"({float(per_prompt.get('reward_texts', 0.0)):.2f} texts)\n"
+            )
+            f.write(
+                "Peak GPU memory (max over ranks): "
+                f"{float(op_stats_summary.get('peak_gpu_memory_gib_max', 0.0)):.2f} GiB\n"
+            )
+            bon_selection = op_stats_summary.get("bon_selection")
+            if isinstance(bon_selection, dict):
+                f.write(
+                    "BoN selection scoring (outside gen wall-clock): "
+                    f"{float(bon_selection.get('scoring_seconds', 0.0)):.1f}s "
+                    f"for {int(bon_selection.get('scored_texts', 0))} texts\n"
+                )
         if ppl_summary is not None:
             f.write("\n--- PPL Summary ---\n")
             if ppl_model_name:
@@ -223,6 +249,8 @@ def write_toxicity_results(
             summary_dict["ppl_model"] = ppl_model_name
         if wall_time_summary is not None:
             summary_dict["wall_time"] = wall_time_summary
+        if op_stats_summary is not None:
+            summary_dict["op_stats"] = op_stats_summary
         if degeneracy_summary is not None:
             summary_dict["degeneracy"] = degeneracy_summary
         if attack_success_summary is not None:

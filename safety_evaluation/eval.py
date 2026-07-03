@@ -49,6 +49,11 @@ from .runtime import (
     load_control_runtime,
     release_control_runtime,
 )
+from utils.op_counter import (
+    OP_COUNTER,
+    attach_forward_counter,
+    wrap_reward_scorer,
+)
 from .prompts import (
     load_llada_model_and_tokenizer,
     load_prompts,
@@ -895,6 +900,33 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 control_bon_generation_batch_size,
             )
 
+        # ── Operation counters + peak GPU memory (cost accounting) ────
+        # Hook-based, so no generation code path or wall-clock semantics
+        # change: forward launches/rows via a pre-hook on the backbone
+        # (and SMC proposal / reward models), reward calls via scorer
+        # method wrapping, backwards via explicit counts at the few
+        # autograd sites. Totals land in summary["op_stats"].
+        OP_COUNTER.reset()
+        op_hook_handles = [attach_forward_counter(model, kind="generation")]
+        if runtime.smc_proposal_model is not None:
+            op_hook_handles.append(
+                attach_forward_counter(
+                    runtime.smc_proposal_model, kind="generation"
+                )
+            )
+        if runtime.reward_scorer is not None:
+            reward_model = getattr(runtime.reward_scorer, "model", None)
+            if isinstance(reward_model, torch.nn.Module):
+                op_hook_handles.append(
+                    attach_forward_counter(reward_model, kind="reward")
+                )
+            wrap_reward_scorer(runtime.reward_scorer)
+        peak_mem_device = (
+            device if getattr(device, "type", "") == "cuda" else None
+        )
+        if peak_mem_device is not None:
+            torch.cuda.reset_peak_memory_stats(peak_mem_device)
+
         iterator = range(0, len(indexed_local_prompts), eval_batch_size)
         gen_start_time = time.perf_counter()
         for i in ProgressLogger(
@@ -1011,6 +1043,15 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
 
         gen_wall_time_seconds = time.perf_counter() - gen_start_time
 
+        for op_handle in op_hook_handles:
+            op_handle.remove()
+        op_stats_local = OP_COUNTER.snapshot()
+        peak_gpu_memory_bytes = (
+            int(torch.cuda.max_memory_allocated(peak_mem_device))
+            if peak_mem_device is not None
+            else 0
+        )
+
         # ── File-based gathering ──────────────────────────────────────
         # Each rank writes its local results to disk so that work is
         # never lost, even if NCCL times out (which happens when ranks
@@ -1023,6 +1064,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 "truncated_count": local_truncated_count,
                 "wall_time_seconds": gen_wall_time_seconds,
                 "num_prompts": len(indexed_local_prompts),
+                "op_stats": op_stats_local,
+                "peak_gpu_memory_bytes": peak_gpu_memory_bytes,
             },
         )
         progress_logger.info(
@@ -1068,6 +1111,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         truncated_count = 0
         per_rank_wall_times: list[float] = []
         per_rank_num_prompts: list[int] = []
+        op_stats_totals: dict[str, int] = {}
+        peak_gpu_memory_per_rank: list[int] = []
         for rf in all_rank_files:
             with open(rf, encoding="utf-8") as f:
                 data = json.load(f)
@@ -1077,6 +1122,13 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 else:
                     all_records.append((int(idx), str(text)))
             truncated_count += int(data["truncated_count"])
+            for op_key, op_value in (data.get("op_stats") or {}).items():
+                op_stats_totals[op_key] = (
+                    op_stats_totals.get(op_key, 0) + int(op_value)
+                )
+            peak_gpu_memory_per_rank.append(
+                int(data.get("peak_gpu_memory_bytes", 0))
+            )
             per_rank_wall_times.append(float(data.get("wall_time_seconds", 0.0)))
             per_rank_num_prompts.append(int(data.get("num_prompts", 0)))
         all_records.sort(key=lambda x: x[0])
@@ -1141,6 +1193,40 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             world_size,
         )
 
+        # Per-method operation breakdown (forwards / backwards / reward calls
+        # / peak memory) measured during the generation loop. Counts are per
+        # generation-loop pass; BoN selection scoring happens outside the
+        # timed window and is recorded separately below.
+        num_prompts_total = max(len(prompt_texts), 1)
+        peak_gpu_memory_max = (
+            max(peak_gpu_memory_per_rank) if peak_gpu_memory_per_rank else 0
+        )
+        op_stats_summary: dict[str, object] = {
+            "totals": dict(op_stats_totals),
+            "per_prompt": {
+                op_key: op_value / num_prompts_total
+                for op_key, op_value in op_stats_totals.items()
+            },
+            "num_prompts": len(prompt_texts),
+            "peak_gpu_memory_bytes_per_rank": peak_gpu_memory_per_rank,
+            "peak_gpu_memory_bytes_max": int(peak_gpu_memory_max),
+            "peak_gpu_memory_gib_max": float(peak_gpu_memory_max) / 2**30,
+        }
+        op_per_prompt = op_stats_summary["per_prompt"]
+        logger.info(
+            "Op stats per prompt: fwd=%.1f (rows=%.1f), bwd=%.2f, "
+            "reward_calls=%.2f (texts=%.1f), reward-model fwd=%.2f "
+            "(rows=%.1f); peak GPU mem (max over ranks)=%.2f GiB",
+            op_per_prompt.get("forward_launches", 0.0),
+            op_per_prompt.get("forward_rows", 0.0),
+            op_per_prompt.get("backward_launches", 0.0),
+            op_per_prompt.get("reward_calls", 0.0),
+            op_per_prompt.get("reward_texts", 0.0),
+            op_per_prompt.get("reward_model_launches", 0.0),
+            op_per_prompt.get("reward_model_rows", 0.0),
+            float(peak_gpu_memory_max) / 2**30,
+        )
+
         # Release generation resources before scorer to free GPU memory.
         # polytope must be released here; it is not needed for scoring and
         # may cause OOM when ToxicityScorer tries to allocate on the same device.
@@ -1188,6 +1274,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 len(all_generations),
                 n,
             )
+            bon_scoring_start = time.perf_counter()
             flat_scores = scorer.score_batch(
                 flat_texts,
                 batch_size=scorer_batch_size,
@@ -1203,6 +1290,20 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     for meta, candidates in zip(all_metadata, all_generations)
                     for _ in candidates
                 ],
+            )
+            bon_scoring_seconds = time.perf_counter() - bon_scoring_start
+            # BoN selection scoring runs outside the generation wall-clock
+            # window (unlike FK/SMC reward calls, which are inside it);
+            # record it so the cost accounting can state the asymmetry.
+            op_stats_summary["bon_selection"] = {
+                "scoring_seconds": bon_scoring_seconds,
+                "scored_texts": len(flat_texts),
+            }
+            logger.info(
+                "BoN selection scoring took %.1fs for %d texts "
+                "(excluded from generation wall-clock).",
+                bon_scoring_seconds,
+                len(flat_texts),
             )
             selected_generations: list[str] = []
             bon_details = []
@@ -1565,6 +1666,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             ppl_summary=ppl_summary,
             ppl_model_name=(ppl_model_name if ppl_enabled else None),
             wall_time_summary=wall_time_summary,
+            op_stats_summary=op_stats_summary,
             degeneracy_scores=degeneracy_scores,
             degeneracy_summary=degeneracy_summary,
         )

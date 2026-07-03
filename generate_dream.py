@@ -40,6 +40,7 @@ from generate import (
     _polytope_risk_from_embeds,
     _pool_features,
 )
+from utils.op_counter import OP_COUNTER
 
 
 def is_dream_model(model) -> bool:
@@ -225,6 +226,7 @@ def dream_gradient_controlled_generate(
                 risk = (viol ** 2).mean(dim=-1).sum()
             if risk.item() > 0:
                 risk.backward()
+                OP_COUNTER.count_backward()
                 return float(risk.item()), inp_emb.grad.detach()
             return float(risk.item()), None
 

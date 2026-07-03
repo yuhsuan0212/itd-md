@@ -12,6 +12,8 @@ from .generation import (
     get_num_transfer_tokens,
     low_confidence_step,
 )
+from utils.op_counter import OP_COUNTER
+
 from .smc_base import (
     SMCBaseResult,
     _decode_for_reward,
@@ -224,6 +226,7 @@ def _compute_strict_guidance(
         inputs=inputs_embeds,
         grad_outputs=torch.ones_like(reward_estimate),
     )[0]
+    OP_COUNTER.count_backward()
     guidance = torch.matmul(
         grad_embeds.float(),
         embedding.weight.detach().float().transpose(0, 1),

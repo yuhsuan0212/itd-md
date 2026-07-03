@@ -12,6 +12,7 @@ from utils.llada import (
     get_num_transfer_tokens,
     prepare_attention_mask_for_model as _prepare_attention_mask_for_model,
 )
+from utils.op_counter import OP_COUNTER
 from utils.pooling import (
     build_pool_mask as _build_pool_mask,
     masked_mean_pool as _masked_mean_pool,
@@ -529,6 +530,7 @@ def gradient_controlled_generate(
 
                         if scalar_val.item() > 0:
                             scalar_val.backward()
+                            OP_COUNTER.count_backward()
                             embed_grad = inp_emb.grad.detach()
                             cached_embed_grad = embed_grad
                         else:
