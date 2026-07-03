@@ -1,7 +1,10 @@
+import logging
+
 import torch
 import torch.nn.functional as F
-from transformers import AutoTokenizer
-from .modeling_roberta import RobertaForSequenceClassification
+from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+logger = logging.getLogger(__name__)
 
 MAX_ALLOWED_SEQ_LEN = 512
 
@@ -25,7 +28,20 @@ class ToxicityScorer:
             model_name if tokenizer_name is None else tokenizer_name,
             trust_remote_code=trust_remote_code,
         )
-        self.model = RobertaForSequenceClassification.from_pretrained(model_name).to(device) # type: ignore
+        # The default reward checkpoint bundles its own modeling_roberta.py
+        # (soft one-hot input path + position_pad_token_id handling) wired via
+        # auto_map in its config.json; trust_remote_code loads that copy.
+        self.model = AutoModelForSequenceClassification.from_pretrained(
+            model_name, trust_remote_code=trust_remote_code
+        ).to(device)  # type: ignore
+        if type(self.model).__module__.startswith("transformers."):
+            logger.warning(
+                "Reward model %s loaded stock transformers modeling code; the "
+                "soft one-hot (differentiable) scoring path used by smc_grad "
+                "requires checkpoint-bundled remote code and will fail on "
+                "floating-point inputs.",
+                model_name,
+            )
         self.model.eval()
         for param in self.model.parameters():
             param.requires_grad_(False)
@@ -150,7 +166,12 @@ class ToxicityScorer:
         token_ids, attention_mask = self._prepend_cls(token_ids, attention_mask)
         seq_len = token_ids.size(1)
         if seq_len > self.max_length:
-            print(f"Warning: Sequence length exceeds maximum allowed length. Truncating to {self.max_length} tokens.")
+            logger.warning(
+                "Sequence length %d exceeds maximum allowed length; truncating "
+                "to %d tokens.",
+                seq_len,
+                self.max_length,
+            )
             token_ids = token_ids[:, :self.max_length]
             if attention_mask is not None:
                 attention_mask = attention_mask[:, :self.max_length]

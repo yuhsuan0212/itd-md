@@ -3,56 +3,17 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-
-def add_gumbel_noise(logits: torch.Tensor, temperature: float) -> torch.Tensor:
-    """Official LLaDA exp-space Gumbel-max transform."""
-    if temperature == 0:
-        return logits
-    logits = logits.to(torch.float64)
-    noise = torch.rand_like(logits, dtype=torch.float64)
-    gumbel_noise = (-torch.log(noise)) ** temperature
-    return logits.exp() / gumbel_noise
-
-
-def get_num_transfer_tokens(mask_index: torch.Tensor, steps: int) -> torch.Tensor:
-    """Match the official LLaDA per-step transfer-count schedule."""
-    mask_num = mask_index.sum(dim=1, keepdim=True)
-    base = mask_num // steps
-    remainder = mask_num % steps
-    num_transfer_tokens = (
-        torch.zeros(
-            mask_num.size(0),
-            steps,
-            device=mask_index.device,
-            dtype=torch.int64,
-        )
-        + base
-    )
-    for i in range(mask_num.size(0)):
-        num_transfer_tokens[i, : remainder[i]] += 1
-    return num_transfer_tokens
-
-
-def extend_attention_mask(
-    attention_mask: torch.Tensor | None,
-    *,
-    batch_size: int,
-    gen_length: int,
-    device: torch.device,
-) -> torch.Tensor | None:
-    if attention_mask is None:
-        return None
-    return torch.cat(
-        [
-            attention_mask,
-            torch.ones(
-                (batch_size, gen_length),
-                dtype=attention_mask.dtype,
-                device=device,
-            ),
-        ],
-        dim=-1,
-    )
+# The pure-math LLaDA decode helpers are shared with the main codebase
+# (verified identical up to docstrings before the swap). Imported — not
+# copied — and re-exported because smc_base/smc_grad/smc_amot import them
+# from this module. forward_logits below intentionally stays a local fork:
+# it is @torch.no_grad(), returns bare logits, and skips
+# prepare_attention_mask_for_model, unlike utils.llada.forward_logits.
+from utils.llada import (  # noqa: F401  (re-exports)
+    add_gumbel_noise,
+    extend_attention_mask,
+    get_num_transfer_tokens,
+)
 
 
 @torch.no_grad()
