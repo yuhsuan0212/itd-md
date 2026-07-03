@@ -47,6 +47,8 @@ def dispatch_generation(
     smc_proposal_model=None,
     logger: logging.Logger | None = None,
     trace_recorder=None,
+    commit_logger=None,
+    keyed_rng_seed: int | None = None,
 ) -> torch.Tensor:
     method = str(cfg.control.method).lower()
     mask_id = int(cfg.model.mask_id)
@@ -141,6 +143,8 @@ def dispatch_generation(
             exact_dr_unmask=bool(ctrl.get("exact_dr_unmask", False)),
             exact_dr_skip_safe=bool(ctrl.get("exact_dr_skip_safe", False)),
             trace_recorder=trace_recorder,
+            commit_logger=commit_logger,
+            keyed_rng_seed=keyed_rng_seed,
         )
 
     if method == "fk_dlm":

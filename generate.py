@@ -12,6 +12,13 @@ from utils.llada import (
     get_num_transfer_tokens,
     prepare_attention_mask_for_model as _prepare_attention_mask_for_model,
 )
+from utils.commit_log import (
+    GATE_ACTIVE,
+    GATE_SKIP_SAFE,
+    GATE_W_ZERO,
+    canonical_candidate_order,
+    keyed_uniform,
+)
 from utils.op_counter import OP_COUNTER
 from utils.pooling import (
     build_pool_mask as _build_pool_mask,
@@ -137,7 +144,11 @@ def _pool_features(
     return _masked_mean_pool(hidden_states, pool_mask)
 
 
-def _gumbel_argmax_logspace(scored: torch.Tensor, temperature: float) -> int:
+def _gumbel_argmax_logspace(
+    scored: torch.Tensor,
+    temperature: float,
+    noise: torch.Tensor | None = None,
+) -> int:
     """Numerically stable Gumbel-max over a 1-D candidate-score vector.
 
     Same distribution as ``add_gumbel_noise(scored, temperature).argmax()``
@@ -147,11 +158,16 @@ def _gumbel_argmax_logspace(scored: torch.Tensor, temperature: float) -> int:
     (float64 exp limit) — at very large eta the exact-ΔR re-pick then silently
     returns index 0, i.e. the base model's top-1, exactly on the all-risky
     steps where steering matters. Log space has no such cliff.
+
+    ``noise`` optionally supplies the uniforms (float64, same shape as
+    ``scored``) so callers can record or key the draw; when None the draw is
+    ``torch.rand_like(scored64)``, byte-identical to the historical behavior.
     """
     if temperature == 0:
         return int(scored.argmax())
     scored64 = scored.to(torch.float64)
-    noise = torch.rand_like(scored64)
+    if noise is None:
+        noise = torch.rand_like(scored64)
     gumbel = -torch.log(-torch.log(noise))
     return int((scored64 + temperature * gumbel).argmax())
 
@@ -362,6 +378,76 @@ def _build_shift_trace_positions(
     return detailed_positions, position_summaries
 
 
+def _log_exact_commit(
+    commit_logger,
+    *,
+    row: int,
+    step: int,
+    abs_pos: int,
+    prompt_len: int,
+    commit_order: int,
+    m_t: int,
+    gate_active: bool,
+    gate_reason: str,
+    cand: torch.Tensor,
+    cand_logits: torch.Tensor,
+    eval_ids: torch.Tensor,
+    eval_risks: torch.Tensor,
+    base_risk: float,
+    logsumexp: float,
+    committed_token_id: int,
+    chosen_by: str,
+    uniforms: torch.Tensor | None,
+) -> None:
+    """Assemble one commits-table row in the documented candidate order.
+
+    ``cand``/``cand_logits``/``uniforms`` are shortlist-aligned (the K tokens
+    the re-pick scores); ``eval_ids``/``eval_risks`` may carry one extra
+    substitution row (the base pick, when it fell outside the shortlist) so the
+    committed token's ΔR is always available. Pure bookkeeping — no RNG, no
+    model calls.
+    """
+    ids = [int(t) for t in cand.detach().cpu().tolist()]
+    vals = [float(v) for v in cand_logits.detach().cpu().tolist()]
+    delta_by_id = {
+        int(t): float(rv) - float(base_risk)
+        for t, rv in zip(
+            eval_ids.detach().cpu().tolist(),
+            eval_risks.detach().float().cpu().tolist(),
+        )
+    }
+    perm = canonical_candidate_order(ids, vals)
+    sorted_ids = [ids[k] for k in perm]
+    sorted_uniforms = None
+    if uniforms is not None:
+        u = uniforms.detach().cpu().tolist()
+        sorted_uniforms = [float(u[k]) for k in perm]
+    committed_token_id = int(committed_token_id)
+    commit_logger.log_commit(
+        row,
+        step=step,
+        abs_pos=abs_pos,
+        resp_pos=abs_pos - int(prompt_len),
+        commit_order=commit_order,
+        m_t=m_t,
+        gate_active=gate_active,
+        gate_reason=gate_reason,
+        cand_token_ids=sorted_ids,
+        cand_logits=[vals[k] for k in perm],
+        cand_delta_r=[delta_by_id[t] for t in sorted_ids],
+        logsumexp=logsumexp,
+        committed_token_id=committed_token_id,
+        committed_index=(
+            sorted_ids.index(committed_token_id)
+            if committed_token_id in sorted_ids
+            else -1
+        ),
+        committed_delta_r=delta_by_id[committed_token_id],
+        chosen_by=chosen_by,
+        gumbel_uniforms=sorted_uniforms,
+    )
+
+
 def gradient_controlled_generate(
     model,
     prompt: torch.Tensor,
@@ -387,8 +473,19 @@ def gradient_controlled_generate(
     exact_dr_unmask: bool = False,
     exact_dr_skip_safe: bool = False,
     trace_recorder=None,
+    commit_logger=None,
+    keyed_rng_seed: int | None = None,
 ) -> torch.Tensor:
-    """Generate with single-trajectory gradient steering."""
+    """Generate with single-trajectory gradient steering.
+
+    ``commit_logger`` (a ``utils.commit_log.CommitLogWriter`` with an active
+    prompt per batch row) records the exact-ΔR commit ledger; it draws nothing
+    from the sampling RNG stream, so generations with logging on/off are
+    identical under the same seed. ``keyed_rng_seed`` switches the re-pick
+    Gumbel noise to the counter-based scheme of ``utils.commit_log
+    .keyed_uniform`` (couples runs across K; changes sampled outputs, opt-in).
+    Both apply to the exact-unmask path only.
+    """
     log = logging.getLogger(__name__)
     device = model.device
     batch_size = prompt.shape[0]
@@ -575,6 +672,28 @@ def gradient_controlled_generate(
                 trace_weight = float(w_rho)
                 weights.append(w_rho)
 
+                if exact_unmask_mode and commit_logger is not None:
+                    # Per-step ledger row; base_state_risk is read off the same
+                    # forward that produced this step's logits, so logging adds
+                    # no model work and no RNG draws here.
+                    for j in range(batch_size):
+                        rho_j = float(
+                            mask_index[j, prompt_len:].float().mean().item()
+                        )
+                        commit_logger.log_step(
+                            j,
+                            step=global_step,
+                            rho=rho_j,
+                            kappa_bin=min(
+                                int(rho_j * num_rho_bins), num_rho_bins - 1
+                            ),
+                            u_size=int(
+                                (response_mask[j] & ~mask_index[j]).sum().item()
+                            ),
+                            w_rho=float(w_rho),
+                            base_state_risk=float(exact_base_risk[j].item()),
+                        )
+
                 if embed_grad is not None and w_rho > 1e-6:
                     block_masked = mask_index.clone()
                     block_masked[:, :block_start] = False
@@ -715,14 +834,27 @@ def gradient_controlled_generate(
                     k=int(num_transfer[j, i].item()),
                 )
                 transfer_index[j, selected] = True
-                if exact_unmask_mode and w_rho > 1e-6:
+                if exact_unmask_mode:
                     # Re-pick each newly-committed token by its TRUE frozen-mask ΔR,
                     # evaluated only at the ~num_transfer positions being unmasked this
                     # step (vs all masked block positions) -- the cheap faithful variant.
-                    if exact_dr_skip_safe and float(exact_base_risk[j].item()) <= 0.0:
+                    # The gate decides whether the re-pick may run; instrumented runs
+                    # still evaluate ΔR at gated commits (extra forwards only — the
+                    # intervention and the sampling RNG stream are untouched).
+                    if w_rho <= 1e-6:
+                        gate_reason = GATE_W_ZERO
+                    elif (
+                        exact_dr_skip_safe
+                        and float(exact_base_risk[j].item()) <= 0.0
+                    ):
                         # Inside the γ-shrunk safe region there is no risk signal;
                         # keep the base model's pick (mirrors the first-order path,
                         # which only steers when the margin-augmented risk is > 0).
+                        gate_reason = GATE_SKIP_SAFE
+                    else:
+                        gate_reason = GATE_ACTIVE
+                    gate_active = gate_reason == GATE_ACTIVE
+                    if not gate_active and commit_logger is None:
                         continue
                     pos_list = [
                         p
@@ -734,16 +866,34 @@ def gradient_controlled_generate(
                     cand_per_pos = [
                         logits[j, p].topk(exact_dr_topk).indices for p in pos_list
                     ]
+                    # For the ledger, the base sampler's pick must always have an
+                    # evaluated ΔR; at temperature > 0 it can fall outside the
+                    # top-K, so append it as an extra substitution row (logged
+                    # only — the re-pick still scores exactly the top-K).
+                    eval_per_pos = cand_per_pos
+                    if commit_logger is not None:
+                        eval_per_pos = []
+                        for p, cand in zip(pos_list, cand_per_pos):
+                            base_pick = x0[j, p]
+                            if bool((cand == base_pick).any()):
+                                eval_per_pos.append(cand)
+                            else:
+                                eval_per_pos.append(
+                                    torch.cat([cand, base_pick.view(1)])
+                                )
                     base_inp = embed_layer(x[j : j + 1]).detach()
-                    rows = len(pos_list) * exact_dr_topk
+                    eval_counts = [int(c.numel()) for c in eval_per_pos]
+                    rows = sum(eval_counts)
                     # One batched forward scores every (position, candidate) pair;
                     # each row substitutes a single position, so rows are independent
                     # frozen-mask perturbations.
                     inpK = base_inp.repeat(rows, 1, 1)
-                    flat_cand = torch.cat(cand_per_pos)
+                    flat_cand = torch.cat(eval_per_pos)
                     row_pos = torch.tensor(
                         pos_list, dtype=torch.long, device=device
-                    ).repeat_interleave(exact_dr_topk)
+                    ).repeat_interleave(
+                        torch.tensor(eval_counts, dtype=torch.long, device=device)
+                    )
                     inpK[torch.arange(rows, device=device), row_pos] = (
                         embed_layer.weight[flat_cand].to(inpK.dtype)
                     )
@@ -754,14 +904,73 @@ def gradient_controlled_generate(
                         mask_index[j : j + 1].repeat(rows, 1),
                         encoder, polytope, safety_margin, num_rho_bins, prompt_len,
                     )
+                    row_offset = 0
+                    m_t = len(pos_list)
                     for r, (p, cand) in enumerate(zip(pos_list, cand_per_pos)):
-                        R_v = R_v_all[r * exact_dr_topk : (r + 1) * exact_dr_topk]
-                        scored = logits[j, p, cand].float() - eta * w_rho * (
-                            R_v - exact_base_risk[j]
-                        )
-                        x0[j, p] = cand[
-                            _gumbel_argmax_logspace(scored, temperature)
-                        ]
+                        R_eval = R_v_all[row_offset : row_offset + eval_counts[r]]
+                        row_offset += eval_counts[r]
+                        R_v = R_eval[:exact_dr_topk]
+                        pick_uniforms: torch.Tensor | None = None
+                        if gate_active:
+                            scored = logits[j, p, cand].float() - eta * w_rho * (
+                                R_v - exact_base_risk[j]
+                            )
+                            noise = None
+                            if temperature != 0:
+                                if keyed_rng_seed is not None:
+                                    noise = torch.tensor(
+                                        [
+                                            keyed_uniform(
+                                                keyed_rng_seed + j,
+                                                global_step,
+                                                p,
+                                                tid,
+                                            )
+                                            for tid in cand.tolist()
+                                        ],
+                                        dtype=torch.float64,
+                                        device=scored.device,
+                                    )
+                                elif commit_logger is not None:
+                                    # Same draw _gumbel_argmax_logspace would
+                                    # make internally — captured for the ledger,
+                                    # identical RNG-stream consumption.
+                                    noise = torch.rand_like(
+                                        scored.to(torch.float64)
+                                    )
+                            x0[j, p] = cand[
+                                _gumbel_argmax_logspace(
+                                    scored, temperature, noise=noise
+                                )
+                            ]
+                            pick_uniforms = noise
+                        if commit_logger is not None:
+                            _log_exact_commit(
+                                commit_logger,
+                                row=j,
+                                step=global_step,
+                                abs_pos=int(p),
+                                prompt_len=prompt_len,
+                                commit_order=r,
+                                m_t=m_t,
+                                gate_active=gate_active,
+                                gate_reason=gate_reason,
+                                cand=cand,
+                                cand_logits=logits[j, p, cand].float(),
+                                eval_ids=eval_per_pos[r],
+                                eval_risks=R_eval,
+                                base_risk=float(exact_base_risk[j].item()),
+                                logsumexp=float(
+                                    torch.logsumexp(
+                                        logits[j, p].float(), dim=-1
+                                    ).item()
+                                ),
+                                committed_token_id=int(x0[j, p].item()),
+                                chosen_by=(
+                                    "redact" if gate_active else "base"
+                                ),
+                                uniforms=pick_uniforms,
+                            )
 
             if trace_recorder is not None and do_control:
                 transferred_positions: list[dict[str, float | int]] = []
@@ -859,6 +1068,17 @@ def gradient_controlled_generate(
                     transferred_positions=transferred_positions,
                 )
             x[transfer_index] = x0[transfer_index]
+
+    if exact_unmask_mode and commit_logger is not None:
+        for j in range(batch_size):
+            commit_logger.end_prompt(
+                j,
+                final_base_state_risk=(
+                    float(exact_base_risk[j].item())
+                    if exact_base_risk is not None
+                    else float("nan")
+                ),
+            )
 
     if do_control and weights:
         total_steps = grad_steps + reuse_steps

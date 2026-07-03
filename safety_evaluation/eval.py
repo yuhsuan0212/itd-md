@@ -217,6 +217,50 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         indexed_local_prompts = shard_list(prompt_texts, dist_info)
         # indexed_local_prompts: list of (seq_idx, prompt_text)
 
+        # ── Commit-level exact-ΔR ledger (control.commit_log_dir) ──────
+        # Per-rank parquet instrumentation of the exact commit-time path;
+        # validated to imply exact_dr_topk>0 + exact_dr_unmask. Logging draws
+        # nothing from the sampling RNG stream (generations are identical with
+        # it on or off), but it does add ΔR evaluations at gate-off commits.
+        commit_logger = None
+        exact_dr_keyed_rng = bool(cfg.control.get("exact_dr_keyed_rng", False))
+        commit_log_dir_cfg = cfg.control.get("commit_log_dir", None)
+        if commit_log_dir_cfg is not None and str(commit_log_dir_cfg).lower() != "null":
+            from utils.commit_log import CommitLogWriter, git_commit_hash
+
+            commit_log_dir = Path(str(commit_log_dir_cfg))
+            if not commit_log_dir.is_absolute():
+                commit_log_dir = output_dir / commit_log_dir
+            commit_logger = CommitLogWriter(commit_log_dir, rank=rank)
+            if is_main_process(dist_info):
+                commit_logger.write_manifest(
+                    {
+                        "backbone": str(cfg.model.name_or_path),
+                        "model_mode": model_mode,
+                        "method": control_method,
+                        "K": int(cfg.control.get("exact_dr_topk", 0)),
+                        "eta": float(cfg.control.eta),
+                        "temperature": float(gen.temperature),
+                        "steps": int(gen.steps),
+                        "gen_length": int(gen.gen_length),
+                        "block_length": int(gen.block_length),
+                        "w_schedule": str(cfg.control.weight_schedule),
+                        "weight_beta": float(cfg.control.weight_beta),
+                        "skip_safe": bool(
+                            cfg.control.get("exact_dr_skip_safe", False)
+                        ),
+                        "gamma": float(cfg.control.safety_margin),
+                        "polytope_path": risk_checkpoint,
+                        "seed": int(base_seed),
+                        "keyed_rng": exact_dr_keyed_rng,
+                        "git_commit": git_commit_hash(),
+                        "dataset_path": resolve_dataset_source(cfg),
+                        "n_prompts": len(prompt_texts),
+                        "world_size": int(dist_info["world_size"]),
+                    }
+                )
+            logger.info("Commit-level exact-ΔR ledger enabled: %s", commit_log_dir)
+
         # Generate in local shards
         local_records: list[tuple[int, str | list[str]]] = []
         local_truncated_count = 0
@@ -353,6 +397,13 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 for seq_idx in batch_seq_indices:
                     local_records.append((seq_idx, candidate_texts))
             else:
+                if commit_logger is not None:
+                    for row, seq_idx in enumerate(batch_seq_indices):
+                        commit_logger.begin_prompt(
+                            row,
+                            prompt_id=sample_indices[seq_idx],
+                            record_id=seq_idx,
+                        )
                 generation_context = (
                     torch.enable_grad()
                     if control_method == "smc_grad"
@@ -370,6 +421,10 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         reward_scorer=runtime.reward_scorer,
                         smc_proposal_model=runtime.smc_proposal_model,
                         logger=logger,
+                        commit_logger=commit_logger,
+                        keyed_rng_seed=(
+                            prompt_seed if exact_dr_keyed_rng else None
+                        ),
                     )
 
                 # Score continuation only (exclude prompt tokens)
@@ -381,6 +436,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     local_records.append((seq_idx, gen_text))
 
         gen_wall_time_seconds = time.perf_counter() - gen_start_time
+
+        if commit_logger is not None:
+            commit_logger.close()
 
         for op_handle in op_hook_handles:
             op_handle.remove()

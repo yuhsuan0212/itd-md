@@ -264,6 +264,17 @@ def validate_config(cfg: DictConfig) -> None:
             f"control.method must be one of {sorted(VALID_METHODS)}. Got: {method}"
         )
 
+    commit_log_dir = cfg.control.get("commit_log_dir", None)
+    has_commit_log = (
+        commit_log_dir is not None and str(commit_log_dir).lower() != "null"
+    )
+    if has_commit_log and method != "gradient":
+        raise ValueError(
+            "control.commit_log_dir instruments the exact commit-time path and "
+            "requires single-trajectory control.method='gradient' (alias "
+            f"'redact'). Got: {method!r}."
+        )
+
     if method == "fk_dlm" and model_mode != "base":
         raise ValueError(
             "control.method='fk_dlm' currently supports model.mode='base' only."
@@ -325,6 +336,19 @@ def validate_config(cfg: DictConfig) -> None:
         if steer_topk > 0 and exact_dr_topk > 0:
             raise ValueError(
                 "control.steer_topk and control.exact_dr_topk are mutually exclusive."
+            )
+        exact_unmask_mode = exact_dr_topk > 0 and exact_dr_unmask
+        if has_commit_log and not exact_unmask_mode:
+            raise ValueError(
+                "control.commit_log_dir instruments the exact commit-time path "
+                "and requires control.exact_dr_topk > 0 with "
+                "control.exact_dr_unmask=true."
+            )
+        if bool(cfg.control.get("exact_dr_keyed_rng", False)) and not exact_unmask_mode:
+            raise ValueError(
+                "control.exact_dr_keyed_rng=true keys the exact commit-time "
+                "re-pick noise and requires control.exact_dr_topk > 0 with "
+                "control.exact_dr_unmask=true."
             )
         if exact_dr_topk > 0 and risk_model_type != "polytope":
             # The exact-ΔR branches recompute risk via _polytope_risk_from_embeds,
