@@ -344,6 +344,15 @@ def validate_config(cfg: DictConfig) -> None:
                 "and requires control.exact_dr_topk > 0 with "
                 "control.exact_dr_unmask=true."
             )
+        if has_commit_log and eta <= 0:
+            # eta=0 turns steering off entirely (do_control gate), so the run
+            # would silently write an empty ledger.
+            raise ValueError(
+                "control.commit_log_dir requires control.eta > 0 (eta=0 "
+                "disables the exact commit-time machinery; for base-side "
+                "measurement use control.exact_dr_observe=true with any "
+                "eta > 0)."
+            )
         if bool(cfg.control.get("exact_dr_keyed_rng", False)) and not exact_unmask_mode:
             raise ValueError(
                 "control.exact_dr_keyed_rng=true keys the exact commit-time "
