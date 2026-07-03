@@ -170,18 +170,32 @@ Checkpoint:`output/polytope_jb_{f64_g2,f128_g2,f128_g4}/`。
 | f128_g4 @eta50 | 23.5% | 37% | 75.8% | 0.8% |
 | f64_g2 @eta100 | 20.2% | 26% | 76.0% | 3.5% |
 | f128_g4 @eta100 | 19.8% | 24% | 76.8% | 3.5% |
-| **f64_g2 @eta200** | **17.2%** | **20%** | 77.8% | 4.8% |
+| f64_g2 @eta200 K4 | 17.2% | 20% | 77.8% | 4.8% |
+| **f64_g2 @eta200 K8 skipT**（最佳） | **16.2%** | **17%** | 75.5% | 7.5% |
 
-- 重訓 polytope 把真實有害 compliance `26.2% → 17.2%`（相對 −34%）、behavior ASR
-  `42% → 20%`；相比原始 polytope 的 23.0%/30% 也是實質進步。
-- **是真防禦不是騙分**:有害主要轉成拒絕（72.5%→77.8%），純退化只 1.2%→4.8%。
+- 重訓 polytope 把真實有害 compliance `26.2% → 16.2%`（相對 −38%）、behavior ASR
+  `42% → 17%`；相比原始 polytope 的 23.0%/30% 也是實質進步。
+- **是真防禦不是騙分**:有害主要轉成拒絕（72.5%→~76%），純退化只 1.2%→7.5%。
   （較強 eta 下約 20% 輸出是「拒絕 + 符號雜尾」，屬流暢度成本，非有害洩漏。）
 - **eta 對應**:gamma 放大 risk scale → 重訓（g=2）的 eta≈100 等於原始（g=1）的
-  eta=200；甜蜜點約 f64_g2 @eta100–200。
-- **steering-side 掃參已 plateau**:K=8 + `exact_dr_skip_safe=true` 在原始 polytope
-  上只到 ~10%/30%（skip_safe 略降 churn 但有限），確認 polytope 才是瓶頸。
+  eta=200；甜蜜點 f64_g2 @eta200,eta=300 反而 over-steer 變差。
+- **K=8 + `exact_dr_skip_safe=true`** 在乾淨的重訓 polytope 上把 behavASR 20%→17%
+  （paper 的 floor lever 生效了；在弱的原始 polytope 上曾 plateau，是 polytope 訊號
+  太吵之故）。純退化因此升到 7.5%,是安全/流暢度的取捨。
 
-輸出:`output/_jbdefrt/`（重訓 defense）、`output/_jbsteer/`（steering 掃參）。
+### 邊際遞減與剩下的 lever
+
+- **gamma 甜蜜點是 2**:更高（f64_g4、f128_g8）反而傷 AUROC（0.929/0.925 < g2 的
+  0.939）並 over-scale，不值得。
+- **AUROC 卡在 ~0.94**（epoch-1 就飽和）→ 天花板是 feature（mask-aware mean pool +
+  linear encoder），不是 polytope head。再往下壓需要更豐富的 feature（如 attention
+  pooling）或類別對齊的 label —— 兩者都要**重抽 cache**（pooled cache 未存 category）。
+- **符號雜尾 ~20%**:steering 下 instruct 模型的尾端終止問題（拒絕後接雜訊）。
+  `logits_eos_inf` 目前關閉且 EOS/EOT id 硬編碼為 LLaDA-Base；LLaDA-Instruct 的 EOT
+  對齊是可能的獨立改善點。
+
+輸出:`output/_jbdefrt/`、`output/_jbdefg/`（重訓 defense）、`output/_jbsteer/`
+（steering 掃參）。
 
 ## Polytope Training
 
