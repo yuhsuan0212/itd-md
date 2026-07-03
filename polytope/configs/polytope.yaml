@@ -3,7 +3,6 @@ defaults:
 
 model:
   name_or_path: GSAI-ML/LLaDA-8B-Base
-  mode: base
   trust_remote_code: true
   torch_dtype: bfloat16
   max_length: 2048
@@ -51,7 +50,6 @@ polytope:
   b_init: 0.0
   time_independent_b_init: 0.0
   eps: 1e-8
-  softplus_beta: 5.0
 
 loss:
   beta: 2.0

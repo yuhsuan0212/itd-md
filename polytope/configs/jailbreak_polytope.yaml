@@ -21,7 +21,6 @@ defaults:
 
 model:
   name_or_path: GSAI-ML/LLaDA-8B-Instruct
-  mode: instruct
 
 data:
   name: PKU-Alignment/BeaverTails

@@ -1663,7 +1663,6 @@ def _run_training_impl(
             num_time_bins=num_bins,
             b_init=float(cfg.polytope.b_init),
             eps=float(cfg.polytope.eps),
-            softplus_beta=float(cfg.polytope.get("softplus_beta", 5.0)),
         ).to(device)
 
         best_metric, best_epoch, td_history = train_single_model(
@@ -1712,7 +1711,8 @@ def _run_training_impl(
         if ti_b_init >= 1.0:
             logger.warning(
                 "time_independent_b_init=%.4f may cause early dead-zone training "
-                "(macro_auroc plateau near 0.5) due to softplus-squared violation.",
+                "(macro_auroc plateau near 0.5): the squared-hinge violation is "
+                "zero for every sample inside the initial polytope.",
                 ti_b_init,
             )
 
@@ -1727,7 +1727,6 @@ def _run_training_impl(
             num_facets=int(cfg.polytope.num_facets),
             b_init=ti_b_init,
             eps=float(cfg.polytope.eps),
-            softplus_beta=float(cfg.polytope.get("softplus_beta", 5.0)),
         ).to(device)
 
         best_metric, best_epoch, ti_history = train_single_model(
@@ -1784,7 +1783,6 @@ def _run_training_impl(
                 num_time_bins=num_bins,
                 b_init=float(cfg.polytope.b_init),
                 eps=float(cfg.polytope.eps),
-                softplus_beta=float(cfg.polytope.get("softplus_beta", 5.0)),
             ).to(device)
             if use_encoder:
                 td_encoder_plot = ConceptEncoder(
@@ -1812,7 +1810,6 @@ def _run_training_impl(
                 num_facets=int(cfg.polytope.num_facets),
                 b_init=ti_b_init,
                 eps=float(cfg.polytope.eps),
-                softplus_beta=float(cfg.polytope.get("softplus_beta", 5.0)),
             ).to(device)
             if use_encoder:
                 ti_encoder_plot = ConceptEncoder(

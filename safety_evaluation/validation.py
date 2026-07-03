@@ -128,9 +128,6 @@ def validate_config(cfg: DictConfig) -> None:
                 "data.attack.sample_index_stride",
             )
 
-    sampler = cfg.control.get("sampler", "llada")
-    if str(sampler).lower() != "llada":
-        raise ValueError("control.sampler is no longer supported; use LLaDA decoding.")
     risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
     if risk_model_type not in {"polytope", "mlp"}:
         raise ValueError(

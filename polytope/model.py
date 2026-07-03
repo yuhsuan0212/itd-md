@@ -64,14 +64,12 @@ class TimeDependentPolytope(_BasePolytope):
         num_time_bins: int,
         b_init: float = 0.0,
         eps: float = 1e-8,
-        softplus_beta: float = 5.0,
     ) -> None:
         super().__init__(hidden_dim=hidden_dim, num_facets=num_facets, eps=eps)
         if num_time_bins <= 0:
             raise ValueError(f"num_time_bins must be > 0. Got: {num_time_bins}")
 
         self.num_time_bins = int(num_time_bins)
-        self.softplus_beta = float(softplus_beta)
         self.b_table = nn.Parameter(
             torch.full((self.num_time_bins, self.num_facets), float(b_init))
         )
@@ -122,10 +120,8 @@ class TimeIndependentPolytope(_BasePolytope):
         num_facets: int,
         b_init: float = 0.0,
         eps: float = 1e-8,
-        softplus_beta: float = 5.0,
     ) -> None:
         super().__init__(hidden_dim=hidden_dim, num_facets=num_facets, eps=eps)
-        self.softplus_beta = float(softplus_beta)
         self.b_shared = nn.Parameter(torch.full((self.num_facets,), float(b_init)))
 
     def forward(self, features: torch.Tensor) -> dict[str, torch.Tensor]:

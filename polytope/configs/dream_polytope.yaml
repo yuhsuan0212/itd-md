@@ -20,7 +20,6 @@ defaults:
 
 model:
   name_or_path: Dream-org/Dream-v0-Base-7B
-  mode: base
   mask_id: 151666
   flash_attention: false  # Dream uses SDPA; the repo's flash-attn build is LLaDA-only
 
