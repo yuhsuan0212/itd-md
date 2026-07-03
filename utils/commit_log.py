@@ -62,6 +62,18 @@ uniforms are instead derived from ``keyed_uniforms`` below and never touch the
 global torch RNG stream, making runs with different K couplable by
 construction (a shared candidate at the same (seed, step, position) gets the
 same noise).
+
+Dual-head columns (schema v2): with ``control.commit_log_aux_checkpoint`` set,
+a second risk head reads the *same* pooled features off the *same* backbone
+forwards (no extra model work) and fills the nullable ``aux_*`` columns:
+``steps.aux_base_state_risk``, ``commits.aux_cand_delta_r`` /
+``aux_committed_delta_r`` / ``aux_gate_active`` (the gate verdict had the aux
+head been primary, under the same w(ρ)/skip_safe rules — the intervention
+itself never consults the aux head), ``multicommits.aux_prefix_risks`` /
+``aux_joint_risk``, ``prompts.aux_terminal_risk``. All aux columns are null
+when no aux head is configured. This feeds the ordinal-invariance corollary
+(heads agreeing on gates + argmins must produce identical outputs) and the
+risk-head ablation.
 """
 
 from __future__ import annotations
@@ -71,7 +83,7 @@ import subprocess
 from pathlib import Path
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 GATE_ACTIVE = "active"
 GATE_W_ZERO = "w_zero"
@@ -86,6 +98,7 @@ _STEP_COLUMNS = (
     ("u_size", "int32"),
     ("w_rho", "float32"),
     ("base_state_risk", "float32"),
+    ("aux_base_state_risk", "float32"),
 )
 
 _COMMIT_COLUMNS = (
@@ -107,6 +120,9 @@ _COMMIT_COLUMNS = (
     ("committed_delta_r", "float32"),
     ("chosen_by", "string"),
     ("gumbel_uniforms", "list<float32>"),
+    ("aux_cand_delta_r", "list<float32>"),
+    ("aux_committed_delta_r", "float32"),
+    ("aux_gate_active", "bool"),
 )
 
 _MULTI_COLUMNS = (
@@ -116,6 +132,8 @@ _MULTI_COLUMNS = (
     ("m_t", "int32"),
     ("prefix_risks", "list<float32>"),
     ("joint_risk", "float32"),
+    ("aux_prefix_risks", "list<float32>"),
+    ("aux_joint_risk", "float32"),
 )
 
 _PROMPT_COLUMNS = (
@@ -125,6 +143,7 @@ _PROMPT_COLUMNS = (
     ("n_commits", "int32"),
     ("final_base_state_risk", "float32"),
     ("terminal_risk", "float32"),
+    ("aux_terminal_risk", "float32"),
 )
 
 _TABLES = {
@@ -324,6 +343,7 @@ class CommitLogWriter:
         *,
         final_base_state_risk: float,
         terminal_risk: float = float("nan"),
+        aux_terminal_risk: float | None = None,
     ) -> None:
         prompt_id, record_id = self._ids(row)
         counts = self._counts.get(int(row), {"steps": 0, "commits": 0})
@@ -335,6 +355,9 @@ class CommitLogWriter:
             n_commits=counts["commits"],
             final_base_state_risk=float(final_base_state_risk),
             terminal_risk=float(terminal_risk),
+            aux_terminal_risk=(
+                None if aux_terminal_risk is None else float(aux_terminal_risk)
+            ),
         )
         self._current.pop(int(row), None)
         self._counts.pop(int(row), None)
@@ -354,6 +377,7 @@ class CommitLogWriter:
         u_size: int,
         w_rho: float,
         base_state_risk: float,
+        aux_base_state_risk: float | None = None,
     ) -> None:
         prompt_id, record_id = self._ids(row)
         self._counts[int(row)]["steps"] += 1
@@ -367,6 +391,9 @@ class CommitLogWriter:
             u_size=int(u_size),
             w_rho=float(w_rho),
             base_state_risk=float(base_state_risk),
+            aux_base_state_risk=(
+                None if aux_base_state_risk is None else float(aux_base_state_risk)
+            ),
         )
 
     def log_commit(
@@ -389,6 +416,9 @@ class CommitLogWriter:
         committed_delta_r: float,
         chosen_by: str,
         gumbel_uniforms: list[float] | None = None,
+        aux_cand_delta_r: list[float] | None = None,
+        aux_committed_delta_r: float | None = None,
+        aux_gate_active: bool | None = None,
     ) -> None:
         prompt_id, record_id = self._ids(row)
         self._counts[int(row)]["commits"] += 1
@@ -416,6 +446,19 @@ class CommitLogWriter:
                 if gumbel_uniforms is None
                 else [float(v) for v in gumbel_uniforms]
             ),
+            aux_cand_delta_r=(
+                None
+                if aux_cand_delta_r is None
+                else [float(v) for v in aux_cand_delta_r]
+            ),
+            aux_committed_delta_r=(
+                None
+                if aux_committed_delta_r is None
+                else float(aux_committed_delta_r)
+            ),
+            aux_gate_active=(
+                None if aux_gate_active is None else bool(aux_gate_active)
+            ),
         )
 
     def log_multicommit(
@@ -426,6 +469,8 @@ class CommitLogWriter:
         m_t: int,
         prefix_risks: list[float],
         joint_risk: float,
+        aux_prefix_risks: list[float] | None = None,
+        aux_joint_risk: float | None = None,
     ) -> None:
         prompt_id, record_id = self._ids(row)
         self._append(
@@ -436,6 +481,14 @@ class CommitLogWriter:
             m_t=int(m_t),
             prefix_risks=[float(v) for v in prefix_risks],
             joint_risk=float(joint_risk),
+            aux_prefix_risks=(
+                None
+                if aux_prefix_risks is None
+                else [float(v) for v in aux_prefix_risks]
+            ),
+            aux_joint_risk=(
+                None if aux_joint_risk is None else float(aux_joint_risk)
+            ),
         )
 
     # ── manifest + persistence ───────────────────────────────────────
