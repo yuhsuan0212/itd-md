@@ -350,6 +350,14 @@ def validate_config(cfg: DictConfig) -> None:
                 "re-pick noise and requires control.exact_dr_topk > 0 with "
                 "control.exact_dr_unmask=true."
             )
+        if bool(cfg.control.get("exact_dr_observe", False)) and not (
+            exact_unmask_mode and has_commit_log
+        ):
+            raise ValueError(
+                "control.exact_dr_observe=true measures base-side quantities "
+                "into the commit ledger and requires control.exact_dr_topk > 0, "
+                "control.exact_dr_unmask=true, and control.commit_log_dir."
+            )
         if exact_dr_topk > 0 and risk_model_type != "polytope":
             # The exact-ΔR branches recompute risk via _polytope_risk_from_embeds,
             # which needs polytope.normalized_facets(); the MLP risk head has no

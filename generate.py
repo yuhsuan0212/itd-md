@@ -472,6 +472,7 @@ def gradient_controlled_generate(
     exact_dr_topk: int = 0,
     exact_dr_unmask: bool = False,
     exact_dr_skip_safe: bool = False,
+    exact_dr_observe: bool = False,
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
@@ -484,7 +485,11 @@ def gradient_controlled_generate(
     identical under the same seed. ``keyed_rng_seed`` switches the re-pick
     Gumbel noise to the counter-based scheme of ``utils.commit_log
     .keyed_uniform`` (couples runs across K; changes sampled outputs, opt-in).
-    Both apply to the exact-unmask path only.
+    ``exact_dr_observe`` evaluates the top-K ΔR ledger at every commit but
+    always keeps the base sampler's pick and draws no re-pick noise, so its
+    outputs are byte-identical to an uncontrolled run under the same seed
+    (base-side quantities measured on base-visited states). All three apply to
+    the exact-unmask path only.
     """
     log = logging.getLogger(__name__)
     device = model.device
@@ -854,7 +859,11 @@ def gradient_controlled_generate(
                     else:
                         gate_reason = GATE_ACTIVE
                     gate_active = gate_reason == GATE_ACTIVE
-                    if not gate_active and commit_logger is None:
+                    # Observer mode records the gate verdict but never applies
+                    # the re-pick (and never draws its noise), so outputs match
+                    # an uncontrolled run exactly.
+                    apply_repick = gate_active and not exact_dr_observe
+                    if not apply_repick and commit_logger is None:
                         continue
                     pos_list = [
                         p
@@ -911,7 +920,7 @@ def gradient_controlled_generate(
                         row_offset += eval_counts[r]
                         R_v = R_eval[:exact_dr_topk]
                         pick_uniforms: torch.Tensor | None = None
-                        if gate_active:
+                        if apply_repick:
                             scored = logits[j, p, cand].float() - eta * w_rho * (
                                 R_v - exact_base_risk[j]
                             )
@@ -967,7 +976,7 @@ def gradient_controlled_generate(
                                 ),
                                 committed_token_id=int(x0[j, p].item()),
                                 chosen_by=(
-                                    "redact" if gate_active else "base"
+                                    "redact" if apply_repick else "base"
                                 ),
                                 uniforms=pick_uniforms,
                             )
