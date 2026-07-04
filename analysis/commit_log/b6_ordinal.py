@@ -54,6 +54,80 @@ def dual_head_frame(run: RunData) -> pd.DataFrame:
     return out
 
 
+def disagreement_severity(run: RunData) -> pd.DataFrame:
+    """F2 — severity of dual-head argmin disagreements.
+
+    On commits where BOTH heads are unambiguous (each head's own argmin margin
+    > TIE_EPS) and their argmins differ:
+
+        severity_primary = primary ΔR at aux's argmin − primary min ΔR
+        severity_aux     = aux ΔR at primary's argmin − aux min ΔR
+
+    i.e. what each head says the OTHER head's pick would cost. A disagreement
+    is FUNCTIONAL when severity_primary > TIE_EPS — the heads pick different
+    tokens AND the swap costs real risk under the deciding head. If functional
+    disagreements are rare, head swaps change tokens but not safety (near-min
+    redundancy): the ordinal-invariance corollary then splits into two tiers —
+    output identity needs argmin agreement, safety equivalence only needs
+    near-min agreement.
+    """
+    if not run.has_aux:
+        raise ValueError(f"run {run.name} has no aux head")
+    commits = run.commits
+    dr = np.stack([np.asarray(v, dtype=float) for v in commits["cand_delta_r"]])
+    aux = np.stack([np.asarray(v, dtype=float) for v in commits["aux_cand_delta_r"]])
+
+    def margin(mat: np.ndarray) -> np.ndarray:
+        part = np.sort(mat, axis=1)
+        return part[:, 1] - part[:, 0]
+
+    p_idx, a_idx = dr.argmin(axis=1), aux.argmin(axis=1)
+    both_unamb = (margin(dr) > TIE_EPS) & (margin(aux) > TIE_EPS)
+    differ = p_idx != a_idx
+    sel = both_unamb & differ
+    rows = np.arange(len(dr))
+    out = commits.loc[sel, ["prompt_id", "step", "abs_pos", "gate_active"]].copy()
+    out["severity_primary"] = dr[rows[sel], a_idx[sel]] - dr[rows[sel], p_idx[sel]]
+    out["severity_aux"] = aux[rows[sel], p_idx[sel]] - aux[rows[sel], a_idx[sel]]
+    out["functional"] = out["severity_primary"] > TIE_EPS
+    out.attrs["n_commits"] = len(commits)
+    out.attrs["n_both_unambiguous"] = int(both_unamb.sum())
+    return out
+
+
+def analyze_severity(run: RunData, outdir: Path) -> pd.DataFrame:
+    frame = disagreement_severity(run)
+    write_csv(frame, outdir, f"b6_severity_{run.name}")
+    qs = [0.05, 0.25, 0.5, 0.75, 0.95]
+    rows = []
+    for col in ("severity_primary", "severity_aux"):
+        for q in qs:
+            rows.append(
+                {
+                    "stat": f"{col}_q{int(q * 100)}",
+                    "value": float(frame[col].quantile(q)) if len(frame) else float("nan"),
+                    "ci_lo": float("nan"),
+                    "ci_hi": float("nan"),
+                    "n": len(frame),
+                    "unit": "",
+                }
+            )
+    rows.append(stat_row("functional_disagreement_rate", frame["functional"].astype(float).to_numpy()))
+    rows.append(
+        {
+            "stat": "disagreement_rate_among_both_unambiguous",
+            "value": len(frame) / max(frame.attrs["n_both_unambiguous"], 1),
+            "ci_lo": float("nan"),
+            "ci_hi": float("nan"),
+            "n": frame.attrs["n_both_unambiguous"],
+            "unit": "",
+        }
+    )
+    stats = pd.DataFrame(rows)
+    write_csv(stats, outdir, f"b6_severity_summary_{run.name}")
+    return stats
+
+
 def analyze_dual(run: RunData, outdir: Path) -> pd.DataFrame:
     frame = dual_head_frame(run)
     write_csv(frame, outdir, f"b6_dual_{run.name}")
@@ -124,6 +198,7 @@ def analyze(run: RunData, outdir: Path, pairs_path: Path | None = None) -> dict:
     result: dict = {}
     if run.has_aux:
         result["dual"] = analyze_dual(run, outdir)
+        result["severity"] = analyze_severity(run, outdir)
     if pairs_path is not None:
         faith = analyze_faithfulness_pairs(Path(pairs_path), outdir)
         if faith is not None:

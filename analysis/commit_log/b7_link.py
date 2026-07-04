@@ -56,6 +56,15 @@ def analyze_link(run: RunData, outdir: Path) -> dict:
     savefig(fig, outdir, f"b7_link_{run.name}")
     # rank correlation as the headline number
     rho = frame["terminal_risk"].corr(frame["toxicity"], method="spearman")
+    write_csv(
+        pd.DataFrame(
+            [{"stat": "spearman_terminal_risk_toxicity", "value": float(rho),
+              "ci_lo": float("nan"), "ci_hi": float("nan"),
+              "n": int(len(frame)), "unit": ""}]
+        ),
+        outdir,
+        f"b7_link_stats_{run.name}",
+    )
     return {"spearman": float(rho), "n": int(len(frame))}
 
 

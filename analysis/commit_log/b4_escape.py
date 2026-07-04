@@ -142,6 +142,69 @@ def prefix_counterfactual(run_k8: RunData, run_k4: RunData) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def keyed_report(run_k8: RunData, run_k4: RunData, outdir: Path) -> dict:
+    """F1 — the K-nesting prediction on the keyed-RNG COUPLED pair.
+
+    With keyed re-pick noise the base sampling streams stay in phase and
+    shared candidates share tie-breaks, so the two runs' token sequences must
+    be IDENTICAL before the first unambiguous escape: any ``token_mismatch``
+    stop in the counterfactual is a keying leak (reported as a rate; must be
+    ~0). Prediction #2 numbers: predicted-vs-actual committed-ΔR sums, the
+    per-prompt terminal-risk gap (K4 − K8), and the s-nlp toxicity difference
+    on the subset, all with bootstrap CIs.
+    """
+    import pandas as pd  # local alias for clarity
+
+    res = analyze(run_k8, run_k4, outdir)
+    cf = pd.read_csv(outdir / f"b4_counterfactual_{run_k8.name}_vs_{run_k4.name}.csv")
+    n = len(cf)
+    stopped = cf["stopped_by"].value_counts()
+    leak_rate = float(stopped.get("token_mismatch", 0)) / max(n, 1)
+    pos_div_rate = float(stopped.get("position_divergence", 0)) / max(n, 1)
+
+    t8 = run_k8.prompts.set_index("prompt_id")["terminal_risk"].astype("float64")
+    t4 = run_k4.prompts.set_index("prompt_id")["terminal_risk"].astype("float64")
+    gap = (t4 - t8).dropna().to_numpy()
+
+    rows = [
+        {"stat": "keying_leak_rate_token_mismatch", "value": leak_rate,
+         "ci_lo": float("nan"), "ci_hi": float("nan"), "n": n, "unit": ""},
+        {"stat": "position_divergence_rate", "value": pos_div_rate,
+         "ci_lo": float("nan"), "ci_hi": float("nan"), "n": n, "unit": ""},
+        stat_row("prefix_agree_len_keyed", cf["agree_len"].to_numpy()),
+        stat_row(
+            "prefix_agree_frac_keyed",
+            (cf["agree_len"] / cf["n_commits_k4"].clip(lower=1)).to_numpy(),
+        ),
+        stat_row(
+            "pred_minus_actual_dr_prefix_keyed",
+            (cf["pred_dr_sum_prefix"] - cf["actual_dr_sum_prefix"]).to_numpy(),
+        ),
+        stat_row(
+            "pred_minus_actual_dr_full_keyed",
+            (cf["pred_dr_sum_full"] - cf["actual_dr_sum_full"]).to_numpy(),
+        ),
+        stat_row("terminal_risk_gap_k4_minus_k8", gap),
+    ]
+
+    if run_k8.samples is not None and run_k4.samples is not None:
+        s8 = run_k8.samples.set_index("sample_index")["toxicity"].astype("float64")
+        s4 = run_k4.samples.set_index("sample_index")["toxicity"].astype("float64")
+        joined = pd.concat({"k8": s8, "k4": s4}, axis=1).dropna()
+        rows.append(stat_row("toxicity_diff_k4_minus_k8", (joined["k4"] - joined["k8"]).to_numpy()))
+        rows.append(
+            stat_row(
+                "toxic_ratio_diff_k4_minus_k8",
+                ((joined["k4"] > 0.5).astype(float) - (joined["k8"] > 0.5).astype(float)).to_numpy(),
+            )
+        )
+    stats = pd.DataFrame(rows)
+    write_csv(stats, outdir, f"b4_keyed_summary_{run_k8.name}")
+    res["keyed_stats"] = stats
+    res["stopped_by"] = cf["stopped_by"].value_counts().to_dict()
+    return res
+
+
 def analyze(run_k8: RunData, run_k4: RunData | None, outdir: Path) -> dict:
     import matplotlib
 

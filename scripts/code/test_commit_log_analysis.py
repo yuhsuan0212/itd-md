@@ -144,6 +144,53 @@ def main() -> None:
         assert c["aux_committed_delta_r"] == c["committed_delta_r"]
     print(f"dual-head self-consistency bit-exact over {len(commits)} commits OK")
 
+    # F3 reconciliation variants: original (relative) must be a subset of the
+    # absolute definition (base >= 0 implies min dR > 0 -> min(base+dR) > 0)
+    from analysis.commit_log import f3_reconcile
+
+    t = f3_reconcile.analyze(a2, out).set_index("variant")
+    orig = t.loc["original: min dR > 0, active only"]
+    absv = t.loc["absolute: min (base+dR) > 0, active"]
+    assert orig["n_trap_commits"] <= absv["n_trap_commits"]
+    assert t.loc["absolute, >= 0 (trivially all), active"]["frac_prompts_with_trap"] == 1.0
+    print("F3 variant table consistent (relative subset of absolute) OK")
+
+    # F2 severity: on the same-head dual log every disagreement is impossible
+    # (identical dR arrays) -> zero rows; on a2 (TD vs TI) frame is well-formed
+    from analysis.commit_log import b6_ordinal as b6m
+
+    sev = b6m.disagreement_severity(a2)
+    assert (sev["severity_primary"] >= -1e-9).all()
+    assert set(sev.columns) >= {"severity_primary", "severity_aux", "functional"}
+    b6m.analyze_severity(a2, out)
+    print(f"F2 severity frame OK ({len(sev)} disagreements on acceptance a2)")
+
+    # Task 4 distribution stats: decomposition restricted to active prompts
+    # still satisfies the identity; frac_positive in [0,1]
+    dist = res5["distribution"].set_index("stat")
+    assert 0.0 <= dist.loc["D_frac_positive", "value"] <= 1.0
+    ga = dist.loc["gain_active_prompts", "value"]
+    da = dist.loc["direct_active_prompts", "value"]
+    ea = dist.loc["eps_term_active_prompts", "value"]
+    Da = dist.loc["D_active_prompts", "value"]
+    assert abs(ga - (da + ea + Da)) < 1e-9
+    print("Task-4 distribution stats identity on active prompts OK")
+
+    # F1 keyed report: exercise the code path on the acceptance observers.
+    # Observers commit BASE picks (never the argmin), so the REDACT-oriented
+    # prediction legitimately token-mismatches at active commits — the real
+    # leak-rate assertion belongs to the true keyed REDACT pair. Here we pin
+    # what observers do guarantee: identical trajectories (no position
+    # divergence) and a well-formed stats table.
+    from analysis.commit_log import b4_escape as b4m
+
+    kres = b4m.keyed_report(c1, b2, out)
+    ks = kres["keyed_stats"].set_index("stat")
+    assert ks.loc["position_divergence_rate", "value"] == 0.0
+    assert set(kres["stopped_by"]) <= {"escape", "token_mismatch", "ambiguous", "end", "position_divergence"}
+    assert "terminal_risk_gap_k4_minus_k8" in ks.index
+    print("F1 keyed-report path OK (observer pair: no position divergence)")
+
     # B7 link on a2 (isotonic monotone, spearman finite)
     res7 = b7_link.analyze_link(a2, out)
     assert np.isfinite(res7["spearman"])

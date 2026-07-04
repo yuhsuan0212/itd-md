@@ -74,6 +74,55 @@ def per_prompt_terms(redact: RunData, observer: RunData) -> pd.DataFrame:
     return frame.reset_index().rename(columns={"index": "prompt_id"})
 
 
+def distribution_stats(frame: pd.DataFrame) -> pd.DataFrame:
+    """Task-4 distributional honesty for the heavy-tailed per-prompt D.
+
+    Quantiles, P(D > 0), winsorized (5%/95%) and 10%-trimmed mean sensitivity
+    checks, and the same decomposition restricted to ACTIVE prompts (either
+    run's terminal risk nonzero) — all-zero rows carry D == 0 exactly and
+    dilute the distribution without informing the compounding sign.
+    """
+    from scipy import stats as sps
+
+    d = frame["D"].to_numpy()
+    active = (frame["terminal_redact"] > 0) | (frame["terminal_obs"] > 0)
+    rows = []
+    for q in (0.05, 0.25, 0.5, 0.75, 0.95):
+        rows.append({"stat": f"D_q{int(q * 100)}", "value": float(np.quantile(d, q)),
+                     "ci_lo": float("nan"), "ci_hi": float("nan"), "n": len(d), "unit": ""})
+    rows.append(stat_row_boot("D_frac_positive", (d > 0).astype(float)))
+    lo, hi = np.quantile(d, [0.05, 0.95])
+    rows.append(stat_row_boot("D_winsorized_mean_5_95", np.clip(d, lo, hi)))
+    rows.append(
+        {
+            "stat": "D_trimmed_mean_10",
+            "value": float(sps.trim_mean(d, 0.10)),
+            "ci_lo": float("nan"), "ci_hi": float("nan"), "n": len(d), "unit": "",
+        }
+    )
+    for col in ("gain", "direct", "eps_term", "D"):
+        rows.append(
+            stat_row_boot(f"{col}_active_prompts", frame.loc[active, col].to_numpy())
+        )
+    rows.append(
+        {
+            "stat": "n_active_prompts",
+            "value": float(active.sum()),
+            "ci_lo": float("nan"), "ci_hi": float("nan"), "n": len(d), "unit": "prompts",
+        }
+    )
+    rows.append(stat_row_boot("D_frac_positive_active", (frame.loc[active, "D"] > 0).astype(float).to_numpy()))
+    return pd.DataFrame(rows)
+
+
+def stat_row_boot(name: str, values) -> dict:
+    from .common import bootstrap_ci
+
+    point, lo, hi = bootstrap_ci(values)
+    return {"stat": name, "value": point, "ci_lo": lo, "ci_hi": hi,
+            "n": int(np.sum(~np.isnan(np.asarray(values, dtype=float)))), "unit": ""}
+
+
 def analyze(redact: RunData, observer: RunData, outdir: Path) -> dict:
     import matplotlib
 
@@ -108,6 +157,8 @@ def analyze(redact: RunData, observer: RunData, outdir: Path) -> dict:
         )
     summary = pd.DataFrame(rows)
     write_csv(summary, outdir, f"b5_summary_{redact.name}")
+    dist = distribution_stats(frame)
+    write_csv(dist, outdir, f"b5_distribution_{redact.name}")
 
     fig, ax = plt.subplots(figsize=(5, 3.2))
     ax.hist(frame["D"], bins=80, density=True)
@@ -122,6 +173,7 @@ def analyze(redact: RunData, observer: RunData, outdir: Path) -> dict:
 
     return {
         "summary": summary,
+        "distribution": dist,
         "first_base_mismatch_max": float(frame["first_base_mismatch"].max()),
         "n_prompts": int(len(frame)),
     }

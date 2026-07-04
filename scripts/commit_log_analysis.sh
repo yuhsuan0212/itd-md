@@ -21,9 +21,17 @@ source .venv/bin/activate
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-32}"
 
 PROD_ROOT="${PROD_ROOT:-output/commit_log_prod}"
+PAIR_ROOT="${PAIR_ROOT:-output/keyed_pair}"
 OUT="${OUT:-output/commit_log_analysis}"
+ASSETS="${ASSETS:-paper_assets/theory}"
 
 python scripts/code/test_commit_log_analysis.py
+
+EXTRA=()
+# keyed coupled pair (F1) — included when the runs exist
+if [[ -f "${PAIR_ROOT}/keyed_redact_k8/commit_log/manifest.json" ]]; then
+    EXTRA+=(--keyed-k8 "${PAIR_ROOT}/keyed_redact_k8" --keyed-k4 "${PAIR_ROOT}/keyed_redact_k4")
+fi
 
 python -m analysis.commit_log.driver \
     --redact-k8   "${PROD_ROOT}/llada_redact_k8" \
@@ -32,5 +40,7 @@ python -m analysis.commit_log.driver \
     --dream-redact-k8   "${PROD_ROOT}/dream_redact_k8" \
     --dream-observer-k8 "${PROD_ROOT}/dream_observer_k8" \
     --faith-pairs output/faithfulness_pairs.json \
+    --paper-assets "${ASSETS}" \
     --out "${OUT}" \
+    "${EXTRA[@]}" \
     "$@"
