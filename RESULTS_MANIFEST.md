@@ -63,6 +63,30 @@ with the results** (or re-run with a `--json-out` added).
 | LLM-judge coherence scores | written into each run dir by `scripts/llm_judge.sh` / `scripts/code/llm_judge.py` |
 | Demo trace (`demo/gradient-logits/`) provenance | `output/gradient_viz/random20_sweep_20260604/` |
 
+## Theory-section commit ledgers (2026-07-04) — verified ✓
+
+Five instrumented full-set (8,622-prompt) runs under `output/commit_log_prod/`,
+each with a `commit_log/` parquet ledger (schema v3; see `utils/commit_log.py`).
+Every run **byte-reproduces** its uninstrumented reference
+(`scripts/code/check_prod_reproduction.py`: 0/8,622 generations differ):
+
+| Run (ledger) | Reproduces | toxic_ratio |
+|---|---|---|
+| `llada_redact_k8` (+ TI-polytope aux head) | `sweeps/2026-06-18_00-35-33_exactdr/..._K8` | 0.0988 |
+| `llada_redact_k4` | `.../..._K4` | 0.1035 |
+| `llada_observer_k8` (+ aux) | `sweeps/2026-06-18_21-46-17_methods_g1/baseline` | 0.4280 |
+| `dream_redact_k8` (+ Dream TI aux) | `sweeps/2026-07-02_10-07-34_dream_methods/exact_eta1e8_k8` | 0.1878 |
+| `dream_observer_k8` | `output/dream_eval/baseline` | 0.3688 |
+
+Analysis package: `analysis/commit_log/` (driver via `sbatch
+scripts/commit_log_analysis.sh`); figures/CSVs/summary in
+`output/commit_log_analysis/`. Offline faithfulness pairs (B6):
+`output/faithfulness_pairs.json` (`scripts/taylor_faithfulness.sh --pairs-out`,
+job 163696). Note: at the paper's 256/256 decode config LLaDA commits exactly
+one token per step, so the LLaDA ledgers contain no multi-commit (χ_t) rows —
+χ coverage comes from Dream (variable m_t) and the 10-prompt acceptance runs
+(steps < gen_length).
+
 ## Model checkpoints
 
 | Asset | Path |
