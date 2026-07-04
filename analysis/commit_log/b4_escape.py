@@ -56,6 +56,12 @@ def escape_frame(run_k8: RunData) -> pd.DataFrame:
     )
     out["argmin4_dr"] = dr[:, :4].min(axis=1)
     out["argmin8_dr"] = dr.min(axis=1)
+    # within-top-4 argmin margin: the K=4 run re-evaluates ΔR with its own
+    # forwards (different batch shape), so candidates closer than the bf16
+    # noise floor can legitimately swap — the global tie rule applies to this
+    # comparison too (a prediction is only ordinal when this margin > TIE_EPS)
+    top4_sorted = np.sort(dr[:, :4], axis=1)
+    out["argmin4_margin"] = top4_sorted[:, 1] - top4_sorted[:, 0]
     return out
 
 
@@ -108,6 +114,12 @@ def prefix_counterfactual(run_k8: RunData, run_k4: RunData) -> pd.DataFrame:
                     break
                 if bool(ra["escape"]):
                     stopped = "escape"
+                    break
+                if float(ra["argmin4_margin"]) <= TIE_EPS:
+                    # near-tied top-4 argmin: the other run's own fp evaluation
+                    # may legitimately pick the runner-up — not predictable,
+                    # never counted as a keying leak
+                    stopped = "ambiguous_tie_k4"
                     break
                 predicted = int(ra["argmin4_token"])
             else:

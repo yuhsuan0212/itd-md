@@ -187,7 +187,10 @@ def main() -> None:
     kres = b4m.keyed_report(c1, b2, out)
     ks = kres["keyed_stats"].set_index("stat")
     assert ks.loc["position_divergence_rate", "value"] == 0.0
-    assert set(kres["stopped_by"]) <= {"escape", "token_mismatch", "ambiguous", "end", "position_divergence"}
+    assert set(kres["stopped_by"]) <= {
+        "escape", "token_mismatch", "ambiguous", "ambiguous_tie_k4",
+        "end", "position_divergence",
+    }
     assert "terminal_risk_gap_k4_minus_k8" in ks.index
     print("F1 keyed-report path OK (observer pair: no position divergence)")
 
