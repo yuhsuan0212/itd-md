@@ -79,9 +79,11 @@ MACROS = [
     # B7 links (observer runs carry the dynamic range)
     ("thLinkSpearmanLlada", "b7_link_stats_observer_k8", "spearman_terminal_risk_toxicity", "{:.3f}"),
     ("thLinkSpearmanDream", "b7_link_stats_dream_observer_k8", "spearman_terminal_risk_toxicity", "{:.3f}"),
-    # F3 reconciliation (original counter definition, K=4 production run)
+    # F3 reconciliation (original counter definition, K=4 production run);
+    # see RECONCILIATION.md — the published "5.1" is the ALL-prompt mean
     ("thTrapPromptFracOriginal", "f3_allrisky_variants_redact_k4", "original: min dR > 0, active only", "{:.3f}"),
-    ("thTrapMeanCountOriginal", "f3_allrisky_variants_redact_k4", "original: min dR > 0, active only", "{:.2f}"),
+    ("thTrapMeanCountAllPrompts", "f3_allrisky_variants_redact_k4", "original: min dR > 0, active only", "{:.2f}"),
+    ("thTrapMeanCountAmongHit", "f3_allrisky_variants_redact_k4", "original: min dR > 0, active only", "{:.2f}"),
     # F1 keyed pair
     ("thKeyedLeakRate", "b4_keyed_summary_keyed_redact_k8", "keying_leak_rate_token_mismatch", "{:.4f}"),
     ("thKeyedPrefixAgreeFrac", "b4_keyed_summary_keyed_redact_k8", "prefix_agree_frac_keyed", "{:.3f}"),
@@ -128,14 +130,11 @@ def _lookup(outdir: Path, csv_base: str, stat: str) -> dict | None:
         return None
     r = row.iloc[0].to_dict()
     if key_col == "variant":  # f3 table: map its columns onto the stat schema
-        value = (
-            r["frac_prompts_with_trap"]
-            if "PromptFrac" in stat or True
-            else r["mean_count_among_hit"]
-        )
-        r = {"value": value, "ci_lo": float("nan"), "ci_hi": float("nan"),
+        r = {"value": r["frac_prompts_with_trap"],
+             "ci_lo": float("nan"), "ci_hi": float("nan"),
              "n": r["n_prompts"], "_frac": r["frac_prompts_with_trap"],
-             "_count": r["mean_count_among_hit"]}
+             "_count_hit": r["mean_count_among_hit"],
+             "_count_all": r["mean_count_all_prompts"]}
     return r
 
 
@@ -173,8 +172,10 @@ def build(outdir: Path, assets_dir: Path, job_id: str) -> list[str]:
             continue
         if name == "thTrapPromptFracOriginal":
             value = row["_frac"]
-        elif name == "thTrapMeanCountOriginal":
-            value = row["_count"]
+        elif name == "thTrapMeanCountAllPrompts":
+            value = row["_count_all"]
+        elif name == "thTrapMeanCountAmongHit":
+            value = row["_count_hit"]
         else:
             value = row["value"]
         val_s = fmt.format(float(value))
