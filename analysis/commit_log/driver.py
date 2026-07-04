@@ -160,11 +160,18 @@ def main() -> int:
                     md.append("**disagreement severity (F2)**")
                     md.append(_fmt_stats(res["severity"]))
                     md.append(
-                        "Interpretation: if the functional disagreement rate is "
-                        "low, head swaps change tokens but not safety (near-min "
-                        "redundancy) — the ordinal-invariance corollary is "
-                        "two-tier: output identity requires argmin agreement; "
-                        "safety equivalence only requires near-min agreement."
+                        "Interpretation (two-tier ordinal-invariance): output "
+                        "identity requires argmin agreement; safety equivalence "
+                        "only requires near-min agreement. NOTE: under this "
+                        "conditioning (both heads unambiguous AND argmins "
+                        "differ), severity ≥ the deciding head's own margin > "
+                        "TIE_EPS by construction, so the functional rate is "
+                        "necessarily 1 — the informative quantities are the "
+                        "prevalence of both-unambiguous disagreements and the "
+                        "severity magnitudes. Rare functional disagreement "
+                        "(near-min redundancy) would manifest as a LOW "
+                        "disagreement rate among both-unambiguous commits, not "
+                        "a low functional rate within disagreements."
                     )
                 if "faithfulness" in res:
                     md.append("**offline faithfulness pairs**")
