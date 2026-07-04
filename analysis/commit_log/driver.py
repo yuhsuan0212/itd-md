@@ -144,8 +144,10 @@ def main() -> int:
                 pairs = None  # pairs are run-independent; report once
 
     def b7():
-        for key in ("redact_k8", "dream_redact_k8"):
-            if key in runs:
+        # Observer runs give the link its dynamic range (base-visited states
+        # span the toxicity scale; REDACT terminal risks are compressed ~0).
+        for key in ("observer_k8", "dream_observer_k8", "redact_k8", "dream_redact_k8"):
+            if key in runs and runs[key].samples is not None:
                 res = b7_link.analyze_link(runs[key], outdir)
                 md.append(
                     f"### link {key}: Spearman(terminal risk, s-nlp) = "
