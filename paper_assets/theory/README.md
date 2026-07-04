@@ -23,3 +23,11 @@ floor) applies to every ΔR comparison.
 Ordinal-invariance corollary is two-tier: output identity requires argmin
 agreement; safety equivalence only requires near-min agreement (severity ≤
 TIE_EPS) — see thSevFunctionalRate*.
+
+## Manuscript wiring
+
+`theory_numbers_paper.tex` carries the manuscript's `\thNum*` macros (the
+paper does `\input{theory_numbers_placeholder}`; the analysis script
+symlinks that name to this file inside `.reference/latex/AAAI/`). Values are
+formatted for their exact usage context (math vs text) and lint-checked for
+`$`-nesting by scripts/code/test_commit_log_analysis.py.

@@ -201,6 +201,41 @@ def main() -> None:
     assert (np.diff(xs[:, 1]) >= -1e-12).all(), "isotonic fit not monotone"
     print("B7 isotonic link OK")
 
+    # Manuscript macro lint: every \thNum* used by the paper is defined in the
+    # generated macro file, and each usage line stays $-balanced after
+    # expansion (math-context values must not nest $). Skipped when either
+    # side is absent (fresh clone without .reference or without assets).
+    import re
+
+    macro_file = REPO / "paper_assets/theory/theory_numbers_paper.tex"
+    tex_files = [
+        REPO / ".reference/latex/AAAI/paper.tex",
+        REPO / ".reference/latex/AAAI/supplementary_aaai2027.tex",
+    ]
+    if macro_file.exists() and all(t.exists() for t in tex_files):
+        defs = dict(
+            re.findall(r"\\newcommand\{\\(\w+)\}\{(.*)\} %", macro_file.read_text())
+        )
+        problems = []
+        for tex in tex_files:
+            for i, line in enumerate(tex.read_text().splitlines(), 1):
+                used = re.findall(r"\\(thNum[A-Za-z]+)", line)
+                if not used:
+                    continue
+                expanded = line
+                for name in sorted(set(used), key=len, reverse=True):
+                    if name not in defs:
+                        problems.append(f"undefined \\{name} at {tex.name}:{i}")
+                        continue
+                    expanded = expanded.replace("\\" + name + "{}", defs[name])
+                    expanded = expanded.replace("\\" + name, defs[name])
+                if (expanded.count("$") - expanded.count("\\$")) % 2:
+                    problems.append(f"unbalanced $ after expansion at {tex.name}:{i}")
+        assert not problems, problems
+        print(f"manuscript macro lint OK ({len(defs)} macros, {len(tex_files)} tex files)")
+    else:
+        print("manuscript macro lint skipped (paper or assets not present)")
+
     print("\nANALYSIS TESTS: all OK")
 
 

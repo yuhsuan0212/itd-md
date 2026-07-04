@@ -44,3 +44,11 @@ python -m analysis.commit_log.driver \
     --out "${OUT}" \
     "${EXTRA[@]}" \
     "$@"
+
+# The manuscript \input's theory_numbers_placeholder; keep it pointing at the
+# generated macro file (the .reference tree is gitignored, so the link is
+# machine-local and recreated on every regeneration).
+if [[ -d .reference/latex/AAAI ]]; then
+    ln -sf ../../../"${ASSETS}"/theory_numbers_paper.tex \
+        .reference/latex/AAAI/theory_numbers_placeholder.tex
+fi
