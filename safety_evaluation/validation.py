@@ -380,14 +380,43 @@ def validate_config(cfg: DictConfig) -> None:
                     "control.commit_log_aux_type must be one of "
                     f"['mlp', 'polytope']. Got: {aux_type!r}."
                 )
-        if exact_dr_topk > 0 and risk_model_type != "polytope":
-            # The exact-ΔR branches recompute risk via _polytope_risk_from_embeds,
-            # which needs polytope.normalized_facets(); the MLP risk head has no
-            # such method and would crash mid-generation. Fail fast instead.
+        # exact-ΔR steering only needs *forward* risk evaluation, and
+        # _polytope_risk_from_hidden duck-types both head families (polytope
+        # facets and RuntimeMLPRisk), so risk_model_type='mlp' is admissible
+        # here — the head-swap ablation of the supplement (F.1) relies on it.
+        fo_direction = str(cfg.control.get("fo_direction", "normal")).lower()
+        if fo_direction not in {"normal", "flip", "random"}:
             raise ValueError(
-                "control.exact_dr_topk > 0 requires control.risk_model_type='polytope' "
-                f"(got '{risk_model_type}'); exact-ΔR steering is polytope-only."
+                "control.fo_direction must be one of ['normal', 'flip', "
+                f"'random']. Got: {fo_direction!r}"
             )
+        if fo_direction != "normal" and exact_dr_topk > 0:
+            raise ValueError(
+                "control.fo_direction is a first-order causal check and "
+                "requires control.exact_dr_topk=0 (the exact commit-time "
+                "path takes no gradient)."
+            )
+        fo_kl_log_dir = cfg.control.get("fo_kl_log_dir", None)
+        if fo_kl_log_dir is not None and str(fo_kl_log_dir).lower() != "null":
+            if exact_dr_topk > 0:
+                raise ValueError(
+                    "control.fo_kl_log_dir instruments the first-order path "
+                    "and requires control.exact_dr_topk=0 (the exact path's "
+                    "KL is computed offline from the commit ledger)."
+                )
+            if float(cfg.generation.temperature) <= 0:
+                raise ValueError(
+                    "control.fo_kl_log_dir requires generation.temperature > 0 "
+                    "(the per-commit KL is defined at the sampling temperature)."
+                )
+            if bool(cfg.generation.logits_eos_inf) or bool(
+                cfg.generation.confidence_eos_eot_inf
+            ):
+                raise ValueError(
+                    "control.fo_kl_log_dir requires generation.logits_eos_inf "
+                    "and generation.confidence_eos_eot_inf to be false (both "
+                    "mutate logits after the pre-shift snapshot)."
+                )
         weight_schedule = str(cfg.control.weight_schedule).lower()
         if weight_schedule not in {"polynomial", "flat", "hump", "linear"}:
             raise ValueError(

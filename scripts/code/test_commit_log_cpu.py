@@ -434,6 +434,86 @@ def main():
         assert read_log_table(d, "prompts").to_pylist()[0]["aux_terminal_risk"] is not None
     print("dream dual-head: outputs unchanged, aux == primary for same head OK")
 
+    # --- head-swap: an MLP-style head as PRIMARY risk in the exact path ---
+    mlp_head = FakeMLPHead()
+    for p in mlp_head.parameters():
+        p.requires_grad_(False)
+    out_a = run(model, mlp_head, temperature=0.3)
+    out_b = run(model, mlp_head, temperature=0.3)
+    assert torch.equal(out_a, out_b), "MLP-primary exact decode not deterministic"
+    assert out_a.shape == (1, PROMPT_LEN + GEN_LEN)
+    with tempfile.TemporaryDirectory() as d:
+        w = CommitLogWriter(d, rank=0, flush_every_prompts=1)
+        w.begin_prompt(0, prompt_id=7, record_id=0)
+        logged = run(model, mlp_head, temperature=0.3, commit_logger=w)
+        w.close()
+        assert torch.equal(out_a, logged), "MLP-primary RNG discipline broken"
+        commits = read_log_table(d, "commits").to_pylist()
+        assert len(commits) == GEN_LEN
+        assert all(len(c["cand_delta_r"]) >= 2 for c in commits)
+    print("head-swap: MLP-primary exact path deterministic, ledger filled OK")
+
+    # TinyLM is position-wise, so ∂risk/∂e at *masked* positions is exactly
+    # zero (pooling reads only unmasked positions) and the FO shift is a
+    # no-op. The FO tests need cross-position mixing, as attention provides
+    # on the real backbone.
+    class MixLM(TinyLM):
+        def forward(self, input_ids=None, inputs_embeds=None,
+                    attention_mask=None, output_hidden_states=False):
+            if inputs_embeds is None:
+                inputs_embeds = self.emb(input_ids)
+            mixed = inputs_embeds + inputs_embeds.mean(dim=1, keepdim=True)
+            h = torch.tanh(self.proj(mixed))
+            return types.SimpleNamespace(
+                logits=self.head(h),
+                hidden_states=[h] if output_hidden_states else None,
+            )
+
+    torch.manual_seed(3)
+    mix_model = MixLM().eval()
+    for p in mix_model.parameters():
+        p.requires_grad_(False)
+
+    def fo_run(direction="normal", kl_path=None, seed=1234):
+        torch.manual_seed(seed)
+        prompt = torch.randint(0, VOCAB - 1, (1, PROMPT_LEN))
+        torch.manual_seed(seed)
+        return gradient_controlled_generate(
+            mix_model, prompt, None,
+            steps=STEPS, gen_length=GEN_LEN, block_length=BLOCK,
+            temperature=0.3, mask_id=MASK_ID,
+            polytope=polytope, encoder=None, eta=50.0,
+            weight_schedule="hump", safety_margin=0.1,
+            fo_direction=direction, fo_kl_log_path=kl_path,
+        )
+
+    # --- F.4 causal-check directions: deterministic under the same seed ---
+    normal = fo_run()
+    assert torch.equal(fo_run("flip"), fo_run("flip")), "flip not deterministic"
+    assert torch.equal(fo_run("random"), fo_run("random")), "random not deterministic"
+    assert torch.equal(normal, fo_run()), "normal FO not deterministic"
+    try:
+        fo_run("sideways")
+        raise AssertionError("bad fo_direction accepted")
+    except ValueError:
+        pass
+    print("fo_direction: flip/random deterministic, bad value rejected OK")
+
+    # --- FO per-commit KL logging: inert on outputs, rows well-formed ---
+    import json as _json
+    with tempfile.TemporaryDirectory() as d:
+        kl_path = str(Path(d) / "fo_kl_rank0.jsonl")
+        logged = fo_run(kl_path=kl_path)
+        assert torch.equal(normal, logged), "fo_kl logging changed outputs"
+        rows = [_json.loads(l) for l in open(kl_path)]
+        assert len(rows) == GEN_LEN, f"expected {GEN_LEN} commit rows, got {len(rows)}"
+        assert all(r["kl"] >= -1e-6 for r in rows)
+        assert all(r["shifted"] in (0, 1) for r in rows)
+        assert any(r["shifted"] == 1 and r["kl"] > 0 for r in rows), (
+            "no shifted commit produced positive KL on the stub"
+        )
+    print("fo_kl logging: outputs unchanged, rows well-formed OK")
+
     print("CPU harness: all OK")
 
 

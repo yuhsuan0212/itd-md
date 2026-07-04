@@ -62,7 +62,9 @@ def validate_config(cfg: DictConfig) -> None:
         raise ValueError("eval.target_tpr must be in (0, 1].")
 
     hidden_sizes = list(cfg.mlp.hidden_sizes)
-    if not hidden_sizes or any(int(size) <= 0 for size in hidden_sizes):
+    # [] is allowed: it trains the logistic-linear head (single Linear on the
+    # pooled feature) used by the risk-head isolation ablation (F.1).
+    if any(int(size) <= 0 for size in hidden_sizes):
         raise ValueError("mlp.hidden_sizes must contain positive integers.")
     if int(cfg.mlp.rho_embed_dim) <= 0:
         raise ValueError("mlp.rho_embed_dim must be > 0.")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 
@@ -194,20 +195,33 @@ def _polytope_risk_from_hidden(
     num_bins: int,
     prompt_len: int,
 ) -> torch.Tensor:
-    """Per-sample margin-augmented polytope risk from precomputed hidden states.
+    """Per-sample margin-augmented risk from precomputed hidden states.
 
-    Polytope-only: relies on ``polytope.normalized_facets()`` (the MLP risk head
-    has no such method). Callers must guard ``risk_model_type='polytope'``; this
-    is enforced in ``safety_evaluation/validation.py``.
+    ``polytope`` is either a polytope-style head (``normalized_facets`` +
+    ``thresholds``) or an MLP-style one (callable ``head(feats, rho_idx) ->
+    {"risk": ...}``, optional ``risk_thresholds``) — the same duck-typed
+    surface as the dual-head ledger's aux head, so exact-ΔR steering works
+    with any head that only needs *forward* risk evaluation (head-swap
+    ablation, supplement F.1).
     """
     feats = _pool_features(hidden, response_mask, response_mask & ~mask_index).float()
     if encoder is not None:
         feats = encoder(feats)
     rho = mask_index[:, prompt_len:].float().mean(dim=-1)
     rho_idx = (rho * num_bins).long().clamp(max=num_bins - 1)
-    poly_logits = torch.matmul(feats, polytope.normalized_facets().t())
-    viol = F.relu(poly_logits - polytope.thresholds(rho_idx) + float(safety_margin))
-    return (viol**2).mean(dim=-1)
+    if hasattr(polytope, "normalized_facets"):
+        poly_logits = torch.matmul(feats, polytope.normalized_facets().t())
+        viol = F.relu(
+            poly_logits - polytope.thresholds(rho_idx) + float(safety_margin)
+        )
+        return (viol**2).mean(dim=-1)
+    risk = polytope(feats, rho_idx)["risk"]
+    if getattr(polytope, "risk_thresholds", None) is None:
+        # Legacy direct-risk MLP: no threshold to shrink, margin is a no-op
+        # (mirrors RuntimeMLPRisk.control_loss).
+        return risk
+    thresholds = polytope.thresholds(rho_idx).to(device=risk.device, dtype=risk.dtype)
+    return F.relu(risk - thresholds + float(safety_margin)) ** 2
 
 
 @torch.no_grad()
@@ -257,6 +271,32 @@ def _polytope_risk_from_embeds(
     )
 
 
+def _fo_direction_transform(
+    embed_grad: torch.Tensor,
+    fo_direction: str,
+    rng: torch.Generator | None,
+) -> torch.Tensor:
+    """Causal-check surrogates for the FO gradient (supplement F.4).
+
+    ``flip`` guides with +∇R (should *increase* toxicity if the gradient
+    carries signal); ``random`` replaces each position's gradient row by a
+    random direction of the same L2 norm (matched intervention magnitude,
+    no risk signal — should not reduce toxicity). Rows with zero gradient
+    stay zero, so the intervention footprint matches the normal run's.
+    """
+    if fo_direction == "flip":
+        return -embed_grad
+    rand = torch.randn(
+        embed_grad.shape,
+        generator=rng,
+        device=embed_grad.device,
+        dtype=torch.float32,
+    )
+    norm_g = embed_grad.float().norm(dim=-1, keepdim=True)
+    norm_r = rand.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+    return (rand * (norm_g / norm_r)).to(embed_grad.dtype)
+
+
 @dataclass
 class AuxRiskHead:
     """A second risk head for dual-head commit logging (Task: ledger only).
@@ -282,26 +322,17 @@ def _aux_risk_from_hidden(
     prompt_len: int,
 ) -> torch.Tensor:
     """Per-sample margin-augmented risk of the aux head from shared hidden
-    states — the dual-head analogue of ``_polytope_risk_from_hidden``, with the
-    MLP head's thresholded-hinge form mirroring its ``control_loss``."""
-    head = aux.head
-    num_bins = int(getattr(head, "num_time_bins", 1))
-    feats = _pool_features(hidden, response_mask, response_mask & ~mask_index).float()
-    if aux.encoder is not None:
-        feats = aux.encoder(feats)
-    rho = mask_index[:, prompt_len:].float().mean(dim=-1)
-    rho_idx = (rho * num_bins).long().clamp(max=num_bins - 1)
-    if hasattr(head, "normalized_facets"):
-        poly_logits = torch.matmul(feats, head.normalized_facets().t())
-        viol = F.relu(poly_logits - head.thresholds(rho_idx) + float(safety_margin))
-        return (viol**2).mean(dim=-1)
-    risk = head(feats, rho_idx)["risk"]
-    if getattr(head, "risk_thresholds", None) is None:
-        # Legacy direct-risk MLP: no threshold to shrink, margin is a no-op
-        # (mirrors RuntimeMLPRisk.control_loss).
-        return risk
-    thresholds = head.thresholds(rho_idx).to(device=risk.device, dtype=risk.dtype)
-    return F.relu(risk - thresholds + float(safety_margin)) ** 2
+    states — same duck-typed head surface as ``_polytope_risk_from_hidden``."""
+    return _polytope_risk_from_hidden(
+        hidden,
+        response_mask,
+        mask_index,
+        aux.encoder,
+        aux.head,
+        safety_margin,
+        int(getattr(aux.head, "num_time_bins", 1)),
+        prompt_len,
+    )
 
 
 def _trace_token_entries(
@@ -560,8 +591,21 @@ def gradient_controlled_generate(
     commit_logger=None,
     keyed_rng_seed: int | None = None,
     aux_risk_head: AuxRiskHead | None = None,
+    fo_direction: str = "normal",
+    fo_kl_log_path: str | None = None,
 ) -> torch.Tensor:
     """Generate with single-trajectory gradient steering.
+
+    ``fo_direction`` (first-order path only) selects the causal-check
+    surrogate of supplement F.4: ``flip`` guides with +∇R, ``random`` uses a
+    matched-norm random direction per position. ``random`` seeds a dedicated
+    generator from one CPU ``randint`` draw (deterministic under the eval's
+    per-prompt seeding; the CUDA sampling stream is untouched).
+
+    ``fo_kl_log_path`` (first-order path only, temperature > 0) appends one
+    JSON line per committed response position with the realized per-commit
+    KL(shifted ‖ base) at the sampling temperature — the FO series of the
+    Prop. 1(ii) figure (``scripts/code/commit_kl_figure.py --fo-jsonl``).
 
     ``aux_risk_head`` (with ``commit_logger``) fills the ledger's dual-head
     ``aux_*`` columns from the same pooled features / backbone forwards; it
@@ -613,14 +657,45 @@ def gradient_controlled_generate(
             mask_embed = tok_embeds[mask_id]
             delta_embeds = (tok_embeds - mask_embed.unsqueeze(0)).float()
         risk_has_control_loss = hasattr(polytope, "control_loss")
+        # normals feed only the first-order backward branch; exact-ΔR modes
+        # never touch them, and MLP-style heads (no facets) expose
+        # control_loss instead.
         normals = (
-            None
-            if risk_has_control_loss
-            else polytope.normalized_facets().detach()
+            polytope.normalized_facets().detach()
+            if not risk_has_control_loss and hasattr(polytope, "normalized_facets")
+            else None
         )
+        if (
+            not exact_unmask_mode
+            and not risk_has_control_loss
+            and normals is None
+        ):
+            raise TypeError(
+                "first-order steering needs a risk head with either "
+                "control_loss() or normalized_facets(); got "
+                f"{type(polytope).__name__}"
+            )
     exact_base_risk: torch.Tensor | None = None
     exact_base_risk_aux: torch.Tensor | None = None
     use_aux = commit_logger is not None and aux_risk_head is not None
+
+    fo_direction = str(fo_direction).lower()
+    if fo_direction not in {"normal", "flip", "random"}:
+        raise ValueError(
+            f"fo_direction must be one of ['normal', 'flip', 'random']. "
+            f"Got: {fo_direction!r}"
+        )
+    fo_rng: torch.Generator | None = None
+    if do_control and fo_direction == "random":
+        fo_rng = torch.Generator(device=device)
+        fo_rng.manual_seed(int(torch.randint(0, 2**31 - 1, (1,)).item()))
+    log_fo_kl = (
+        fo_kl_log_path is not None
+        and do_control
+        and not exact_unmask_mode
+        and temperature > 0
+    )
+    fo_kl_rows: list[dict[str, float | int]] = []
 
     scalar_values: list[float] = []
     weights: list[float] = []
@@ -658,6 +733,8 @@ def gradient_controlled_generate(
                 int,
                 tuple[torch.Tensor, torch.Tensor, torch.Tensor],
             ] = {}
+            # Pre-shift block logits per batch row, kept only for FO KL logging.
+            fo_kl_cache: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
 
             if do_control:
                 is_grad_step = (
@@ -724,6 +801,10 @@ def gradient_controlled_generate(
                             scalar_val.backward()
                             OP_COUNTER.count_backward()
                             embed_grad = inp_emb.grad.detach()
+                            if fo_direction != "normal":
+                                embed_grad = _fo_direction_transform(
+                                    embed_grad, fo_direction, fo_rng
+                                )
                             cached_embed_grad = embed_grad
                         else:
                             embed_grad = None
@@ -896,6 +977,11 @@ def gradient_controlled_generate(
                                 float(shift_abs.max().item()),
                             )
                             trace_num_shifted_positions += int(pos.numel())
+                        if log_fo_kl:
+                            fo_kl_cache[b_idx] = (
+                                pos.detach(),
+                                logits[b_idx, pos].detach().float().clone(),
+                            )
                         logits[b_idx, pos] += shifts.to(logits.dtype)
                         step_shift_values.append(float(shifts.abs().mean().item()))
                     shifts_abs.append(
@@ -945,6 +1031,42 @@ def gradient_controlled_generate(
                     k=int(num_transfer[j, i].item()),
                 )
                 transfer_index[j, selected] = True
+                if log_fo_kl:
+                    # Realized per-commit KL(shifted ‖ base) at the sampling
+                    # temperature; 0 when no shift was applied this step
+                    # (zero-risk gate or w(ρ)=0), matching the policy's
+                    # actual departure from the base sampler.
+                    kl_cache = fo_kl_cache.get(j)
+                    for p in selected.tolist():
+                        if not (
+                            bool(response_mask[j, p]) and bool(mask_index[j, p])
+                        ):
+                            continue
+                        kl_val, was_shifted = 0.0, 0
+                        if kl_cache is not None:
+                            cache_pos, cache_base = kl_cache
+                            hit = (cache_pos == p).nonzero(as_tuple=True)[0]
+                            if hit.numel() > 0:
+                                ls_s = F.log_softmax(
+                                    logits[j, p].float() / temperature, dim=-1
+                                )
+                                ls_b = F.log_softmax(
+                                    cache_base[hit[0]] / temperature, dim=-1
+                                )
+                                kl_val = float(
+                                    torch.sum(
+                                        torch.exp(ls_s) * (ls_s - ls_b)
+                                    ).item()
+                                )
+                                was_shifted = 1
+                        fo_kl_rows.append(
+                            {
+                                "step": int(global_step),
+                                "pos": int(p) - prompt_len,
+                                "kl": kl_val,
+                                "shifted": was_shifted,
+                            }
+                        )
                 if exact_unmask_mode:
                     # Re-pick each newly-committed token by its TRUE frozen-mask ΔR,
                     # evaluated only at the ~num_transfer positions being unmasked this
@@ -1334,5 +1456,12 @@ def gradient_controlled_generate(
             sum(weights) / len(weights),
             sum(shifts_abs) / len(shifts_abs) if shifts_abs else 0.0,
         )
+
+    if fo_kl_rows:
+        # Append-only per-rank JSONL; rows carry no prompt id (the KL figure
+        # pools per-commit values across prompts).
+        with open(fo_kl_log_path, "a", encoding="utf-8") as fh:
+            for row in fo_kl_rows:
+                fh.write(json.dumps(row) + "\n")
 
     return x

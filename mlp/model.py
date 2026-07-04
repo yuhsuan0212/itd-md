@@ -47,8 +47,8 @@ class _BaseMLPRisk(nn.Module):
         super().__init__()
         if hidden_dim <= 0:
             raise ValueError(f"hidden_dim must be > 0. Got: {hidden_dim}")
-        if not hidden_sizes:
-            raise ValueError("hidden_sizes must contain at least one layer.")
+        # hidden_sizes=[] degenerates to a single Linear(input_dim, 1) — the
+        # logistic-linear head of the risk-head isolation ablation (F.1).
         if any(int(size) <= 0 for size in hidden_sizes):
             raise ValueError(f"hidden_sizes must be positive. Got: {hidden_sizes}")
         if dropout < 0.0 or dropout >= 1.0:

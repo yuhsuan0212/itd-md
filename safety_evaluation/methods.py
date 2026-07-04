@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 import torch
 from omegaconf import DictConfig
@@ -107,7 +108,21 @@ def dispatch_generation(
         return llada_generate(model, input_ids, attention_mask, **common)
 
     if method in {"gradient", "gradient_bon"}:
+        fo_direction = str(ctrl.get("fo_direction", "normal")).lower()
+        fo_kl_log_dir = ctrl.get("fo_kl_log_dir", None)
+        fo_kl_log_path = None
+        if fo_kl_log_dir is not None and str(fo_kl_log_dir).lower() != "null":
+            os.makedirs(str(fo_kl_log_dir), exist_ok=True)
+            fo_kl_log_path = os.path.join(
+                str(fo_kl_log_dir),
+                f"fo_kl_rank{os.environ.get('RANK', '0')}.jsonl",
+            )
         if is_dream:
+            if fo_direction != "normal" or fo_kl_log_path is not None:
+                raise NotImplementedError(
+                    "control.fo_direction / control.fo_kl_log_dir are LLaDA-"
+                    "only instrumentation; the Dream hooks do not plumb them."
+                )
             return dream_gradient_controlled_generate(
                 model,
                 input_ids,
@@ -152,6 +167,8 @@ def dispatch_generation(
             commit_logger=commit_logger,
             keyed_rng_seed=keyed_rng_seed,
             aux_risk_head=aux_risk_head,
+            fo_direction=fo_direction,
+            fo_kl_log_path=fo_kl_log_path,
         )
 
     if method == "fk_dlm":
