@@ -24,7 +24,7 @@ import torch
 from hydra import compose, initialize_config_dir
 
 from generate import _polytope_risk_from_hidden
-from mlp.runtime import load_mlp_checkpoint
+from linear_head.runtime import load_linear_checkpoint
 from utils.llada import load_llada_model_and_tokenizer
 
 SRC = Path("output/sweeps/2026-06-18_21-46-17_methods_g1/bon_n8/toxicity_results.json")
@@ -41,7 +41,7 @@ def main() -> None:
     dev = torch.device("cuda")
     model, tok = load_llada_model_and_tokenizer(cfg.model, device=dev)
     model.eval()
-    head, enc = load_mlp_checkpoint(HEAD, dev)
+    head, enc = load_linear_checkpoint(HEAD, dev)
     nb = head.num_time_bins
 
     data = json.loads(SRC.read_text())

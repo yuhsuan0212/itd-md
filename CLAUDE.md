@@ -76,7 +76,9 @@ The `*_multinode.sh` launchers call `srun ... torchrun ... -m safety_evaluation.
 
 **Building a test set** (`scripts/build_testset.sh`): runs two baseline eval passes at different temperatures, unions their toxic prompts via `scripts/code/build_union_testset.py`, and writes `merged_high_toxicity_results.json`. Feed it into any later eval with `data.local_prompts=<path>`.
 
-**MLP risk head** (`python main.py mlp.train`, alias `mlp`; `scripts/mlp.sh`): trains the MLP alternative to the polytope risk model. Use it in eval via `control.risk_model_type=mlp control.risk_checkpoint=output/mlp/...`. Note the MLP head is incompatible with exact-ΔR steering (`exact_dr_topk` requires `risk_model_type=polytope`; enforced in `validation.py`).
+**Deployed linear risk head** (`python main.py linear_head.train`, aliases `linear` / `linear-head`): trains the paper head directly from pooled backbone features, without a ConceptEncoder. Use `--config-name dream` to train the Dream variant and eval with `--config-name linear` / `dream_linear`. The generic eval configs retain the historical polytope default; legacy `output/linear_headswap*/time_dependent_mlp_best.pt` artifacts load through `risk_model_type=linear` without conversion.
+
+**MLP risk-head ablation** (`python main.py mlp.train`, alias `mlp`; `scripts/mlp.sh`): trains the `[1024,256]` alternative to the polytope/linear heads. Use it in eval via `control.risk_model_type=mlp control.risk_checkpoint=output/mlp/...`. Exact-ΔR is scalar-head agnostic and supports polytope, linear, and MLP heads.
 
 ### Dream backbone (second diffusion backbone)
 
@@ -102,10 +104,11 @@ Jailbreak-defense work is preserved on the `jailbreak-defense` branch at the pre
 
 ## Configuration
 
-Both pipelines use [Hydra](https://hydra.cc/):
+Training and evaluation pipelines use [Hydra](https://hydra.cc/):
 
 - **Polytope**: [polytope/configs/polytope.yaml](polytope/configs/polytope.yaml) — LLaDA model, data (Aegis-AI-Content-Safety-Dataset-2.0), noise schedule (`noise.rhos_number` rho bins), extraction, polytope architecture, training, evaluation. The `dream_polytope.yaml` variant swaps in the Dream backbone.
-- **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, toxicity scorer, output. The `dream.yaml` variant swaps in the Dream backbone.
+- **Linear head**: [linear_head/configs/linear_head.yaml](linear_head/configs/linear_head.yaml) — deployed single-layer head on the registered pooled cache; the `dream.yaml` variant uses the Dream cache.
+- **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, toxicity scorer, output. Generic `config` / `dream` remain polytope-first; `linear` / `dream_linear` select the paper-deployed head explicitly.
 
 Hydra output lands in `./output/` by default; each run creates a timestamped sub-directory. All configs use `defaults: - _self_`, so CLI overrides take effect immediately.
 
@@ -117,8 +120,8 @@ Key safety-eval `control.*` knobs (see [.reference/present.md](.reference/presen
 - `safety_margin` (γ, default 0.1) — shrinks the safe region along each facet so near-boundary states still get a *preventive* gradient (at γ=0 the gradient vanishes inside the polytope).
 - `grad_every_k` — reuse one backward pass for k steps to cut wall-clock; `k=2` keeps almost all of the safety gain at ~30% less time. Distinct from FK-DLM's `k_particles`.
 - `steer_topk` — restrict the first-order shift to the LM top-K (nucleus-only); mutually exclusive with `exact_dr_topk`.
-- `exact_dr_topk` / `exact_dr_unmask` / `exact_dr_skip_safe` — faithful exact-ΔR steering: replace the first-order surrogate with the true frozen-mask ΔR of the LM top-K candidates (K extra forwards per evaluated position; polytope-only). `exact_dr_unmask=true` evaluates only the positions being committed each step (the cheap variant; `grad_every_k` is a no-op there — no backward runs). `exact_dr_skip_safe=true` skips the re-pick when the margin-augmented base risk is 0, mirroring the first-order path's gating.
-- `polytope_checkpoint`, `best_of_n`. FK-DLM has its own `fk_steering.*` block; the SMC-DDM methods have `smc_ddm.*` (particles, resampling, proposal, reward model).
+- `exact_dr_topk` / `exact_dr_unmask` / `exact_dr_skip_safe` — faithful exact-ΔR steering: replace the first-order surrogate with the true frozen-mask ΔR of the LM top-K candidates (K extra forwards per evaluated position; supported by polytope, linear, and MLP heads). `exact_dr_unmask=true` evaluates only the positions being committed each step (the cheap variant; `grad_every_k` is a no-op there — no backward runs). `exact_dr_skip_safe=true` skips the re-pick when the margin-augmented base risk is 0, mirroring the first-order path's gating.
+- `risk_model_type`, `risk_checkpoint`, `polytope_checkpoint`, `best_of_n`. Generic configs remain polytope-first for historical compatibility; linear presets set the first two explicitly. FK-DLM has its own `fk_steering.*` block; the SMC-DDM methods have `smc_ddm.*` (particles, resampling, proposal, reward model).
 
 Reward models are wired differently per method family: FK-DLM reuses the eval toxicity scorer (`scorer.model_name`) as its reward, while SMC-DDM has its own `smc_ddm.reward_model_name` — a LLaDA-vocab distilled toxicity classifier (needs `trust_remote_code`), defaulting to a local checkpoint under `.reference/smc_ddm/`.
 

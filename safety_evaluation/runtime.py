@@ -7,8 +7,8 @@ import torch
 from omegaconf import DictConfig
 from transformers import AutoConfig, AutoModel, AutoTokenizer
 
-from polytope.runtime import load_polytope_checkpoint
 from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL, SMC_DDM_METHODS
+from safety_evaluation.risk_models import load_risk_checkpoint
 from safety_evaluation.smc_ddm.toxicity_classifier.scorer import (
     ToxicityScorer as SMCRewardScorer,
 )
@@ -254,17 +254,12 @@ def load_control_runtime(
     if control_method in METHODS_NEEDING_RISK_MODEL:
         ckpt_path = _risk_checkpoint_path(cfg)
         risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
-        if risk_model_type == "mlp":
-            from mlp.runtime import load_mlp_checkpoint
-
-            logger.info("Loading MLP risk checkpoint: %s", ckpt_path)
-            runtime.polytope, runtime.encoder = load_mlp_checkpoint(ckpt_path, device)
-        else:
-            logger.info("Loading polytope checkpoint: %s", ckpt_path)
-            runtime.polytope, runtime.encoder = load_polytope_checkpoint(
-                ckpt_path,
-                device,
-            )
+        logger.info("Loading %s risk checkpoint: %s", risk_model_type, ckpt_path)
+        runtime.polytope, runtime.encoder = load_risk_checkpoint(
+            ckpt_path,
+            device,
+            risk_model_type,
+        )
         logger.info(
             "Risk model loaded: type=%s, kind=%s, hidden_dim=%d, "
             "num_facets=%s, num_time_bins=%d, encoder=%s, control_loss=%s",

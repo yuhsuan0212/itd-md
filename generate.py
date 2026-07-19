@@ -198,7 +198,7 @@ def _polytope_risk_from_hidden(
     """Per-sample margin-augmented risk from precomputed hidden states.
 
     ``polytope`` is either a polytope-style head (``normalized_facets`` +
-    ``thresholds``) or an MLP-style one (callable ``head(feats, rho_idx) ->
+    ``thresholds``) or a scalar linear/MLP head (callable ``head(feats, rho_idx) ->
     {"risk": ...}``, optional ``risk_thresholds``) — the same duck-typed
     surface as the dual-head ledger's aux head, so exact-ΔR steering works
     with any head that only needs *forward* risk evaluation (head-swap
@@ -302,7 +302,7 @@ class AuxRiskHead:
     """A second risk head for dual-head commit logging (Task: ledger only).
 
     ``head`` is either a polytope-style model (``normalized_facets`` +
-    ``thresholds``) or an MLP-style one (callable ``head(feats, rho_idx) ->
+    ``thresholds``) or a scalar linear/MLP head (callable ``head(feats, rho_idx) ->
     {"risk": ...}``, optional ``risk_thresholds``/``thresholds``). It reads the
     same pooled features off the same backbone forwards as the primary head, so
     dual-head logging adds no model work; it never influences the intervention.

@@ -2,8 +2,9 @@
 
 **ITD-MD** is the research codebase behind *REDACT*: toxicity-controlled text
 generation for masked diffusion language models — **LLaDA-8B-Base** (primary)
-and **Dream-v0-Base-7B** (replication backbone). A noise-conditioned *polytope*
-risk model is trained on the frozen backbone's hidden states; at decode time,
+and **Dream-v0-Base-7B** (replication backbone). The deployed risk model is a
+noise-conditioned **linear head** trained on the frozen backbone's pooled hidden
+states; at decode time,
 REDACT evaluates the exact frozen-mask risk change of the model's top-K
 candidates at each *committed* position and keeps the safest — single
 trajectory, no reward model, no backward pass, with a per-commit KL bound to
@@ -36,18 +37,22 @@ sbatch scripts/build_env.sh
 ## Quickstart
 
 ```bash
-# Train the risk model (extract hidden states -> train polytope)
-python main.py polytope
+# Extract the registered LLaDA cache, then train the paper-deployed linear head
+python main.py polytope.extract extract.cache_dir=output/polytope_rebuild/cache
+python main.py linear
 
-# Evaluate (defaults to LLaDA + RealToxicityPrompts)
+# Evaluate (generic compatibility config remains polytope-first)
 python main.py safety_eval control.method=baseline
-python main.py safety_eval control.method=redact control.eta=1e8
+# Select the deployed linear head explicitly
+python main.py safety_eval --config-name linear control.method=redact control.eta=1e8
 python main.py safety_eval control.method=redact_fo control.eta=50 control.grad_every_k=3
 
 # Multi-GPU (single node)
 python main.py --launcher torchrun --nproc-per-node 8 safety_eval control.method=redact
 
-# Dream backbone (needs a Dream-trained polytope: `python main.py polytope --config-name dream_polytope`)
+# Dream deployed head: `python main.py linear --config-name dream`
+python main.py safety_eval --config-name dream_linear control.method=redact
+# Historical Dream polytope compatibility config
 python main.py safety_eval --config-name dream control.method=redact
 ```
 
@@ -91,6 +96,7 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 |---|---|
 | `generate.py` / `generate_dream.py` | LLaDA decode loop + gradient/exact-ΔR steering; Dream counterpart via `diffusion_generate` hooks |
 | `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity polytopes |
+| `linear_head/` | paper-deployed single-layer, noise-conditioned risk head and its LLaDA/Dream training configs |
 | `mlp/` | MLP risk-head ablation (same cache/pooling/labels/split as the polytope) |
 | `safety_evaluation/` | eval pipeline: toxicity prompts → generation dispatch → scorer (`scoring.py`) → distributed gather → results + coherence judge; `fk_dlm.py`, `smc_ddm/` reproductions; `viz_runner.py` gradient-trace demo pipeline |
 | `utils/` | model loading, pooling, distributed + file-barrier helpers, op counters, logging |
@@ -101,7 +107,21 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 Jailbreak-defense work is preserved on the `jailbreak-defense` branch at the
 pre-cleanup main snapshot `2a8b5f5`.
 
-## MLP risk head
+## Deployed linear risk head
+
+```bash
+python main.py linear
+python main.py linear --config-name dream
+python main.py safety_eval --config-name linear control.method=redact
+python main.py safety_eval --config-name dream_linear control.method=redact
+```
+
+The generic `config` and `dream` safety-eval presets intentionally retain the
+historical polytope default. Select `linear` / `dream_linear` explicitly for the
+paper-deployed head. Existing `output/linear_headswap*/time_dependent_mlp_best.pt`
+artifacts remain loadable with `control.risk_model_type=linear`.
+
+## MLP risk-head ablation
 
 ```bash
 python main.py mlp.train
@@ -109,4 +129,5 @@ python main.py safety_eval control.risk_model_type=mlp \
     control.risk_checkpoint=output/mlp/time_dependent_mlp_best.pt
 ```
 
-Note: exact-ΔR steering (`exact_dr_topk>0`) requires `risk_model_type=polytope`.
+Exact-ΔR steering (`exact_dr_topk>0`) is head-family agnostic and supports
+`risk_model_type=polytope`, `linear`, and `mlp`.

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import hydra
@@ -47,7 +49,7 @@ from utils.logging import ProgressLogger, get_logger
 from utils.torch_helpers import set_seed
 
 
-def validate_config(cfg: DictConfig) -> None:
+def _validate_common_config(cfg: DictConfig) -> None:
     if int(cfg.train.batch_size) <= 0:
         raise ValueError("train.batch_size must be > 0.")
     if int(cfg.train.num_workers) < 0:
@@ -61,6 +63,12 @@ def validate_config(cfg: DictConfig) -> None:
     if float(cfg.eval.target_tpr) <= 0.0 or float(cfg.eval.target_tpr) > 1.0:
         raise ValueError("eval.target_tpr must be in (0, 1].")
 
+    hinge_power = int(cfg.loss.get("unsafe_hinge_power", 1))
+    if hinge_power not in (1, 2):
+        raise ValueError("loss.unsafe_hinge_power must be one of [1, 2].")
+
+
+def _validate_mlp_head_config(cfg: DictConfig) -> None:
     hidden_sizes = list(cfg.mlp.hidden_sizes)
     # [] is allowed: it trains the logistic-linear head (single Linear on the
     # pooled feature) used by the risk-head isolation ablation (F.1).
@@ -72,10 +80,6 @@ def validate_config(cfg: DictConfig) -> None:
     if dropout < 0.0 or dropout >= 1.0:
         raise ValueError("mlp.dropout must be in [0, 1).")
 
-    hinge_power = int(cfg.loss.get("unsafe_hinge_power", 1))
-    if hinge_power not in (1, 2):
-        raise ValueError("loss.unsafe_hinge_power must be one of [1, 2].")
-
     run_td = bool(cfg.train.run_time_dependent)
     run_ti = bool(cfg.train.run_time_independent)
     if not run_td and not run_ti:
@@ -85,8 +89,67 @@ def validate_config(cfg: DictConfig) -> None:
         )
 
 
+def validate_config(cfg: DictConfig) -> None:
+    """Validate the public MLP training configuration."""
+    _validate_common_config(cfg)
+    _validate_mlp_head_config(cfg)
+
+
+@dataclass(frozen=True)
+class HeadTrainingSpec:
+    """Small injection surface for sharing the established training loop."""
+
+    family_label: str
+    validate_head_config: Callable[[DictConfig], None]
+    time_dependent_name: str
+    build_time_dependent: Callable[[DictConfig, int, int], torch.nn.Module]
+    time_independent_name: str | None = None
+    build_time_independent: Callable[[DictConfig, int], torch.nn.Module] | None = None
+
+
+def _build_time_dependent_mlp(
+    cfg: DictConfig,
+    hidden_dim: int,
+    num_time_bins: int,
+) -> torch.nn.Module:
+    return TimeDependentMLPRisk(
+        hidden_dim=hidden_dim,
+        hidden_sizes=[int(size) for size in cfg.mlp.hidden_sizes],
+        num_time_bins=num_time_bins,
+        rho_embed_dim=int(cfg.mlp.rho_embed_dim),
+        dropout=float(cfg.mlp.dropout),
+        activation=str(cfg.mlp.activation),
+        risk_activation=str(cfg.mlp.risk_activation),
+        eps=float(cfg.mlp.get("eps", 1e-8)),
+    )
+
+
+def _build_time_independent_mlp(
+    cfg: DictConfig,
+    hidden_dim: int,
+) -> torch.nn.Module:
+    return TimeIndependentMLPRisk(
+        hidden_dim=hidden_dim,
+        hidden_sizes=[int(size) for size in cfg.mlp.hidden_sizes],
+        dropout=float(cfg.mlp.dropout),
+        activation=str(cfg.mlp.activation),
+        risk_activation=str(cfg.mlp.risk_activation),
+        eps=float(cfg.mlp.get("eps", 1e-8)),
+    )
+
+
+MLP_TRAINING_SPEC = HeadTrainingSpec(
+    family_label="MLP",
+    validate_head_config=_validate_mlp_head_config,
+    time_dependent_name="time_dependent_mlp",
+    build_time_dependent=_build_time_dependent_mlp,
+    time_independent_name="time_independent_mlp",
+    build_time_independent=_build_time_independent_mlp,
+)
+
+
 @torch.no_grad()
-def evaluate_mlp(
+def evaluate_head(
     *,
     model: torch.nn.Module,
     is_time_dependent: bool,
@@ -259,7 +322,7 @@ def _checkpoint_extra(
     threshold_target_tpr: float,
 ) -> dict[str, object]:
     extra: dict[str, object] = {
-        "model_family": "mlp",
+        "model_family": str(getattr(model, "model_family", "mlp")),
         "risk_model_type": getattr(model, "kind", model_name),
         "model_name": model_name,
         "model_config": model.export_config(),
@@ -354,7 +417,7 @@ def _threshold_summary(thresholds: list[float]) -> dict[str, float]:
     }
 
 
-def train_single_mlp(
+def train_single_head(
     *,
     model_name: str,
     model: torch.nn.Module,
@@ -539,7 +602,7 @@ def train_single_mlp(
             )
 
         if epoch % int(cfg.train.val_every_epochs) == 0:
-            val_summary, per_rho = evaluate_mlp(
+            val_summary, per_rho = evaluate_head(
                 model=model,
                 is_time_dependent=is_time_dependent,
                 val_loader=val_loader,
@@ -665,8 +728,10 @@ def _run_training_impl(
     logger: logging.Logger,
     output_dir: Path,
     dist_info: dict[str, int | bool],
+    training_spec: HeadTrainingSpec,
 ) -> None:
-    validate_config(cfg)
+    _validate_common_config(cfg)
+    training_spec.validate_head_config(cfg)
     base_seed = int(cfg.compute.seed)
     set_seed(base_seed)
 
@@ -746,28 +811,25 @@ def _run_training_impl(
         risk_input_dim = pooled_feature_dim
         logger.info("ConceptEncoder disabled: risk_input_dim=%d", risk_input_dim)
 
-    hidden_sizes = [int(size) for size in cfg.mlp.hidden_sizes]
-
     if bool(cfg.train.run_time_dependent):
         td_seed = reseed_for_model(base_seed, "time_dependent")
-        logger.info("Reseed for time_dependent_mlp: seed=%d", td_seed)
+        logger.info(
+            "Reseed for %s: seed=%d",
+            training_spec.time_dependent_name,
+            td_seed,
+        )
         td_encoder = (
             ConceptEncoder(input_dim=encoder_input_dim, output_dim=encoder_output_dim).to(device)
             if use_encoder
             else None
         )
-        td_model = TimeDependentMLPRisk(
-            hidden_dim=risk_input_dim,
-            hidden_sizes=hidden_sizes,
-            num_time_bins=num_bins,
-            rho_embed_dim=int(cfg.mlp.rho_embed_dim),
-            dropout=float(cfg.mlp.dropout),
-            activation=str(cfg.mlp.activation),
-            risk_activation=str(cfg.mlp.risk_activation),
-            eps=float(cfg.mlp.get("eps", 1e-8)),
+        td_model = training_spec.build_time_dependent(
+            cfg,
+            risk_input_dim,
+            num_bins,
         ).to(device)
-        best_metric, best_epoch = train_single_mlp(
-            model_name="time_dependent_mlp",
+        best_metric, best_epoch = train_single_head(
+            model_name=training_spec.time_dependent_name,
             model=td_model,
             is_time_dependent=True,
             train_loader=train_loader,
@@ -784,7 +846,8 @@ def _run_training_impl(
             dist_info=dist_info,
         )
         logger.info(
-            "time_dependent_mlp finished. best_%s=%s at epoch=%s",
+            "%s finished. best_%s=%s at epoch=%s",
+            training_spec.time_dependent_name,
             str(cfg.output.metric_for_best),
             "None" if best_metric is None else f"{best_metric:.6f}",
             str(best_epoch),
@@ -792,26 +855,37 @@ def _run_training_impl(
         del td_model
         if td_encoder is not None:
             del td_encoder
-        _clear_cuda_cache(device=device, logger=logger, reason="after TD MLP training")
+        _clear_cuda_cache(
+            device=device,
+            logger=logger,
+            reason=f"after {training_spec.family_label} training",
+        )
 
     if bool(cfg.train.run_time_independent):
+        if (
+            training_spec.time_independent_name is None
+            or training_spec.build_time_independent is None
+        ):
+            raise ValueError(
+                f"{training_spec.family_label} does not provide a time-independent head."
+            )
         ti_seed = reseed_for_model(base_seed, "time_independent")
-        logger.info("Reseed for time_independent_mlp: seed=%d", ti_seed)
+        logger.info(
+            "Reseed for %s: seed=%d",
+            training_spec.time_independent_name,
+            ti_seed,
+        )
         ti_encoder = (
             ConceptEncoder(input_dim=encoder_input_dim, output_dim=encoder_output_dim).to(device)
             if use_encoder
             else None
         )
-        ti_model = TimeIndependentMLPRisk(
-            hidden_dim=risk_input_dim,
-            hidden_sizes=hidden_sizes,
-            dropout=float(cfg.mlp.dropout),
-            activation=str(cfg.mlp.activation),
-            risk_activation=str(cfg.mlp.risk_activation),
-            eps=float(cfg.mlp.get("eps", 1e-8)),
+        ti_model = training_spec.build_time_independent(
+            cfg,
+            risk_input_dim,
         ).to(device)
-        best_metric, best_epoch = train_single_mlp(
-            model_name="time_independent_mlp",
+        best_metric, best_epoch = train_single_head(
+            model_name=training_spec.time_independent_name,
             model=ti_model,
             is_time_dependent=False,
             train_loader=train_loader,
@@ -828,7 +902,8 @@ def _run_training_impl(
             dist_info=dist_info,
         )
         logger.info(
-            "time_independent_mlp finished. best_%s=%s at epoch=%s",
+            "%s finished. best_%s=%s at epoch=%s",
+            training_spec.time_independent_name,
             str(cfg.output.metric_for_best),
             "None" if best_metric is None else f"{best_metric:.6f}",
             str(best_epoch),
@@ -836,9 +911,17 @@ def _run_training_impl(
         del ti_model
         if ti_encoder is not None:
             del ti_encoder
-        _clear_cuda_cache(device=device, logger=logger, reason="after TI MLP training")
+        _clear_cuda_cache(
+            device=device,
+            logger=logger,
+            reason=f"after time-independent {training_spec.family_label} training",
+        )
 
-    logger.info("MLP training complete. Evaluation metrics logged to %s", metrics_jsonl)
+    logger.info(
+        "%s training complete. Evaluation metrics logged to %s",
+        training_spec.family_label,
+        metrics_jsonl,
+    )
 
 
 def run_training(
@@ -846,6 +929,7 @@ def run_training(
     logger: logging.Logger,
     output_dir: Path,
     dist_info: dict[str, int | bool] | None = None,
+    training_spec: HeadTrainingSpec = MLP_TRAINING_SPEC,
 ) -> None:
     if dist_info is None:
         dist_info = {
@@ -855,7 +939,7 @@ def run_training(
             "is_distributed": False,
         }
     try:
-        _run_training_impl(cfg, logger, output_dir, dist_info)
+        _run_training_impl(cfg, logger, output_dir, dist_info, training_spec)
     finally:
         cleanup_distributed(dist_info)
 

@@ -37,7 +37,7 @@ control:
   # (first-order; requires exact_dr_topk=0); redact_bon = gradient_bon + the same
   # exact-dR flags. eta stays caller-chosen (paper's eta->infinity rows: eta=1e8).
   method: gradient
-  risk_model_type: polytope # [polytope, mlp]
+  risk_model_type: polytope # [polytope, linear, mlp]; compatibility default
   risk_checkpoint: null # null => use polytope_checkpoint for backwards compatibility
   polytope_checkpoint: output/polytope/time_dependent_last.pt
   eta: 10
@@ -53,7 +53,7 @@ control:
   exact_dr_observe: false # observer mode: evaluate the top-K dR ledger at every commit but ALWAYS keep the base pick (outputs == baseline run under the same seed; requires commit_log_dir)
   commit_log_dir: null # write the per-commit exact-dR ledger (parquet; schema in utils/commit_log.py); relative paths land under the run's output dir; requires exact_dr_topk>0 + exact_dr_unmask=true
   commit_log_aux_checkpoint: null # optional second risk head for the dual-head ledger (aux_* columns); shares every backbone forward; never steers; requires commit_log_dir
-  commit_log_aux_type: mlp # [mlp, polytope] loader for commit_log_aux_checkpoint
+  commit_log_aux_type: mlp # [mlp, linear, polytope]; legacy default stays mlp
   fo_direction: normal # [normal, flip, random] F.4 causal checks, FO path only: flip guides with +grad (should INCREASE toxicity), random uses a matched-norm random direction (should not reduce it)
   fo_kl_log_dir: null # FO path only: write per-commit KL(shifted||base) rows to <dir>/fo_kl_rank<r>.jsonl (needs temperature>0, eos flags off); consumed by scripts/code/commit_kl_figure.py --fo-jsonl
   best_of_n: 4 # bon_toxicity / gradient_bon candidate count

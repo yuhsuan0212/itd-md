@@ -38,7 +38,7 @@ SWEEP_ROOT="${SWEEP_BASE:-output/sweeps}/${RUN_TS_DATE}_${RUN_TS_TIME}_dream_lin
 
 # --config-name dream inherits the merged prompt set; unify temp to 0.3.
 COMMON="--config-name dream generation.temperature=0.3 eval.llm_judge.enabled=false"
-LINHEAD="control.risk_model_type=mlp control.risk_checkpoint=output/linear_headswap_dream/time_dependent_mlp_best.pt"
+LINHEAD="control.risk_model_type=linear control.risk_checkpoint=output/linear_headswap_dream/time_dependent_mlp_best.pt"
 
 HEAD_NODE="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)"
 HEAD_IP="$(srun --nodes=1 --ntasks=1 -w "$HEAD_NODE" hostname --ip-address | awk '{print $1}')"

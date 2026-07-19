@@ -10,8 +10,9 @@ Storage layout (``commit_log_dir``):
 
 - ``manifest.json`` — one per run (written by rank 0): schema_version, backbone,
   method, K, eta, temperature, steps, gen_length, block_length, w_schedule,
-  skip_safe, gamma, polytope_path, seed, git_commit, dataset_path, n_prompts,
-  plus free-form extras.
+  skip_safe, gamma, risk_model_type, risk_checkpoint, seed, git_commit,
+  dataset_path, n_prompts, plus free-form extras. ``polytope_path`` remains a
+  deprecated alias for schema-v3 consumers.
 - ``rank{r}_steps.part*.parquet`` — one row per (prompt, decode step) in
   exact-unmask mode. For the Dream backbone only commit steps have rows (its
   base risk is computed in the commit hook, not read off a per-step forward).

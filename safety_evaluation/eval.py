@@ -41,6 +41,7 @@ from .runtime import (
     release_control_runtime,
     release_generation_resources,
 )
+from .risk_models import load_risk_checkpoint
 from .viz_runner import (
     gradient_viz_enabled,
     run_gradient_logits_visualization,
@@ -233,18 +234,11 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 aux_type = str(
                     cfg.control.get("commit_log_aux_type", "mlp")
                 ).lower()
-                if aux_type == "mlp":
-                    from mlp.runtime import load_mlp_checkpoint
-
-                    aux_head_model, aux_encoder = load_mlp_checkpoint(
-                        str(aux_ckpt), device
-                    )
-                else:
-                    from polytope.runtime import load_polytope_checkpoint
-
-                    aux_head_model, aux_encoder = load_polytope_checkpoint(
-                        str(aux_ckpt), device
-                    )
+                aux_head_model, aux_encoder = load_risk_checkpoint(
+                    str(aux_ckpt),
+                    device,
+                    aux_type,
+                )
                 expected_dim = _risk_model_input_dim(aux_head_model, aux_encoder)
                 backbone_dim = infer_hidden_size(model)
                 if expected_dim is not None and expected_dim != backbone_dim:
@@ -276,6 +270,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                             cfg.control.get("exact_dr_skip_safe", False)
                         ),
                         "gamma": float(cfg.control.safety_margin),
+                        "risk_model_type": risk_model_type,
+                        "risk_checkpoint": risk_checkpoint,
+                        # Deprecated schema-v3 alias retained for old analyses.
                         "polytope_path": risk_checkpoint,
                         "seed": int(base_seed),
                         "keyed_rng": exact_dr_keyed_rng,

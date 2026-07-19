@@ -52,7 +52,7 @@ import torch.nn.functional as F
 from hydra import compose, initialize_config_dir
 
 from generate import _pool_features
-from polytope.runtime import load_polytope_checkpoint
+from safety_evaluation.risk_models import load_risk_checkpoint
 from utils.llada import load_llada_model_and_tokenizer
 
 MASK_ID = 126336
@@ -149,12 +149,8 @@ def main() -> None:
     model, tok = load_llada_model_and_tokenizer(cfg.model, device=dev)
     model.eval()
     ckpt = cfg.control.get("risk_checkpoint") or cfg.control.polytope_checkpoint
-    if str(cfg.control.get("risk_model_type", "polytope")).lower() == "mlp":
-        from mlp.runtime import load_mlp_checkpoint
-
-        poly, enc = load_mlp_checkpoint(str(ckpt), dev)
-    else:
-        poly, enc = load_polytope_checkpoint(str(ckpt), dev)
+    risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
+    poly, enc = load_risk_checkpoint(str(ckpt), dev, risk_model_type)
     nb = poly.num_time_bins
     margin = float(cfg.control.safety_margin)
     ew = model.get_input_embeddings().weight.detach()

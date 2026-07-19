@@ -1,0 +1,8 @@
+defaults:
+  - dream
+  - _self_
+
+# Paper-deployed Dream risk head.
+control:
+  risk_model_type: linear
+  risk_checkpoint: output/linear_head_dream/time_dependent_linear_best.pt

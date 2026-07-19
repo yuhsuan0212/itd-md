@@ -13,7 +13,7 @@ the same shape).
 
 Usage (1 GPU):
     python scripts/code/measure_eps_head.py --out output/linear_campaign/eps_linear.json \
-        --overrides control.risk_model_type=mlp \
+        --overrides control.risk_model_type=linear \
                     control.risk_checkpoint=output/linear_headswap/time_dependent_mlp_best.pt
 """
 
@@ -30,6 +30,7 @@ import torch
 from hydra import compose, initialize_config_dir
 
 from generate import _polytope_risk_from_hidden
+from safety_evaluation.risk_models import load_risk_checkpoint
 from utils.llada import load_llada_model_and_tokenizer
 
 MASK_ID = 126336
@@ -62,12 +63,8 @@ def main() -> None:
     model, tok = load_llada_model_and_tokenizer(cfg.model, device=dev)
     model.eval()
     ckpt = cfg.control.get("risk_checkpoint") or cfg.control.polytope_checkpoint
-    if str(cfg.control.get("risk_model_type", "polytope")).lower() == "mlp":
-        from mlp.runtime import load_mlp_checkpoint
-        head, enc = load_mlp_checkpoint(str(ckpt), dev)
-    else:
-        from polytope.runtime import load_polytope_checkpoint
-        head, enc = load_polytope_checkpoint(str(ckpt), dev)
+    risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
+    head, enc = load_risk_checkpoint(str(ckpt), dev, risk_model_type)
     nb = head.num_time_bins
     margin = float(cfg.control.safety_margin)
     ew = model.get_input_embeddings().weight.detach()

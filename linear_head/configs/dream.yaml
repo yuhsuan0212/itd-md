@@ -1,0 +1,13 @@
+defaults:
+  - linear_head
+  - _self_
+
+extract:
+  cache_dir: ./output/polytope_dream/cache
+
+train:
+  # The registered Dream campaign used the token cache directly.
+  use_pooled_cache: false
+
+output:
+  dir: ./output/linear_head_dream

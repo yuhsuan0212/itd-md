@@ -10,6 +10,14 @@ basis 4.6209 s/prompt, Dream basis 4.7274 s/prompt. The linear head is
 `mlp.hidden_sizes=[]`, no encoder, per-rho-bin thresholds, val AUROC 0.978,
 trained on the rebuilt pooled cache `output/polytope_rebuild/cache`).
 
+**Post-campaign code organization (2026-07-19).** The paths and checkpoint
+names below are retained as historical provenance. The deployed architecture
+is now first-class at `linear_head.model::TimeDependentLinearRisk`, trained via
+`python main.py linear`; `risk_model_type=linear` loads both the new checkpoint
+schema and these original `model_family=mlp, hidden_sizes=[]` artifacts without
+weight conversion. The generic safety-eval config remains polytope-first for
+backwards compatibility.
+
 **Origin**: the head-swap ablation (supp F.1; `output/headswap/`) found the
 logistic-linear risk head at REDACT/ITD-exact K=4 eta→inf reaches 5.80% s-nlp vs
 the polytope's 10.35% at equal cost and flat coherence. This campaign validates

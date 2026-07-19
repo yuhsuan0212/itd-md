@@ -43,7 +43,7 @@ export RUN_TS_DATE="${RUN_TS_DATE:-$(date +%Y-%m-%d)}"
 export RUN_TS_TIME="${RUN_TS_TIME:-$(date +%H-%M-%S)}"
 SWEEP_ROOT="${SWEEP_BASE:-output/sweeps}/${RUN_TS_DATE}_${RUN_TS_TIME}_linear_campaign"
 
-LINHEAD="control.risk_model_type=mlp control.risk_checkpoint=output/linear_headswap/time_dependent_mlp_best.pt"
+LINHEAD="control.risk_model_type=linear control.risk_checkpoint=output/linear_headswap/time_dependent_mlp_best.pt"
 
 HEAD_NODE="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)"
 HEAD_IP="$(srun --nodes=1 --ntasks=1 -w "$HEAD_NODE" hostname --ip-address | awk '{print $1}')"

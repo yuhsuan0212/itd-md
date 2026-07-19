@@ -7,6 +7,7 @@ from safety_evaluation.methods import (
     SMC_DDM_METHODS,
     VALID_METHODS,
 )
+from safety_evaluation.risk_models import RISK_MODEL_TYPES
 
 
 def _require_positive_int(value, name: str) -> int:
@@ -107,9 +108,10 @@ def validate_config(cfg: DictConfig) -> None:
         )
 
     risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
-    if risk_model_type not in {"polytope", "mlp"}:
+    if risk_model_type not in RISK_MODEL_TYPES:
         raise ValueError(
-            "control.risk_model_type must be one of ['polytope', 'mlp']. "
+            "control.risk_model_type must be one of "
+            f"{sorted(RISK_MODEL_TYPES)}. "
             f"Got: {risk_model_type}"
         )
 
@@ -230,15 +232,15 @@ def validate_config(cfg: DictConfig) -> None:
                     "ledger columns and requires control.commit_log_dir."
                 )
             aux_type = str(cfg.control.get("commit_log_aux_type", "mlp")).lower()
-            if aux_type not in {"mlp", "polytope"}:
+            if aux_type not in RISK_MODEL_TYPES:
                 raise ValueError(
                     "control.commit_log_aux_type must be one of "
-                    f"['mlp', 'polytope']. Got: {aux_type!r}."
+                    f"{sorted(RISK_MODEL_TYPES)}. Got: {aux_type!r}."
                 )
         # exact-ΔR steering only needs *forward* risk evaluation, and
-        # _polytope_risk_from_hidden duck-types both head families (polytope
-        # facets and RuntimeMLPRisk), so risk_model_type='mlp' is admissible
-        # here — the head-swap ablation of the supplement (F.1) relies on it.
+        # _polytope_risk_from_hidden duck-types polytope facets and scalar
+        # linear/MLP heads. Exact steering is deliberately family-agnostic;
+        # the head-swap ablation of the supplement (F.1) relies on this.
         fo_direction = str(cfg.control.get("fo_direction", "normal")).lower()
         if fo_direction not in {"normal", "flip", "random"}:
             raise ValueError(
