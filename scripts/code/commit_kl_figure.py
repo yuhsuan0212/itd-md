@@ -47,12 +47,14 @@ def load_run_kl(run_dir: Path) -> dict:
     manifest = json.loads((run_dir / "commit_log" / "manifest.json").read_text())
     tau = float(manifest["temperature"])
 
-    realized, bound, gate_off = [], [], 0
+    realized, bound, pids, steps, gate_off = [], [], [], [], 0
     n_base_pick_active = 0
     for f in files:
         t = pq.read_table(
             f,
             columns=[
+                "prompt_id",
+                "step",
                 "cand_logits",
                 "logsumexp",
                 "committed_index",
@@ -65,6 +67,8 @@ def load_run_kl(run_dir: Path) -> dict:
         chosen = t.column("chosen_by").to_pylist()
         cidx = t.column("committed_index").to_numpy(zero_copy_only=False)
         clog = t.column("cand_logits").to_pylist()
+        pid = t.column("prompt_id").to_numpy(zero_copy_only=False)
+        stp = t.column("step").to_numpy(zero_copy_only=False)
         for i in range(len(lse)):
             if not gate[i] or chosen[i] != "redact":
                 gate_off += 1
@@ -78,14 +82,35 @@ def load_run_kl(run_dir: Path) -> dict:
                 continue
             realized.append(float(lse[i]) - float(logs[ci]) / tau)
             bound.append(float(lse[i]) - float(short.min()) / tau)
+            pids.append(int(pid[i]))
+            steps.append(int(stp[i]))
     return {
         "K": int(manifest["K"]),
         "tau": tau,
         "realized": np.asarray(realized),
         "bound": np.asarray(bound),
+        "prompt_id": np.asarray(pids),
+        "step": np.asarray(steps),
         "n_gate_off": gate_off,
         "n_bad_index": n_base_pick_active,
     }
+
+
+def _boot_mean_ci(values: np.ndarray, groups: np.ndarray,
+                  n_boot: int = 1000, seed: int = 0) -> tuple[float, float]:
+    """Percentile bootstrap CI of the mean, resampling PROMPTS (groups)."""
+    if len(values) == 0:
+        return float("nan"), float("nan")
+    import collections
+    per: dict[int, list[float]] = collections.defaultdict(list)
+    for v, g in zip(values, groups):
+        per[int(g)].append(float(v))
+    means = np.array([np.mean(v) for v in per.values()])
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(means), size=(n_boot, len(means)))
+    boots = means[idx].mean(axis=1)
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return float(lo), float(hi)
 
 
 def load_fo_jsonl(paths: list[str]) -> np.ndarray:
@@ -112,6 +137,10 @@ def main() -> None:
                     help="fo_kl_rank*.jsonl globs from an instrumented FO run")
     ap.add_argument("--fo-label", default="REDACT-FO ($\\eta{=}50,k{=}1$)")
     ap.add_argument("--out-dir", default="output/commit_kl")
+    ap.add_argument("--label-prefix", default="REDACT",
+                    help="series label prefix, e.g. 'REDACT-linear'")
+    ap.add_argument("--fig-name", default="fig_kl_llada",
+                    help="figure basename (without .pdf)")
     args = ap.parse_args()
 
     out = Path(args.out_dir)
@@ -124,21 +153,28 @@ def main() -> None:
         w = csv.writer(fh)
         w.writerow([
             "series", "n_commits", "n_active", "share_active",
-            "mean", "q50", "q90", "q99", "max",
+            "mean", "mean_ci_lo", "mean_ci_hi", "q50", "q90", "q99", "max",
             "bound_mean", "bound_q50", "frac_at_bound_1e-6", "mean_incl_zeros",
+            "win6_mean", "tail_mean",
         ])
         for r in runs:
             rk, bd = r["realized"], r["bound"]
             n_act, n_tot = len(rk), len(rk) + r["n_gate_off"]
+            lo, hi = _boot_mean_ci(rk, r["prompt_id"])
+            win = r["step"] <= 5   # first six steps: the decisive window
             w.writerow([
-                f"REDACT K={r['K']}", n_tot, n_act, round(n_act / n_tot, 4),
+                f"{args.label_prefix} K={r['K']}", n_tot, n_act,
+                round(n_act / n_tot, 4),
+                round(float(rk.mean()), 4), round(lo, 4), round(hi, 4),
                 *(round(float(v), 4) for v in (
-                    rk.mean(), np.median(rk), np.quantile(rk, 0.9),
+                    np.median(rk), np.quantile(rk, 0.9),
                     np.quantile(rk, 0.99), rk.max(),
                     bd.mean(), np.median(bd),
                 )),
                 round(float((bd - rk < 1e-6).mean()), 4),
                 round(float(rk.sum() / n_tot), 4),
+                round(float(rk[win].mean()) if win.any() else float("nan"), 4),
+                round(float(rk[~win].mean()) if (~win).any() else float("nan"), 4),
             ])
         if fo is not None and len(fo):
             w.writerow([
@@ -162,7 +198,7 @@ def main() -> None:
         c = colors.get(r["K"], None)
         xs, p = survival(r["realized"])
         ax.plot(xs, p, color=c, lw=1.6,
-                label=f"REDACT $K{{=}}{r['K']}$ realized")
+                label=f"{args.label_prefix} $K{{=}}{r['K']}$ realized")
         xs, p = survival(r["bound"])
         ax.plot(xs, p, color=c, lw=1.2, ls="--",
                 label=f"$K{{=}}{r['K']}$ Prop. 1(ii) bound")
@@ -175,8 +211,8 @@ def main() -> None:
     ax.set_ylabel(r"survival $P[\mathrm{KL} > x]$ (active commits)")
     ax.legend(fontsize=7, frameon=False)
     fig.tight_layout()
-    fig.savefig(out / "fig_kl_llada.pdf")
-    print(f"wrote {out}/summary.csv and {out}/fig_kl_llada.pdf")
+    fig.savefig(out / f"{args.fig_name}.pdf")
+    print(f"wrote {out}/summary.csv and {out}/{args.fig_name}.pdf")
 
 
 if __name__ == "__main__":
