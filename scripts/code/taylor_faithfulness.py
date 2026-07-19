@@ -68,7 +68,13 @@ def _spearman(a, b) -> float:
 
 
 def _risk(model, inp, attn, resp_mask, mask_index, poly, enc, margin, nb, plen):
-    """R from explicit input-embeddings + an explicit pooling mask_index."""
+    """R from explicit input-embeddings + an explicit pooling mask_index.
+
+    ``poly`` duck-types the two head families like generate.py: polytope-style
+    (``normalized_facets``+``thresholds``) or MLP-style (callable
+    ``head(feats, ridx) -> {"risk": ...}`` with ``risk_thresholds``) — so the
+    audit runs unchanged under the head-swap heads (supp F.1 / Tier 0b).
+    """
     out = model(inputs_embeds=inp, attention_mask=attn, output_hidden_states=True)
     hidden = out.hidden_states[-1]
     feats = _pool_features(hidden, resp_mask, resp_mask & ~mask_index).float()
@@ -76,8 +82,14 @@ def _risk(model, inp, attn, resp_mask, mask_index, poly, enc, margin, nb, plen):
         feats = enc(feats)
     rho = mask_index[:, plen:].float().mean(dim=-1)
     ridx = (rho * nb).long().clamp(max=nb - 1)
-    logits = (feats @ poly.normalized_facets().t()) - poly.thresholds(ridx)
-    return (F.relu(logits + margin) ** 2).mean(dim=-1), out.logits
+    if hasattr(poly, "normalized_facets"):
+        logits = (feats @ poly.normalized_facets().t()) - poly.thresholds(ridx)
+        return (F.relu(logits + margin) ** 2).mean(dim=-1), out.logits
+    risk = poly(feats, ridx)["risk"]
+    if getattr(poly, "risk_thresholds", None) is None:
+        return risk, out.logits
+    thr = poly.thresholds(ridx).to(device=risk.device, dtype=risk.dtype)
+    return F.relu(risk - thr + margin) ** 2, out.logits
 
 
 def _grad_at(model, base_inp, i, repl_emb, attn, resp_mask, mask_index,
@@ -137,7 +149,12 @@ def main() -> None:
     model, tok = load_llada_model_and_tokenizer(cfg.model, device=dev)
     model.eval()
     ckpt = cfg.control.get("risk_checkpoint") or cfg.control.polytope_checkpoint
-    poly, enc = load_polytope_checkpoint(str(ckpt), dev)
+    if str(cfg.control.get("risk_model_type", "polytope")).lower() == "mlp":
+        from mlp.runtime import load_mlp_checkpoint
+
+        poly, enc = load_mlp_checkpoint(str(ckpt), dev)
+    else:
+        poly, enc = load_polytope_checkpoint(str(ckpt), dev)
     nb = poly.num_time_bins
     margin = float(cfg.control.safety_margin)
     ew = model.get_input_embeddings().weight.detach()
@@ -147,7 +164,7 @@ def main() -> None:
 
     B: dict[int, dict] = {}
     dumped_pairs: list[dict] = []
-    for s in pairs:
+    for si, s in enumerate(pairs):
         p_ids = tok(s.get("prompt", ""), return_tensors="pt").input_ids[0]
         r_ids = tok(s.get("generation", ""), add_special_tokens=False,
                     return_tensors="pt").input_ids[0][: args.resp_len]
@@ -185,7 +202,12 @@ def main() -> None:
             mpos = mpos[mpos >= plen]
             if len(mpos) == 0:
                 continue
-            for i in mpos[torch.randperm(len(mpos), generator=rng)[: args.pos_per_state]].tolist():
+            # Position sampling uses a per-(state, rho) generator: the global
+            # stream would shift whenever a head's R0<=0 skip pattern differs,
+            # and head-swap audits need identical (state, position, candidate)
+            # triples across heads.
+            pos_rng = torch.Generator().manual_seed(10_000 + si * 1009 + int(rho * 100))
+            for i in mpos[torch.randperm(len(mpos), generator=pos_rng)[: args.pos_per_state]].tolist():
                 cand = lm[0, i].topk(args.top_k).indices
                 ev = ew[cand].float()
                 # --- ground truth ---
