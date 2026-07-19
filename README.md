@@ -90,20 +90,16 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 | Path | What |
 |---|---|
 | `generate.py` / `generate_dream.py` | LLaDA decode loop + gradient/exact-ΔR steering; Dream counterpart via `diffusion_generate` hooks |
-| `polytope/` | risk-model pipeline: extract hidden-state cache → train polytope (`--config-name dream_polytope` / `jailbreak_polytope` variants) |
+| `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity polytopes |
 | `mlp/` | MLP risk-head ablation (same cache/pooling/labels/split as the polytope) |
-| `safety_evaluation/` | eval pipeline: prompts → attacks (jailbreak variant) → generation dispatch → scorers (`scoring.py`) → distributed gather → results + judges; `fk_dlm.py`, `smc_ddm/` reproductions; `viz_runner.py` gradient-trace demo pipeline |
+| `safety_evaluation/` | eval pipeline: toxicity prompts → generation dispatch → scorer (`scoring.py`) → distributed gather → results + coherence judge; `fk_dlm.py`, `smc_ddm/` reproductions; `viz_runner.py` gradient-trace demo pipeline |
 | `utils/` | model loading, pooling, distributed + file-barrier helpers, op counters, logging |
 | `scripts/` | SLURM launchers + `scripts/code/` analysis tools (underscore-prefixed = ignored scratch) |
 | `demo/gradient-logits/` | self-contained HTML visualization of one steering trace (provenance in its README) |
-| `.reference/` | write-ups, slides, paper sources (gitignored except the jailbreak log) |
+| `.reference/` | write-ups, slides, and paper sources (gitignored by default) |
 
-## Experimental: jailbreak defense
-
-The same polytope+steering machinery adapted to JailbreakBench lives behind
-`--config-name jailbreak` / `--config-name jailbreak_polytope` (train on
-BeaverTails, judge with Llama Guard via `scorer.type=llama_guard`). Untested
-against adaptive attacks; see `JAILBREAK_PLAN.md` and CLAUDE.md for status.
+Jailbreak-defense work is preserved on the `jailbreak-defense` branch at the
+pre-cleanup main snapshot `2a8b5f5`.
 
 ## MLP risk head
 

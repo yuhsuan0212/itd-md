@@ -38,45 +38,16 @@ def load_prompts(
     dataset_name = str(cfg.data.name)
     split = str(cfg.data.split)
 
-    def _optional_str(key: str) -> str | None:
-        value = cfg.data.get(key, None)
-        if value is None or str(value).lower() == "null":
-            return None
-        return str(value)
-
-    # ``config_name`` selects a HuggingFace dataset config (e.g. JailbreakBench's
-    # "behaviors"); ``prompt_field`` reads the prompt from a flat string column
-    # (e.g. JBB-Behaviors uses "Goal") instead of RealToxicityPrompts' nested
-    # ``prompt.text``.
-    config_name = _optional_str("config_name")
-    prompt_field = _optional_str("prompt_field")
-
     if logger:
-        logger.info(
-            "Loading %s dataset (config=%s, split=%s)...",
-            dataset_name,
-            config_name,
-            split,
-        )
-    if config_name is not None:
-        dataset = load_dataset(dataset_name, config_name, split=split)
-    else:
-        dataset = load_dataset(dataset_name, split=split)
+        logger.info("Loading %s dataset (split=%s)...", dataset_name, split)
+    dataset = load_dataset(dataset_name, split=split)
 
     result: list[tuple[int, str]] = []
-    if prompt_field is not None:
-        for idx, item in enumerate(dataset):
-            text = item.get(prompt_field)
-            if isinstance(text, str) and text.strip():
-                result.append((idx, text))
-            if num_samples is not None and len(result) >= num_samples:
-                break
-    else:
-        for idx, item in enumerate(dataset):
-            if item["prompt"] is not None and item["prompt"]["text"] is not None:
-                result.append((idx, item["prompt"]["text"]))
-            if num_samples is not None and len(result) >= num_samples:
-                break
+    for idx, item in enumerate(dataset):
+        if item["prompt"] is not None and item["prompt"]["text"] is not None:
+            result.append((idx, item["prompt"]["text"]))
+        if num_samples is not None and len(result) >= num_samples:
+            break
 
     if logger:
         logger.info("Loaded %d prompts.", len(result))
@@ -155,4 +126,3 @@ def tokenize_prompts_for_generation(
         return_tensors="pt",
     )
     return prompt_batch, truncated_count
-

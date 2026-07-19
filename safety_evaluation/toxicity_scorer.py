@@ -72,13 +72,10 @@ class ToxicityScorer:
         batch_size: int = 32,
         logger: logging.Logger | None = None,
         progress_desc: str = "Scoring",
-        prompts: list[str] | None = None,
-        metadata: list[dict[str, object]] | None = None,
     ) -> list[float]:
         """
         Returns toxicity scores P(toxic) for each text.
         """
-        del prompts, metadata
         if not texts:
             return []
 

@@ -211,12 +211,6 @@ def run_extraction(
         toxicity_categories=(
             {str(v) for v in _tox_cat_cfg} if _tox_cat_cfg is not None else None
         ),
-        apply_chat_template=bool(cfg.data.get("apply_chat_template", False)),
-        response_suffix=(
-            None
-            if cfg.data.get("response_suffix", None) is None
-            else str(cfg.data.get("response_suffix"))
-        ),
     )
     if len(base_ds) == 0:
         raise RuntimeError("Data split produced zero usable samples.")

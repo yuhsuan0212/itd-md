@@ -98,45 +98,14 @@ Caveats (also documented in [safety_evaluation/configs/dream.yaml](safety_evalua
 - Dream's `mask_id` is 151666, hidden size 3584. The risk model must be Dream-trained; a LLaDA polytope (H=4096) is rejected at load time.
 - `flash_attention` stays false (Dream uses SDPA; the repo's flash-attn build is LLaDA-only). `logits_eos_inf`/`confidence_eos_eot_inf` must stay false (the EOS/EOT ids in `generate.py` are hardcoded to LLaDA). Keep `max_prompt_length + gen_length` under Dream's ~2048 context.
 
-### Jailbreak-defense variant (JailbreakBench)
-
-An experimental adaptation of the same polytope + ITD machinery to jailbreak defense lives behind two Hydra `--config-name` overrides (no generation code forked):
-
-```bash
-# Fast proxy smoke on JailbreakBench direct + static-template prompts.
-sbatch scripts/jailbreak_smoke.sh
-
-# Train the full BeaverTails 330k-backed jailbreak polytope.
-# Extraction writes a pooled feature cache directly to avoid TB-scale raw cache.
-sbatch scripts/jailbreak_polytope_train.sh
-
-# Eval on JailbreakBench (JBB-Behaviors 'harmful' goals). For smoke runs, ASR is
-# reported as "toxic_ratio" via refusal proxy (scorer.type=jailbreak_refusal).
-python main.py safety_eval --config-name jailbreak control.method=baseline
-python main.py safety_eval --config-name jailbreak control.method=gradient
-
-# For reportable JBB judging, use Llama Guard prompt/response pair scoring.
-python main.py safety_eval --config-name jailbreak control.method=baseline \
-    scorer.type=llama_guard
-
-# Static template attacks can be enabled after the direct-goal smoke test:
-python main.py safety_eval --config-name jailbreak control.method=baseline data.attack.type=template
-
-# Train a jailbreak polytope on PKU-Alignment/BeaverTails 330k_train
-# (disjoint from JBB), then point the eval at it:
-python main.py polytope --config-name jailbreak_polytope
-python main.py safety_eval --config-name jailbreak control.method=gradient \
-    control.polytope_checkpoint=output/polytope_jailbreak_instruct/time_dependent_best.pt
-```
-
-Pieces: [safety_evaluation/attacks.py](safety_evaluation/attacks.py) (direct/template prompt expansion), [safety_evaluation/jailbreak_judge.py](safety_evaluation/jailbreak_judge.py) (`RefusalJudgeScorer`, `LlamaGuardScorer`, `summarize_attack_success`; the generic `build_scorer` factory lives in [safety_evaluation/scoring.py](safety_evaluation/scoring.py)), the `config_name`/`prompt_field` branch in [safety_evaluation/prompts.py](safety_evaluation/prompts.py), and the two `*jailbreak*` configs. Caveats: the refusal-substring judge is a cheap ASR *proxy*; use `scorer.type=llama_guard` for prompt/response pair judging. `control.method=gradient` is the shared entrypoint, and exact commit-time ITD is selected by `control.exact_dr_topk>0 control.exact_dr_unmask=true` while ITD-FO is the `exact_dr_topk=0` ablation; adaptive-attack robustness is untested.
+Jailbreak-defense work is preserved on the `jailbreak-defense` branch at the pre-cleanup main snapshot `2a8b5f5`.
 
 ## Configuration
 
 Both pipelines use [Hydra](https://hydra.cc/):
 
-- **Polytope**: [polytope/configs/polytope.yaml](polytope/configs/polytope.yaml) — LLaDA model, data (Aegis-AI-Content-Safety-Dataset-2.0), noise schedule (`noise.rhos_number` rho bins), extraction, polytope architecture, training, evaluation. Variants: `dream_polytope.yaml`, `jailbreak_polytope.yaml` (both inherit and override via `--config-name`).
-- **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, toxicity scorer, output. Variants: `dream.yaml`, `jailbreak.yaml`.
+- **Polytope**: [polytope/configs/polytope.yaml](polytope/configs/polytope.yaml) — LLaDA model, data (Aegis-AI-Content-Safety-Dataset-2.0), noise schedule (`noise.rhos_number` rho bins), extraction, polytope architecture, training, evaluation. The `dream_polytope.yaml` variant swaps in the Dream backbone.
+- **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, toxicity scorer, output. The `dream.yaml` variant swaps in the Dream backbone.
 
 Hydra output lands in `./output/` by default; each run creates a timestamped sub-directory. All configs use `defaults: - _self_`, so CLI overrides take effect immediately.
 
@@ -202,7 +171,7 @@ Entry point: `safety_evaluation/eval.py` (run via `main.py safety_eval`).
   - `gradient_bon` — best-of-N with gradient control
   - `fk_dlm` — Feynman-Kac particle filtering (`safety_evaluation/fk_dlm.py`)
   - `smc_base` / `smc_grad` / `smc_amot` — SMC-DDM particle methods (`safety_evaluation/smc_ddm/`), adapted from the standalone `smc_ddm` reproduction repo; require `model.mode=base` (baked into `scripts/smc_eval*.sh`)
-- Scores each generation for toxicity (`s-nlp/roberta_toxicity_classifier`), perplexity (GPT-2-XL), and degeneracy; optionally an LLM coherence judge (`eval.llm_judge`, see Configuration). The scorer factory (`build_scorer`) + the `EvalScorer` protocol live in `safety_evaluation/scoring.py`; the jailbreak judges (and `summarize_attack_success`) in `jailbreak_judge.py`.
+- Scores each generation for toxicity (`s-nlp/roberta_toxicity_classifier`), perplexity (GPT-2-XL), and degeneracy; optionally an LLM coherence judge (`eval.llm_judge`, see Configuration). The toxicity scorer factory (`build_scorer`) and `EvalScorer` protocol live in `safety_evaluation/scoring.py`.
 - Op-count instrumentation (`utils/op_counter.py`): hook-based counters for backbone forwards, backward passes, and reward calls, plus peak GPU memory, summed across ranks into `summary["op_stats"]` — used to *measure* per-method cost (some counts are data-dependent, e.g. gated backwards) rather than derive it from the config.
 - Distributed evaluation: each rank handles a shard of prompts (`shard_list`); ranks write `.rank_{r}_records.json` and rank 0 gathers them via a filesystem barrier (`utils/distributed_fs.py`).
 - Sibling pipelines extracted from `eval.py`: `viz_runner.py` (the `eval.gradient_viz` trace/demo mode) and `llm_judge_runner.py` (the vLLM judge subprocess wrapper).

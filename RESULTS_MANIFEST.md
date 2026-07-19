@@ -101,7 +101,6 @@ re-pick RNG). Feeds the B4 keyed counterfactual; paper assets in
 |---|---|
 | LLaDA polytope (H=4096, 2026-06-04) | `output/polytope/{time_dependent,time_independent}_{best,last}.pt` + `output/polytope/cache/` |
 | Dream polytope (H=3584) | `output/polytope_dream/` |
-| Jailbreak polytopes (experimental, not in paper) | `output/polytope_jailbreak_instruct/`, `output/polytope_jb_*` |
 
 ## Ancillary experiment: gen-length-64 replication
 
@@ -116,9 +115,8 @@ re-pick RNG). Feeds the B4 keyed counterfactual; paper assets in
   variants; the paper's REDACT numbers come from `sweeps/…_exactdr`, not here.
   Keep `topk_eta50_k1` (nucleus ablation) and the `_logspace` run (0.1048,
   cross-check of the ∞ row).
-- `output/_smoke_*`, `output/_jb*`, `output/*_jobid.txt`, `output/_golden/`,
-  `output/jailbreak_*`, `output/_e2e*`, `output/_gemma_smoke`, `output/_kltr_smoke` —
-  smoke debris and in-flight jailbreak work; not paper assets.
+- `output/_smoke_*`, `output/*_jobid.txt`, `output/_golden/`, `output/_e2e*`,
+  `output/_gemma_smoke`, `output/_kltr_smoke` — smoke debris; not paper assets.
 
 ## Archival recommendation
 

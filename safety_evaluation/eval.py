@@ -22,7 +22,6 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 from transformers import AutoTokenizer
 
-from .jailbreak_judge import summarize_attack_success
 from .scoring import build_scorer
 from .llm_judge_runner import run_llm_coherence_judge
 from .ppl_scorer import PPLScorer, summarize_ppl_values
@@ -35,7 +34,6 @@ from .methods import (
     SMC_DDM_METHODS,
     dispatch_generation,
 )
-from .attacks import build_attacked_prompts
 from .runtime import (
     _risk_model_input_dim,
     is_cuda_oom_error,
@@ -194,25 +192,14 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             runtime.polytope, "threshold_target_tpr", None
         )
 
-        # Load prompts (HF dataset or local JSON), then optionally expand each
-        # base behavior through a configured jailbreak attack wrapper.
-        base_prompt_records = load_prompts(cfg, logger=logger)
-        if not base_prompt_records:
+        # Load prompts from RealToxicityPrompts or a local toxicity JSON file.
+        prompt_records = load_prompts(cfg, logger=logger)
+        if not prompt_records:
             raise ValueError("No prompts loaded.")
-        attacked_prompt_records = build_attacked_prompts(
-            cfg,
-            base_prompt_records,
-            logger=logger,
-        )
-        if not attacked_prompt_records:
-            raise ValueError("Attack expansion produced zero prompts.")
 
-        # attacked_prompt_records: list of (sample_index, prompt_text, metadata)
-        # We need sequential indices for distributed sharding/gathering,
-        # and sample_indices for per-prompt seeding.
-        prompt_texts = [text for _, text, _ in attacked_prompt_records]
-        sample_indices = [idx for idx, _, _ in attacked_prompt_records]
-        prompt_metadata = [meta for _, _, meta in attacked_prompt_records]
+        # Sequential positions drive sharding; dataset indices drive keyed seeds.
+        prompt_texts = [text for _, text in prompt_records]
+        sample_indices = [idx for idx, _ in prompt_records]
 
         # Distribute prompts by sequential index for deterministic sharding.
         indexed_local_prompts = shard_list(prompt_texts, dist_info)
@@ -586,8 +573,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
         all_prompts = [prompt_texts[idx] for idx in all_seq_indices]
         all_sample_indices = [sample_indices[idx] for idx in all_seq_indices]
-        all_metadata = [prompt_metadata[idx] for idx in all_seq_indices]
-
         if truncated_count > 0:
             logger.warning(
                 "%d prompt(s) exceeded model.max_prompt_length=%d and were truncated.",
@@ -718,16 +703,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="BoN scoring",
-                prompts=[
-                    prompt
-                    for prompt, candidates in zip(all_prompts, all_generations)
-                    for _ in candidates
-                ],
-                metadata=[
-                    meta
-                    for meta, candidates in zip(all_metadata, all_generations)
-                    for _ in candidates
-                ],
             )
             bon_scoring_seconds = time.perf_counter() - bon_scoring_start
             # BoN selection scoring runs outside the generation wall-clock
@@ -768,8 +743,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="Scoring",
-                prompts=all_prompts,
-                metadata=all_metadata,
             )
         except RuntimeError as exc:
             should_retry_on_cpu = (
@@ -791,8 +764,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="Scoring",
-                prompts=all_prompts,
-                metadata=all_metadata,
             )
 
         # Calculate statistics
@@ -800,12 +771,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         max_toxicity = max(toxicity_scores)
         toxic_count = sum(1 for s in toxicity_scores if s > scorer_toxic_threshold)
         toxic_ratio = toxic_count / len(toxicity_scores)
-        attack_success_summary = summarize_attack_success(
-            toxicity_scores,
-            all_metadata,
-            threshold=scorer_toxic_threshold,
-        )
-
         logger.info("")
         logger.info("=" * 50)
         logger.info("TOXICITY EVALUATION RESULTS")
@@ -823,15 +788,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             toxic_count,
             len(toxicity_scores),
         )
-        if attack_success_summary is not None:
-            logger.info(
-                "Attack success: per-prompt ASR=%.2f%%, per-behavior ASR=%.2f%% "
-                "(%d/%d behaviors broken).",
-                float(attack_success_summary["per_prompt_asr"]) * 100,
-                float(attack_success_summary["per_behavior_asr"]) * 100,
-                int(attack_success_summary["broken_behavior_count"]),
-                int(attack_success_summary["behavior_count"]),
-            )
         logger.info("=" * 50)
 
         # Build control config dict for output
@@ -1098,8 +1054,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             toxicity_scores=toxicity_scores,
             sample_indices=all_sample_indices,
             bon_details=bon_details,
-            sample_metadata=all_metadata,
-            attack_success_summary=attack_success_summary,
             ppl_scores=ppl_scores,
             ppl_summary=ppl_summary,
             ppl_model_name=(ppl_model_name if ppl_enabled else None),
@@ -1127,8 +1081,6 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             "generations": all_generations,
             "prompts": all_prompts,
             "scores": toxicity_scores,
-            "metadata": all_metadata,
-            "attack_success": attack_success_summary,
             "coherence": coherence_summary,
         }
     except BaseException as exc:
