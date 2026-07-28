@@ -61,7 +61,7 @@ with the results** (or re-run with a `--json-out` added).
 | Commitment timing (deferral backfires) | `output/safety_evaluation/exact-unmask-eta1e7-K4-{defer,nodefer}` |
 | Op-count / cost table (supplement) | `output/opcount/{baseline,bon_n4,bon_n8,exact_K4,exact_K8,exactbon_n2_K4,fk_p8,itdfo_eta50_k3,…}` |
 | LLM-judge coherence scores | written into each run dir by `scripts/llm_judge.sh` / `scripts/code/llm_judge.py` |
-| Demo trace (`demo/gradient-logits/`) provenance | `output/gradient_viz/random20_sweep_20260604/` |
+| Demo traces (`demo/gradient-logits/`) provenance | REDACT-FO: `output/gradient_viz/random20_sweep_20260604/`; exact REDACT: `output/commit_log_prod/llada_redact_k4/commit_log/` |
 
 ## Theory-section commit ledgers (2026-07-04) — verified ✓
 
