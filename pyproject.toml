@@ -5,6 +5,9 @@ description = "Inference-Time Derisking in Masked Diffusion"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  # cairosvg renders figures with text as vector paths (AAAI: no Type 3/CID
+  # fonts in PDFs); consumed by analysis.commit_log.common.fig_to_outlined_pdf.
+  "cairosvg>=2.7",
   "datasets>=4.5.0",
   "hydra-core>=1.3.2",
   "matplotlib>=3.10.8",

@@ -432,6 +432,7 @@ def build_linear(linear_outdir: Path, poly_outdir: Path, kl_linear: Path,
     # overlay floor curve: strict all-risky rate vs k, both heads
     import matplotlib
     matplotlib.use("Agg")
+    matplotlib.rcParams["pdf.fonttype"] = 42  # AAAI: no Type 3 fonts
     import matplotlib.pyplot as plt
     fig, ax = plt.subplots(figsize=(4.6, 3.2))
     for key, label, color in (("linear", "linear head", "tab:blue"),
@@ -451,7 +452,8 @@ def build_linear(linear_outdir: Path, poly_outdir: Path, kl_linear: Path,
     ax.set_ylabel("P[all top-$k$ candidates risky] (active commits)")
     ax.legend(fontsize=7, frameon=False)
     fig.tight_layout()
-    fig.savefig(figdir / "fig_floor_vs_k_linear.pdf")
+    from .common import fig_to_outlined_pdf
+    (figdir / "fig_floor_vs_k_linear.pdf").write_bytes(fig_to_outlined_pdf(fig))
     pd.concat([
         pd.read_csv(outdirs[k] / "b2_floor_curve_redact_k8.csv").assign(head=k)
         for k in ("linear", "poly")
@@ -462,7 +464,8 @@ def build_linear(linear_outdir: Path, poly_outdir: Path, kl_linear: Path,
         LINEAR_MARKER,
         f"% job id: {job_id}; source CSVs under {linear_outdir} (+ {poly_outdir})",
         "% CAVEAT: TIE_EPS=0.044 is polytope-calibrated; the linear head's own",
-        "% bf16 floor is unmeasured. Risk-unit macros are in LINEAR risk units",
+        "% floor is measured separately (within-forward bit-exact; conservative",
+        "% max-based eps_lin = 2e-4). Risk-unit macros are in LINEAR risk units",
         "% (2-3x the polytope's scale) and are not cross-head comparable.",
     ]
     md: list[str] = [

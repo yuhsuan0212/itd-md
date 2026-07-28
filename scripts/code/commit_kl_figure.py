@@ -34,6 +34,10 @@ import json
 import os
 from pathlib import Path
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import numpy as np
 
 
@@ -190,6 +194,7 @@ def main() -> None:
     import matplotlib
 
     matplotlib.use("Agg")
+    matplotlib.rcParams["pdf.fonttype"] = 42  # AAAI: no Type 3 fonts
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(5.2, 3.4))
@@ -211,7 +216,8 @@ def main() -> None:
     ax.set_ylabel(r"survival $P[\mathrm{KL} > x]$ (active commits)")
     ax.legend(fontsize=7, frameon=False)
     fig.tight_layout()
-    fig.savefig(out / f"{args.fig_name}.pdf")
+    from analysis.commit_log.common import fig_to_outlined_pdf
+    (out / f"{args.fig_name}.pdf").write_bytes(fig_to_outlined_pdf(fig))
     print(f"wrote {out}/summary.csv and {out}/{args.fig_name}.pdf")
 
 

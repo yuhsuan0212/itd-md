@@ -13,7 +13,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import matplotlib
 import numpy as np
+
+# AAAI PDF requirements: no Type 3 fonts anywhere, including figures.
+# Matplotlib's default pdf.fonttype=3 violates this; 42 embeds TrueType.
+matplotlib.rcParams["pdf.fonttype"] = 42
 import pandas as pd
 
 TIE_EPS = 0.044
@@ -71,11 +76,45 @@ def write_csv(df: pd.DataFrame, outdir: Path, name: str) -> Path:
     return path
 
 
+def fig_to_outlined_pdf(fig) -> bytes:
+    """Render a figure with ALL text converted to vector paths.
+
+    AAAI forbids Type 3 fonts and CID/Identity-H encodings even inside
+    figures; matplotlib's pdf backend emits one or the other (fonttype 3 or
+    42). Routing through SVG with svg.fonttype='path' (matplotlib outlines
+    the glyphs itself) and converting via cairosvg yields a PDF 1.5 with no
+    font objects at all — outlines are explicitly sanctioned.
+    """
+    import io
+
+    import cairosvg
+
+    def render(dpi=None):
+        with matplotlib.rc_context({"svg.fonttype": "path"}):
+            buf = io.BytesIO()
+            fig.savefig(buf, format="svg", dpi=dpi)
+        return cairosvg.svg2pdf(bytestring=buf.getvalue())
+
+    try:
+        return render()
+    except ValueError:
+        # cairosvg caps <use> references at 100k; dense marker clouds (e.g.
+        # the 2.2M-point b3 scatters) blow past it. Rasterize the heavy
+        # artists (embedded PNG — allowed) and keep text/axes as paths.
+        for ax in fig.get_axes():
+            for coll in ax.collections:
+                coll.set_rasterized(True)
+            for ln in ax.get_lines():
+                if len(ln.get_xdata()) > 5000:
+                    ln.set_rasterized(True)
+        return render(dpi=200)
+
+
 def savefig(fig, outdir: Path, name: str) -> Path:
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / f"{name}.pdf"
     fig.tight_layout()
-    fig.savefig(path)
+    path.write_bytes(fig_to_outlined_pdf(fig))
     import matplotlib.pyplot as plt
 
     plt.close(fig)

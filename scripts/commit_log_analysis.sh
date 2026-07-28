@@ -39,7 +39,7 @@ python -m analysis.commit_log.driver \
     --observer-k8 "${PROD_ROOT}/llada_observer_k8" \
     --dream-redact-k8   "${PROD_ROOT}/dream_redact_k8" \
     --dream-observer-k8 "${PROD_ROOT}/dream_observer_k8" \
-    --faith-pairs output/faithfulness_pairs.json \
+    --faith-pairs output/linear_campaign/faith_pairs_polytope.json \
     --paper-assets "${ASSETS}" \
     --out "${OUT}" \
     "${EXTRA[@]}" \
