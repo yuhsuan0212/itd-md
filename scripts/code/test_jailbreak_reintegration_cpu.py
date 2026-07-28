@@ -13,11 +13,13 @@ from pathlib import Path
 
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
+import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from polytope import data as polytope_data  # noqa: E402
+from polytope.runtime import load_polytope_checkpoint  # noqa: E402
 from scripts.code.export_jailbreak_attack_cache import export_cache  # noqa: E402
 from safety_evaluation import attacks, prompts, scoring  # noqa: E402
 from safety_evaluation.jailbreak_judge import (  # noqa: E402
@@ -274,7 +276,15 @@ def test_attacks(root: Path) -> None:
                             "behavior_index": 9,
                             "attack_index": 1,
                         },
-                    }
+                    },
+                    {
+                        "sample_index": 100002,
+                        "attacked_prompt": "must be limited out",
+                        "metadata": {
+                            "behavior_index": 10,
+                            "attack_index": 2,
+                        },
+                    },
                 ]
             }
         ),
@@ -283,11 +293,12 @@ def test_attacks(root: Path) -> None:
     cache_cfg = OmegaConf.create(
         {
             "data": {
-                "num_samples": None,
+                "num_samples": 1,
                 "local_prompts": None,
                 "attack": {
                     "type": "cache",
                     "cache_path": str(cache_path),
+                    "num_records": None,
                     "cache_prompt_fields": ["attacked_prompt"],
                     "sample_index_stride": 10000,
                 },
@@ -401,6 +412,38 @@ def test_chat_template_training_data() -> None:
     assert dataset[0]["clean_input_ids"] == [10, 11, 20, 21]
     assert dataset[0]["response_mask"] == [0, 0, 1, 1]
     assert tokenizer.response_inputs == ["answer<eot>"]
+
+
+def test_real_jailbreak_checkpoint() -> None:
+    checkpoint = (
+        REPO_ROOT
+        / "output"
+        / "polytope_jb_f64_g2"
+        / "time_dependent_best.pt"
+    )
+    if not checkpoint.is_file():
+        raise AssertionError(
+            "Missing canonical jailbreak checkpoint required for acceptance: "
+            f"{checkpoint}"
+        )
+    head, encoder = load_polytope_checkpoint(
+        str(checkpoint),
+        torch.device("cpu"),
+    )
+    assert head.kind == "time_dependent"
+    assert head.hidden_dim == 4096
+    assert head.num_facets == 64
+    assert head.num_time_bins == 8
+    assert encoder is not None
+    assert encoder.linear.in_features == 4096
+    assert encoder.linear.out_features == 4096
+
+    with torch.inference_mode():
+        encoded = encoder(torch.zeros(8, 4096))
+        output = head(encoded, torch.arange(8, dtype=torch.long))
+    assert output["risk"].shape == (8,)
+    assert output["thresholds"].shape == (8, 64)
+    assert torch.isfinite(output["risk"]).all()
 
 
 def _write_output(
@@ -580,6 +623,7 @@ def main() -> None:
     test_gated_scorer_without_model()
     test_flat_prompt_loading()
     test_chat_template_training_data()
+    test_real_jailbreak_checkpoint()
     with tempfile.TemporaryDirectory(prefix="jailbreak-reintegration-") as tmp:
         root = Path(tmp)
         test_attacks(root)

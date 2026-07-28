@@ -299,7 +299,9 @@ def _load_cached_attack_prompts(
         ],
     )
     sample_index_stride = int(attack_cfg.get("sample_index_stride", 10000))
-    limit_cfg = attack_cfg.get("num_records", cfg.data.get("num_samples", None))
+    limit_cfg = attack_cfg.get("num_records", None)
+    if limit_cfg is None or str(limit_cfg).lower() == "null":
+        limit_cfg = cfg.data.get("num_samples", None)
     limit = (
         None
         if limit_cfg is None or str(limit_cfg).lower() == "null"

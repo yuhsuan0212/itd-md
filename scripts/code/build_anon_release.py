@@ -26,7 +26,11 @@ OUTPUT_DIR = REPO_ROOT / "output" / "anon_release"
 ARCHIVE_PATH = OUTPUT_DIR / "itd-md-anon.tar.gz"
 MANIFEST_PATH = OUTPUT_DIR / "manifest.txt"
 ARCHIVE_ROOT = "itd-md-anon"
-REMOVED_TOPIC = "jail" "break"
+FORBIDDEN_RELEASE_PATHS = {
+    "CLAUDE.md",
+    "JAILBREAK_PLAN.md",
+    ".reference/jailbreak_exp.md",
+}
 
 REPORT_SOURCES = (
     ".reference/linear_head_campaign.md",
@@ -160,9 +164,9 @@ def manifest_for(root: Path) -> list[str]:
 
 
 def verify_tree(root: Path, manifest: list[str], tokens: set[str]) -> None:
-    forbidden_paths = [path for path in manifest if REMOVED_TOPIC in path.lower()]
+    forbidden_paths = sorted(FORBIDDEN_RELEASE_PATHS.intersection(manifest))
     if forbidden_paths:
-        raise RuntimeError(f"Removed-topic paths remain in release: {forbidden_paths}")
+        raise RuntimeError(f"Private paths remain in release: {forbidden_paths}")
 
     leaks: dict[str, list[str]] = {}
     for path_text in manifest:
