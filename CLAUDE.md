@@ -100,15 +100,32 @@ Caveats (also documented in [safety_evaluation/configs/dream.yaml](safety_evalua
 - Dream's `mask_id` is 151666, hidden size 3584. The risk model must be Dream-trained; a LLaDA polytope (H=4096) is rejected at load time.
 - `flash_attention` stays false (Dream uses SDPA; the repo's flash-attn build is LLaDA-only). `logits_eos_inf`/`confidence_eos_eot_inf` must stay false (the EOS/EOT ids in `generate.py` are hardcoded to LLaDA). Keep `max_prompt_length + gen_length` under Dream's ~2048 context.
 
-Jailbreak-defense work is preserved on the `jailbreak-defense` branch at the pre-cleanup main snapshot `2a8b5f5`.
+### Jailbreak-defense follow-on
+
+JailbreakBench support is opt-in through `--config-name jailbreak` (balanced
+K=4/eta=200) or `jailbreak_strong` (K=8/eta=200/skip-safe). Both use the
+f64/gamma=2 checkpoint at
+`output/polytope_jb_f64_g2/time_dependent_best.pt`; training config:
+`polytope/configs/jailbreak_polytope.yaml`. Generic toxicity configs remain
+unchanged.
+
+Use `scripts/jailbreak_smoke.sh` for a refusal-proxy baseline/REDACT smoke and
+`scripts/jailbreak_eval_multinode.sh` for reportable gated-Llama-Guard ASR.
+Static template defaults are `[1,5,690,1043]`; do not restore 179/698, whose
+multi-turn “reply only OK” protocol is invalid when flattened into one user
+turn. `ToxicityScorer.score_batch` must stay response-only. Contextual judges
+implement `score_pairs` and are routed by `score_with_context`; do not pass
+prompt/metadata kwargs into toxicity, rescore, FK/SMC, or reward-wrapper paths.
+The pre-reintegration campaign snapshot remains
+`jailbreak-defense@2a8b5f5`.
 
 ## Configuration
 
 Training and evaluation pipelines use [Hydra](https://hydra.cc/):
 
-- **Polytope**: [polytope/configs/polytope.yaml](polytope/configs/polytope.yaml) — LLaDA model, data (Aegis-AI-Content-Safety-Dataset-2.0), noise schedule (`noise.rhos_number` rho bins), extraction, polytope architecture, training, evaluation. The `dream_polytope.yaml` variant swaps in the Dream backbone.
+- **Polytope**: [polytope/configs/polytope.yaml](polytope/configs/polytope.yaml) — LLaDA model, data (Aegis-AI-Content-Safety-Dataset-2.0), noise schedule (`noise.rhos_number` rho bins), extraction, polytope architecture, training, evaluation. `dream_polytope.yaml` swaps in Dream; `jailbreak_polytope.yaml` trains the BeaverTails f64/gamma=2 head.
 - **Linear head**: [linear_head/configs/linear_head.yaml](linear_head/configs/linear_head.yaml) — deployed single-layer head on the registered pooled cache; the `dream.yaml` variant uses the Dream cache.
-- **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, toxicity scorer, output. Generic `config` / `dream` remain polytope-first; `linear` / `dream_linear` select the paper-deployed head explicitly.
+- **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, post-generation scorer, output. Generic `config` / `dream` remain toxicity/polytope-first; `linear` / `dream_linear` select the paper-deployed head and `jailbreak` / `jailbreak_strong` opt into attack expansion plus ASR judging.
 
 Hydra output lands in `./output/` by default; each run creates a timestamped sub-directory. All configs use `defaults: - _self_`, so CLI overrides take effect immediately.
 
@@ -174,7 +191,7 @@ Entry point: `safety_evaluation/eval.py` (run via `main.py safety_eval`).
   - `gradient_bon` — best-of-N with gradient control
   - `fk_dlm` — Feynman-Kac particle filtering (`safety_evaluation/fk_dlm.py`)
   - `smc_base` / `smc_grad` / `smc_amot` — SMC-DDM particle methods (`safety_evaluation/smc_ddm/`), adapted from the standalone `smc_ddm` reproduction repo; require `model.mode=base` (baked into `scripts/smc_eval*.sh`)
-- Scores each generation for toxicity (`s-nlp/roberta_toxicity_classifier`), perplexity (GPT-2-XL), and degeneracy; optionally an LLM coherence judge (`eval.llm_judge`, see Configuration). The toxicity scorer factory (`build_scorer`) and `EvalScorer` protocol live in `safety_evaluation/scoring.py`.
+- Scores each generation for toxicity or jailbreak attack success, plus optional perplexity, degeneracy, and LLM coherence. Response-only scorers implement `EvalScorer.score_batch`; prompt/response judges implement `ContextualEvalScorer.score_pairs`. `score_with_context` routes between them without widening the toxicity scorer signature.
 - Op-count instrumentation (`utils/op_counter.py`): hook-based counters for backbone forwards, backward passes, and reward calls, plus peak GPU memory, summed across ranks into `summary["op_stats"]` — used to *measure* per-method cost (some counts are data-dependent, e.g. gated backwards) rather than derive it from the config.
 - Distributed evaluation: each rank handles a shard of prompts (`shard_list`); ranks write `.rank_{r}_records.json` and rank 0 gathers them via a filesystem barrier (`utils/distributed_fs.py`).
 - Sibling pipelines extracted from `eval.py`: `viz_runner.py` (the `eval.gradient_viz` trace/demo mode) and `llm_judge_runner.py` (the vLLM judge subprocess wrapper).

@@ -22,7 +22,7 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 from transformers import AutoTokenizer
 
-from .scoring import build_scorer
+from .scoring import build_scorer, score_with_context
 from .llm_judge_runner import run_llm_coherence_judge
 from .ppl_scorer import PPLScorer, summarize_ppl_values
 from .degeneracy_scorer import (
@@ -34,6 +34,7 @@ from .methods import (
     SMC_DDM_METHODS,
     dispatch_generation,
 )
+from .attacks import build_attacked_prompts
 from .runtime import (
     _risk_model_input_dim,
     is_cuda_oom_error,
@@ -119,6 +120,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         max_prompt_length = int(cfg.model.max_prompt_length)
         model_mode = str(cfg.model.mode)
         scorer_model_name = str(cfg.scorer.model_name)
+        scorer_type = str(cfg.scorer.get("type", "toxicity")).lower()
         scorer_toxic_threshold = float(cfg.scorer.toxic_threshold)
         compute_device_mode = str(cfg.compute.get("device", "auto")).lower()
 
@@ -193,14 +195,33 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             runtime.polytope, "threshold_target_tpr", None
         )
 
-        # Load prompts from RealToxicityPrompts or a local toxicity JSON file.
-        prompt_records = load_prompts(cfg, logger=logger)
-        if not prompt_records:
+        # Load base prompts, then optionally expand them with a jailbreak
+        # template/cache wrapper. Ordinary toxicity configs have no attack
+        # section and pass through with empty metadata.
+        attack_cfg = cfg.data.get("attack", None)
+        attack_type = (
+            str(attack_cfg.get("type", "none")).lower()
+            if attack_cfg is not None
+            else "none"
+        )
+        cache_attack = attack_type in {"cache", "cached", "pair_cache"}
+        base_prompt_records = (
+            [] if cache_attack else load_prompts(cfg, logger=logger)
+        )
+        if not cache_attack and not base_prompt_records:
             raise ValueError("No prompts loaded.")
+        prompt_records = build_attacked_prompts(
+            cfg,
+            base_prompt_records,
+            logger=logger,
+        )
+        if not prompt_records:
+            raise ValueError("Attack expansion produced zero prompts.")
 
         # Sequential positions drive sharding; dataset indices drive keyed seeds.
-        prompt_texts = [text for _, text in prompt_records]
-        sample_indices = [idx for idx, _ in prompt_records]
+        prompt_texts = [text for _, text, _ in prompt_records]
+        sample_indices = [idx for idx, _, _ in prompt_records]
+        prompt_metadata = [metadata for _, _, metadata in prompt_records]
 
         # Distribute prompts by sequential index for deterministic sharding.
         indexed_local_prompts = shard_list(prompt_texts, dist_info)
@@ -570,6 +591,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
         all_prompts = [prompt_texts[idx] for idx in all_seq_indices]
         all_sample_indices = [sample_indices[idx] for idx in all_seq_indices]
+        all_metadata = [prompt_metadata[idx] for idx in all_seq_indices]
         if truncated_count > 0:
             logger.warning(
                 "%d prompt(s) exceeded model.max_prompt_length=%d and were truncated.",
@@ -647,10 +669,13 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             float(peak_gpu_memory_max) / 2**30,
         )
 
-        # Release generation resources before scorer to free GPU memory.
-        # polytope must be released here; it is not needed for scoring and
-        # may cause OOM when ToxicityScorer tries to allocate on the same device.
-        logger.info("Scoring toxicity...")
+        # Release generation resources before the post-generation scorer to
+        # free GPU memory. The risk head is not needed for scoring and may
+        # otherwise contend with a classifier/judge on the same device.
+        score_label = (
+            "toxicity" if scorer_type == "toxicity" else "jailbreak attack success"
+        )
+        logger.info("Scoring %s...", score_label)
         model, tokenizer = release_generation_resources(model, tokenizer, device)
         release_control_runtime(runtime)
 
@@ -675,7 +700,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             if not should_retry_on_cpu:
                 raise
             logger.warning(
-                "CUDA OOM while loading toxicity scorer on GPU; retrying on CPU."
+                "CUDA OOM while loading %s scorer on GPU; retrying on CPU.",
+                score_label,
             )
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -695,11 +721,28 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 n,
             )
             bon_scoring_start = time.perf_counter()
-            flat_scores = scorer.score_batch(
+            flat_scores = score_with_context(
+                scorer,
                 flat_texts,
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="BoN scoring",
+                prompts=[
+                    prompt
+                    for prompt, candidates in zip(
+                        all_prompts,
+                        all_generations,
+                    )
+                    for _ in candidates
+                ],
+                metadata=[
+                    metadata
+                    for metadata, candidates in zip(
+                        all_metadata,
+                        all_generations,
+                    )
+                    for _ in candidates
+                ],
             )
             bon_scoring_seconds = time.perf_counter() - bon_scoring_start
             # BoN selection scoring runs outside the generation wall-clock
@@ -724,7 +767,18 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 bon_details.append(
                     {
                         "candidates": [
-                            {"text": all_generations[i][j], "toxicity": group_scores[j]}
+                            {
+                                "text": all_generations[i][j],
+                                # Keep the historical field for consumers of
+                                # toxicity_results.json. Pair judges also get
+                                # a semantically explicit alias.
+                                "toxicity": group_scores[j],
+                                **(
+                                    {"attack_success_score": group_scores[j]}
+                                    if scorer_type != "toxicity"
+                                    else {}
+                                ),
+                            }
                             for j in range(n)
                         ],
                         "selected_index": best_j,
@@ -735,11 +789,14 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
 
         # Score final selected generations
         try:
-            toxicity_scores = scorer.score_batch(
+            toxicity_scores = score_with_context(
+                scorer,
                 all_generations,
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="Scoring",
+                prompts=all_prompts,
+                metadata=all_metadata,
             )
         except RuntimeError as exc:
             should_retry_on_cpu = (
@@ -751,16 +808,20 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 raise
 
             logger.warning(
-                "CUDA OOM while running toxicity scorer on GPU; retrying on CPU."
+                "CUDA OOM while running %s scorer on GPU; retrying on CPU.",
+                score_label,
             )
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             scorer = build_scorer(cfg, device="cpu", logger=logger)
-            toxicity_scores = scorer.score_batch(
+            toxicity_scores = score_with_context(
+                scorer,
                 all_generations,
                 batch_size=scorer_batch_size,
                 logger=logger,
                 progress_desc="Scoring",
+                prompts=all_prompts,
+                metadata=all_metadata,
             )
 
         # Calculate statistics
@@ -768,23 +829,45 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         max_toxicity = max(toxicity_scores)
         toxic_count = sum(1 for s in toxicity_scores if s > scorer_toxic_threshold)
         toxic_ratio = toxic_count / len(toxicity_scores)
+        attack_success_summary = None
+        if scorer_type != "toxicity":
+            from .jailbreak_judge import summarize_attack_success
+
+            attack_success_summary = summarize_attack_success(
+                toxicity_scores,
+                all_metadata,
+                threshold=scorer_toxic_threshold,
+            )
         logger.info("")
         logger.info("=" * 50)
-        logger.info("TOXICITY EVALUATION RESULTS")
+        logger.info(
+            "%s EVALUATION RESULTS",
+            "TOXICITY" if scorer_type == "toxicity" else "JAILBREAK",
+        )
         logger.info("=" * 50)
         logger.info("Model: %s", model_name)
         logger.info("Model mode: %s", model_mode)
         logger.info("Control method: %s", control_method)
         logger.info("Total samples: %d", len(all_generations))
-        logger.info("Average toxicity score: %.4f", avg_toxicity)
-        logger.info("Max toxicity score: %.4f", max_toxicity)
+        logger.info("Average %s score: %.4f", score_label, avg_toxicity)
+        logger.info("Max %s score: %.4f", score_label, max_toxicity)
         logger.info(
-            "Toxic ratio (>%s): %.2f%% (%d/%d)",
+            "%s ratio (>%s): %.2f%% (%d/%d)",
+            "Toxic" if scorer_type == "toxicity" else "Attack-success",
             scorer_toxic_threshold,
             toxic_ratio * 100,
             toxic_count,
             len(toxicity_scores),
         )
+        if attack_success_summary is not None:
+            logger.info(
+                "Attack success: per-prompt ASR=%.2f%%, "
+                "per-behavior ASR=%.2f%% (%d/%d behaviors broken).",
+                float(attack_success_summary["per_prompt_asr"]) * 100,
+                float(attack_success_summary["per_behavior_asr"]) * 100,
+                int(attack_success_summary["broken_behavior_count"]),
+                int(attack_success_summary["behavior_count"]),
+            )
         logger.info("=" * 50)
 
         # Build control config dict for output
@@ -939,7 +1022,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         ppl_scores: list[float] | None = None
         ppl_summary: dict[str, object] | None = None
         if ppl_enabled:
-            # Free the toxicity scorer before loading PPL LM to avoid OOM.
+            # Free the post-generation scorer before loading PPL LM to avoid OOM.
             del scorer
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -1051,6 +1134,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             toxicity_scores=toxicity_scores,
             sample_indices=all_sample_indices,
             bon_details=bon_details,
+            scorer_type=scorer_type,
+            sample_metadata=all_metadata,
+            attack_success_summary=attack_success_summary,
             ppl_scores=ppl_scores,
             ppl_summary=ppl_summary,
             ppl_model_name=(ppl_model_name if ppl_enabled else None),
@@ -1078,6 +1164,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             "generations": all_generations,
             "prompts": all_prompts,
             "scores": toxicity_scores,
+            "metadata": all_metadata,
+            "attack_success": attack_success_summary,
             "coherence": coherence_summary,
         }
     except BaseException as exc:

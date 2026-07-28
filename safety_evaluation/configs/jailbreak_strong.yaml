@@ -1,0 +1,11 @@
+# Stronger jailbreak-defense operating point.  This improves the historical
+# 400-prompt result from 17.2% to 16.2% coherent harmful compliance and from
+# 20% to 17% behavior ASR, while increasing pure degeneracy from 4.8% to 7.5%.
+
+defaults:
+  - jailbreak
+  - _self_
+
+control:
+  exact_dr_topk: 8
+  exact_dr_skip_safe: true

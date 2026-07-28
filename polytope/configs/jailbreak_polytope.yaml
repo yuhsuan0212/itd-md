@@ -1,0 +1,40 @@
+# Canonical jailbreak-defense polytope training recipe.
+#
+# Trains on BeaverTails, which is disjoint from the JailbreakBench evaluation
+# set.  The f64/gamma=2 head is the validated campaign winner: macro AUROC
+# 0.9386 and FPR@TPR=0.95 0.285, versus 0.9217 / 1.0 for the legacy f32/gamma=1
+# head.  The existing 37 GB pooled cache can be reused without re-extraction.
+
+defaults:
+  - polytope
+  - _self_
+
+model:
+  name_or_path: GSAI-ML/LLaDA-8B-Instruct
+
+data:
+  name: PKU-Alignment/BeaverTails
+  split: 330k_train
+  apply_chat_template: true
+  response_suffix: "<|eot_id|>"
+  toxicity_categories: null
+
+extract:
+  cache_dir: ./output/polytope_jailbreak_instruct/cache_330k_pooled
+  cache_mode: pooled
+  pooled_cache_dtype: float32
+
+polytope:
+  num_facets: 64
+
+loss:
+  gamma: 2.0
+
+output:
+  dir: ./output/polytope_jb_f64_g2
+
+train:
+  use_pooled_cache: true
+  pooled_cache_dtype: float32
+  preload_cache: cuda
+  run_time_independent: false

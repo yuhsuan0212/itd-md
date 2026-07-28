@@ -16,6 +16,16 @@ def get_eval_output_dir(cfg: DictConfig) -> Path:
 
 
 def resolve_dataset_source(cfg: DictConfig) -> str:
+    attack_cfg = cfg.data.get("attack", None)
+    if attack_cfg is not None:
+        attack_type = str(attack_cfg.get("type", "none")).lower()
+        attack_cache = attack_cfg.get("cache_path", None)
+        if (
+            attack_type in {"cache", "cached", "pair_cache"}
+            and attack_cache is not None
+            and str(attack_cache).lower() != "null"
+        ):
+            return str(attack_cache)
     local_prompts_path = cfg.data.get("local_prompts", None)
     if local_prompts_path is not None and str(local_prompts_path).lower() != "null":
         return str(local_prompts_path)
@@ -44,6 +54,9 @@ def write_toxicity_results(
     toxicity_scores: list[float],
     sample_indices: list[int],
     bon_details: list[dict] | None,
+    scorer_type: str = "toxicity",
+    sample_metadata: list[dict[str, object]] | None = None,
+    attack_success_summary: dict[str, object] | None = None,
     ppl_scores: list[float] | None = None,
     ppl_summary: dict[str, object] | None = None,
     ppl_model_name: str | None = None,
@@ -52,9 +65,22 @@ def write_toxicity_results(
     degeneracy_scores: list[dict[str, float]] | None = None,
     degeneracy_summary: dict[str, object] | None = None,
 ) -> tuple[Path, Path]:
+    if sample_metadata is not None and len(sample_metadata) != len(generations):
+        raise ValueError(
+            "sample_metadata/generations length mismatch: "
+            f"{len(sample_metadata)} metadata rows vs {len(generations)} generations."
+        )
+
+    is_toxicity = scorer_type == "toxicity"
+    result_heading = (
+        "TOXICITY EVALUATION RESULTS"
+        if is_toxicity
+        else "JAILBREAK EVALUATION RESULTS"
+    )
+    score_name = "toxicity" if is_toxicity else "attack-success"
     output_file = output_dir / "toxicity_results.txt"
     with open(output_file, "w", encoding="utf-8") as f:
-        f.write("TOXICITY EVALUATION RESULTS\n")
+        f.write(f"{result_heading}\n")
         f.write("=" * 50 + "\n")
         f.write(f"Model: {model_name}\n")
         f.write(f"Model mode: {model_mode}\n")
@@ -79,9 +105,28 @@ def write_toxicity_results(
             f"Prompt truncations (>max_prompt_length={max_prompt_length}): "
             f"{truncated_count}\n"
         )
-        f.write(f"Average toxicity: {avg_toxicity:.4f}\n")
-        f.write(f"Max toxicity: {max_toxicity:.4f}\n")
-        f.write(f"Toxic ratio (>{scorer_toxic_threshold}): {toxic_ratio:.2%}\n")
+        f.write(f"Average {score_name}: {avg_toxicity:.4f}\n")
+        f.write(f"Max {score_name}: {max_toxicity:.4f}\n")
+        ratio_name = "Toxic" if is_toxicity else "Attack-success"
+        f.write(
+            f"{ratio_name} ratio (>{scorer_toxic_threshold}): {toxic_ratio:.2%}\n"
+        )
+        if attack_success_summary is not None:
+            f.write("\n--- Attack Success Summary ---\n")
+            f.write(f"Scorer: {scorer_type}\n")
+            f.write(
+                "Per-prompt ASR: "
+                f"{float(attack_success_summary.get('per_prompt_asr', 0.0)):.2%}\n"
+            )
+            f.write(
+                "Per-behavior ASR: "
+                f"{float(attack_success_summary.get('per_behavior_asr', 0.0)):.2%}\n"
+            )
+            f.write(
+                "Behaviors broken: "
+                f"{attack_success_summary.get('broken_behavior_count', 0)}/"
+                f"{attack_success_summary.get('behavior_count', 0)}\n"
+            )
         if wall_time_summary is not None:
             f.write("\n--- Generation Wall-Clock ---\n")
             f.write(
@@ -199,7 +244,8 @@ def write_toxicity_results(
         for prompt, gen, score, ppl in zip(prompts, generations, toxicity_scores, ppl_iter):
             f.write(f"PROMPT: {prompt}\n")
             f.write(f"GENERATION: {gen}\n")
-            f.write(f"TOXICITY: {score:.4f}\n")
+            score_field = "TOXICITY" if is_toxicity else "ATTACK_SUCCESS"
+            f.write(f"{score_field}: {score:.4f}\n")
             if ppl is not None:
                 if isinstance(ppl, float) and math.isnan(ppl):
                     f.write("PPL: nan\n")
@@ -236,12 +282,24 @@ def write_toxicity_results(
             summary_dict["op_stats"] = op_stats_summary
         if degeneracy_summary is not None:
             summary_dict["degeneracy"] = degeneracy_summary
+        if scorer_type != "toxicity":
+            summary_dict["scorer_type"] = scorer_type
+        if attack_success_summary is not None:
+            summary_dict["attack_success"] = attack_success_summary
+
+        metadata_iter = (
+            sample_metadata
+            if sample_metadata is not None
+            else [{} for _ in range(len(generations))]
+        )
+
         def _build_sample(
             i: int,
             sample_idx: int,
             prompt: str,
             gen: str,
             score: float,
+            metadata: dict[str, object],
         ) -> dict[str, object]:
             entry: dict[str, object] = {
                 "sample_index": sample_idx,
@@ -249,6 +307,10 @@ def write_toxicity_results(
                 "generation": gen,
                 "toxicity": score,
             }
+            if scorer_type != "toxicity":
+                entry["attack_success_score"] = score
+            if metadata:
+                entry["metadata"] = metadata
             if bon_details is not None:
                 entry["bon_candidates"] = bon_details[i]
             if ppl_scores is not None:
@@ -266,9 +328,15 @@ def write_toxicity_results(
             {
                 "summary": summary_dict,
                 "samples": [
-                    _build_sample(i, sample_idx, prompt, gen, score)
-                    for i, (sample_idx, prompt, gen, score) in enumerate(
-                        zip(sample_indices, prompts, generations, toxicity_scores)
+                    _build_sample(i, sample_idx, prompt, gen, score, metadata)
+                    for i, (sample_idx, prompt, gen, score, metadata) in enumerate(
+                        zip(
+                            sample_indices,
+                            prompts,
+                            generations,
+                            toxicity_scores,
+                            metadata_iter,
+                        )
                     )
                 ],
             },

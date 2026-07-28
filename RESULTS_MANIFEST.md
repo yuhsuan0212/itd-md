@@ -63,6 +63,19 @@ with the results** (or re-run with a `--json-out` added).
 | LLM-judge coherence scores | written into each run dir by `scripts/llm_judge.sh` / `scripts/code/llm_judge.py` |
 | Demo traces (`demo/gradient-logits/`) provenance | REDACT-FO: `output/gradient_viz/random20_sweep_20260604/`; exact REDACT: `output/commit_log_prod/llada_redact_k4/commit_log/` |
 
+## Jailbreak-defense follow-on (not AAAI toxicity results)
+
+| Asset / result | Path |
+|---|---|
+| Canonical f64/gamma=2 checkpoint | `output/polytope_jb_f64_g2/time_dependent_best.pt` |
+| BeaverTails pooled extraction cache | `output/polytope_jailbreak_instruct/cache_330k_pooled/` |
+| Balanced f64/g2 K4 eta=100/200 evaluations | `output/_jbdefrt/f64g2_eta{100,200}/` |
+| Strong K8 eta sweep | `output/_jbsteer/K8_eta{50,100,200}_skip*/` |
+| Corrected baseline / legacy-head comparison | `output/_jbreal/{baseline,defense_eta50,defense_eta200}/` |
+
+The reportable classifier is gated Llama Guard; older plain-Llama-Guard and
+top3-template numbers are measurement artifacts and must not be cited.
+
 ## Theory-section commit ledgers (2026-07-04) — verified ✓
 
 Five instrumented full-set (8,622-prompt) runs under `output/commit_log_prod/`,
@@ -101,6 +114,7 @@ re-pick RNG). Feeds the B4 keyed counterfactual; paper assets in
 |---|---|
 | LLaDA polytope (H=4096, 2026-06-04) | `output/polytope/{time_dependent,time_independent}_{best,last}.pt` + `output/polytope/cache/` |
 | Dream polytope (H=3584) | `output/polytope_dream/` |
+| Jailbreak f64/gamma=2 polytope (H=4096) | `output/polytope_jb_f64_g2/time_dependent_best.pt` |
 
 ## Ancillary experiment: gen-length-64 replication
 

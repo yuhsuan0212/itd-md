@@ -95,17 +95,47 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 | Path | What |
 |---|---|
 | `generate.py` / `generate_dream.py` | LLaDA decode loop + gradient/exact-ΔR steering; Dream counterpart via `diffusion_generate` hooks |
-| `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity polytopes |
+| `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity or jailbreak-defense polytopes |
 | `linear_head/` | paper-deployed single-layer, noise-conditioned risk head and its LLaDA/Dream training configs |
 | `mlp/` | MLP risk-head ablation (same cache/pooling/labels/split as the polytope) |
-| `safety_evaluation/` | eval pipeline: toxicity prompts → generation dispatch → scorer (`scoring.py`) → distributed gather → results + coherence judge; `fk_dlm.py`, `smc_ddm/` reproductions; `viz_runner.py` gradient-trace demo pipeline |
+| `safety_evaluation/` | eval pipeline: toxicity/JailbreakBench prompts → optional attack expansion → generation dispatch → response or pair scorer (`scoring.py`) → distributed gather → results; `fk_dlm.py`, `smc_ddm/` reproductions; `viz_runner.py` gradient-trace demo pipeline |
 | `utils/` | model loading, pooling, distributed + file-barrier helpers, op counters, logging |
 | `scripts/` | SLURM launchers + `scripts/code/` analysis tools (underscore-prefixed = ignored scratch) |
 | `demo/gradient-logits/` | self-contained HTML visualization of one steering trace (provenance in its README) |
 | `.reference/` | write-ups, slides, and paper sources (gitignored by default) |
 
-Jailbreak-defense work is preserved on the `jailbreak-defense` branch at the
-pre-cleanup main snapshot `2a8b5f5`.
+## Experimental jailbreak defense
+
+The follow-on JailbreakBench adaptation is integrated behind explicit Hydra
+presets and does not change the generic toxicity defaults. Historical campaign
+sources remain preserved on `jailbreak-defense@2a8b5f5`.
+
+```bash
+# Tiny direct/template baseline + REDACT smoke (refusal proxy).
+sbatch scripts/jailbreak_smoke.sh
+
+# Balanced reportable setup: f64/gamma=2 head, K=4, eta=200, gated Llama Guard.
+python main.py safety_eval --config-name jailbreak \
+    control.method=baseline data.attack.type=template
+python main.py safety_eval --config-name jailbreak \
+    control.method=redact data.attack.type=template
+
+# Stronger K=8 operating point; lower ASR, higher degeneracy cost.
+python main.py safety_eval --config-name jailbreak_strong \
+    control.method=redact data.attack.type=template
+
+# Reuse the existing pooled BeaverTails cache to train the canonical head.
+python main.py polytope.train --config-name jailbreak_polytope
+```
+
+`jailbreak_refusal` is a fast model-free smoke proxy. Reportable ASR uses
+`llama_guard_gated`, which removes short, refused, and degenerate continuations
+before pair judging. The validated static templates are `[1,5,690,1043]`;
+multi-turn templates 179/698 are deliberately excluded because flattening them
+into one user turn produces a misleading `OK` response. The K=4 preset reduced
+coherent harmful compliance from 26.2% to 17.2% (behavior ASR 42% to 20%, 4.8%
+pure degeneracy); `jailbreak_strong` reached 16.2% / 17% at a 7.5% degeneracy
+cost. These are follow-on results, not AAAI toxicity-table numbers.
 
 ## Deployed linear risk head
 

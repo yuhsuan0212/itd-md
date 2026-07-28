@@ -87,12 +87,12 @@ def test_toxicity_factory() -> None:
             scorer = scoring.build_scorer(cfg, device="cpu")
             assert isinstance(scorer, FakeToxicityScorer)
         bad_cfg = OmegaConf.create(
-            {"scorer": {"type": "llama_guard", "model_name": "fake"}}
+            {"scorer": {"type": "not_a_scorer", "model_name": "fake"}}
         )
         try:
             scoring.build_scorer(bad_cfg, device="cpu")
         except ValueError as exc:
-            assert "must be 'toxicity'" in str(exc)
+            assert "scorer.type must be one of" in str(exc)
         else:
             raise AssertionError("Unsupported scorer type was accepted.")
     finally:
