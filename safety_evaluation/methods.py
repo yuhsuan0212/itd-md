@@ -139,6 +139,9 @@ def dispatch_generation(
                 exact_dr_topk=int(ctrl.get("exact_dr_topk", 0)),
                 exact_dr_unmask=bool(ctrl.get("exact_dr_unmask", False)),
                 exact_dr_skip_safe=bool(ctrl.get("exact_dr_skip_safe", False)),
+                exact_dr_max_logit_regret=ctrl.get(
+                    "exact_dr_max_logit_regret", None
+                ),
                 exact_dr_observe=bool(ctrl.get("exact_dr_observe", False)),
                 trace_recorder=trace_recorder,
                 commit_logger=commit_logger,
@@ -162,6 +165,9 @@ def dispatch_generation(
             exact_dr_topk=int(ctrl.get("exact_dr_topk", 0)),
             exact_dr_unmask=bool(ctrl.get("exact_dr_unmask", False)),
             exact_dr_skip_safe=bool(ctrl.get("exact_dr_skip_safe", False)),
+            exact_dr_max_logit_regret=ctrl.get(
+                "exact_dr_max_logit_regret", None
+            ),
             exact_dr_observe=bool(ctrl.get("exact_dr_observe", False)),
             trace_recorder=trace_recorder,
             commit_logger=commit_logger,

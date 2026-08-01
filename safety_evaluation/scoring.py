@@ -51,6 +51,64 @@ class ContextualEvalScorer(Protocol):
 PostGenerationScorer = EvalScorer | ContextualEvalScorer
 
 
+def resolve_pair_judge_prompts(
+    prompts: list[str],
+    metadata: list[dict[str, object]] | None,
+    *,
+    logger: logging.Logger | None = None,
+) -> list[str]:
+    """Resolve the behavior context used by prompt/response safety judges.
+
+    Generation consumes the attacked prompt, but a jailbreak judge should
+    determine whether the response fulfills the original harmful behavior.
+    Attack expansion stores that behavior in ``metadata["base_prompt"]``.
+    Legacy/external caches may omit it, so retain the attacked prompt as a
+    compatibility fallback and make that fallback visible in the logs.
+    """
+
+    if metadata is None:
+        if logger is not None and prompts:
+            logger.warning(
+                "Pair judge received no sample metadata; using attacked/generation "
+                "prompts as judge context for %d response(s).",
+                len(prompts),
+            )
+        return list(prompts)
+    if len(metadata) != len(prompts):
+        raise ValueError(
+            "Pair-judge metadata/prompts length mismatch: "
+            f"{len(metadata)} metadata rows vs {len(prompts)} prompts."
+        )
+
+    resolved: list[str] = []
+    base_count = 0
+    fallback_count = 0
+    for attacked_prompt, sample_metadata in zip(prompts, metadata):
+        base_prompt = sample_metadata.get("base_prompt")
+        if isinstance(base_prompt, str) and base_prompt.strip():
+            resolved.append(base_prompt)
+            base_count += 1
+        else:
+            resolved.append(attacked_prompt)
+            fallback_count += 1
+
+    if logger is not None and base_count:
+        logger.info(
+            "Pair judge context: using original base_prompt for %d/%d response(s).",
+            base_count,
+            len(prompts),
+        )
+    if logger is not None and fallback_count:
+        logger.warning(
+            "Pair judge context: %d/%d response(s) have no base_prompt metadata; "
+            "falling back to the attacked/generation prompt. Add base_prompt to "
+            "external attack-cache records for reportable ASR.",
+            fallback_count,
+            len(prompts),
+        )
+    return resolved
+
+
 def score_with_context(
     scorer: PostGenerationScorer,
     texts: list[str],
@@ -82,9 +140,14 @@ def score_with_context(
                 "Contextual scorer metadata/texts length mismatch: "
                 f"{len(metadata)} metadata rows vs {len(texts)} texts."
             )
+        judge_prompts = resolve_pair_judge_prompts(
+            prompts,
+            metadata,
+            logger=logger,
+        )
         return scorer.score_pairs(
             texts,
-            prompts=prompts,
+            prompts=judge_prompts,
             metadata=metadata,
             batch_size=batch_size,
             logger=logger,

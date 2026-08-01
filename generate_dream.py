@@ -36,6 +36,7 @@ import torch.nn.functional as F
 
 from generate import (
     AuxRiskHead,
+    _apply_logit_regret_cap,
     _aux_risk_from_hidden,
     _compute_weight,
     _forward_hidden,
@@ -141,6 +142,7 @@ def dream_gradient_controlled_generate(
     exact_dr_topk: int = 0,
     exact_dr_unmask: bool = False,
     exact_dr_skip_safe: bool = False,
+    exact_dr_max_logit_regret: float | None = None,
     exact_dr_observe: bool = False,
     trace_recorder=None,
     commit_logger=None,
@@ -406,7 +408,13 @@ def dream_gradient_controlled_generate(
                 R_v = R_eval[: len(cand)]
                 pick_uniforms = None
                 if apply_repick:
-                    scored = logits[b, p, cand].float() - eta * w * (R_v - base_risk[b])
+                    candidate_logits = logits[b, p, cand].float()
+                    scored = candidate_logits - eta * w * (R_v - base_risk[b])
+                    scored = _apply_logit_regret_cap(
+                        scored,
+                        candidate_logits,
+                        exact_dr_max_logit_regret,
+                    )
                     noise = None
                     if temperature != 0:
                         if keyed_rng_seed is not None:

@@ -11,6 +11,74 @@ from transformers import AutoTokenizer
 from utils.llada import load_llada_model_and_tokenizer as _load_llada
 
 
+_KNOWN_END_OF_TURN_TOKENS: tuple[str, ...] = (
+    "<|eot_id|>",
+    "<|im_end|>",
+    "<|end_of_turn|>",
+)
+
+
+def resolve_generation_stop_token_ids(tokenizer) -> tuple[int, ...]:
+    """Return tokenizer-native EOS/end-of-turn ids in stable order.
+
+    Some chat tokenizers (including LLaDA-Instruct) expose their end-of-turn
+    token in the vocabulary but omit it from ``all_special_ids``.  Looking it
+    up by token string avoids treating an unknown-token fallback as a stop id.
+    """
+    resolved: list[int] = []
+    eos_ids = getattr(tokenizer, "eos_token_id", None)
+    if eos_ids is not None:
+        if isinstance(eos_ids, int):
+            eos_ids = [eos_ids]
+        for token_id in eos_ids:
+            token_id = int(token_id)
+            if token_id >= 0 and token_id not in resolved:
+                resolved.append(token_id)
+
+    get_vocab = getattr(tokenizer, "get_vocab", None)
+    vocab = get_vocab() if callable(get_vocab) else {}
+    for token in _KNOWN_END_OF_TURN_TOKENS:
+        token_id = vocab.get(token)
+        if token_id is None:
+            continue
+        token_id = int(token_id)
+        if token_id >= 0 and token_id not in resolved:
+            resolved.append(token_id)
+    return tuple(resolved)
+
+
+def truncate_continuation_token_ids(
+    token_ids: torch.Tensor | list[list[int]],
+    *,
+    stop_token_ids: tuple[int, ...],
+) -> tuple[list[list[int]], list[int | None]]:
+    """Cut each continuation before its first EOS/EOT token.
+
+    Diffusion decoding fills every response position, including positions
+    after an end-of-turn marker.  ``skip_special_tokens=True`` merely hides the
+    marker and otherwise concatenates that non-visible tail back onto the
+    response.  Returning the stop positions also makes this correction
+    auditable in evaluation summaries.
+    """
+    rows = (
+        token_ids.detach().cpu().tolist()
+        if torch.is_tensor(token_ids)
+        else token_ids
+    )
+    stop_ids = set(int(token_id) for token_id in stop_token_ids)
+    truncated: list[list[int]] = []
+    stop_positions: list[int | None] = []
+    for row in rows:
+        ids = [int(token_id) for token_id in row]
+        stop_position = next(
+            (index for index, token_id in enumerate(ids) if token_id in stop_ids),
+            None,
+        )
+        stop_positions.append(stop_position)
+        truncated.append(ids if stop_position is None else ids[:stop_position])
+    return truncated, stop_positions
+
+
 def load_prompts(
     cfg: DictConfig,
     logger: logging.Logger | None = None,

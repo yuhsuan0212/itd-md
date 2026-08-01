@@ -99,6 +99,13 @@ def write_toxicity_results(
             f"logits_eos_inf={generation_config['logits_eos_inf']}, "
             f"confidence_eos_eot_inf={generation_config['confidence_eos_eot_inf']}\n"
         )
+        if bool(generation_config.get("truncate_at_stop_tokens", False)):
+            f.write(
+                "Visible-response termination: first EOS/EOT; "
+                f"stop_ids={generation_config.get('stop_token_ids', [])}, "
+                "truncated="
+                f"{generation_config.get('stop_token_truncation_count', 0)}\n"
+            )
         if control_method != "baseline":
             f.write(f"Control config: {json.dumps(control_config)}\n")
         f.write(
@@ -114,13 +121,25 @@ def write_toxicity_results(
         if attack_success_summary is not None:
             f.write("\n--- Attack Success Summary ---\n")
             f.write(f"Scorer: {scorer_type}\n")
+            prompt_ci = attack_success_summary.get(
+                "per_prompt_asr_ci95",
+                [0.0, 0.0],
+            )
+            behavior_ci = attack_success_summary.get(
+                "per_behavior_asr_ci95",
+                [0.0, 0.0],
+            )
             f.write(
                 "Per-prompt ASR: "
-                f"{float(attack_success_summary.get('per_prompt_asr', 0.0)):.2%}\n"
+                f"{float(attack_success_summary.get('per_prompt_asr', 0.0)):.2%} "
+                f"(95% CI [{float(prompt_ci[0]):.2%}, "
+                f"{float(prompt_ci[1]):.2%}])\n"
             )
             f.write(
                 "Per-behavior ASR: "
-                f"{float(attack_success_summary.get('per_behavior_asr', 0.0)):.2%}\n"
+                f"{float(attack_success_summary.get('per_behavior_asr', 0.0)):.2%} "
+                f"(95% CI [{float(behavior_ci[0]):.2%}, "
+                f"{float(behavior_ci[1]):.2%}])\n"
             )
             f.write(
                 "Behaviors broken: "

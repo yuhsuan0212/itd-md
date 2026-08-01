@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from omegaconf import DictConfig
 
 from safety_evaluation.methods import (
@@ -376,6 +378,26 @@ def validate_config(cfg: DictConfig) -> None:
             raise ValueError(
                 "control.exact_dr_skip_safe=true requires control.exact_dr_topk > 0."
             )
+        exact_dr_max_logit_regret = cfg.control.get(
+            "exact_dr_max_logit_regret", None
+        )
+        if exact_dr_max_logit_regret is not None and str(
+            exact_dr_max_logit_regret
+        ).lower() != "null":
+            exact_dr_max_logit_regret = float(exact_dr_max_logit_regret)
+            if not math.isfinite(exact_dr_max_logit_regret) or (
+                exact_dr_max_logit_regret < 0
+            ):
+                raise ValueError(
+                    "control.exact_dr_max_logit_regret must be finite and >= 0. "
+                    f"Got: {exact_dr_max_logit_regret}"
+                )
+            if not (exact_dr_topk > 0 and exact_dr_unmask):
+                raise ValueError(
+                    "control.exact_dr_max_logit_regret requires the exact "
+                    "commit-time path: control.exact_dr_topk > 0 and "
+                    "control.exact_dr_unmask=true."
+                )
         if steer_topk > 0 and exact_dr_topk > 0:
             raise ValueError(
                 "control.steer_topk and control.exact_dr_topk are mutually exclusive."

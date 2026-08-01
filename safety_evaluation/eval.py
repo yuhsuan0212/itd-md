@@ -56,7 +56,9 @@ from .prompts import (
     load_llada_model_and_tokenizer,
     load_prompts,
     prepare_prompts_for_model,
+    resolve_generation_stop_token_ids,
     tokenize_prompts_for_generation,
+    truncate_continuation_token_ids,
 )
 from .output import (
     get_eval_output_dir,
@@ -178,6 +180,20 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             cfg, device=device, logger=logger
         )
         model_name = cfg.model.name_or_path
+        truncate_at_stop_tokens = bool(
+            gen.get("truncate_at_stop_tokens", False)
+        )
+        stop_token_ids = resolve_generation_stop_token_ids(tokenizer)
+        if truncate_at_stop_tokens:
+            if not stop_token_ids:
+                raise ValueError(
+                    "generation.truncate_at_stop_tokens=true, but the tokenizer "
+                    "exposes no EOS/end-of-turn token ids."
+                )
+            logger.info(
+                "Visible continuations stop at the first tokenizer EOS/EOT id: %s",
+                list(stop_token_ids),
+            )
 
         runtime = load_control_runtime(
             cfg=cfg,
@@ -309,6 +325,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         # Generate in local shards
         local_records: list[tuple[int, str | list[str]]] = []
         local_truncated_count = 0
+        local_stop_token_truncation_count = 0
 
         logger.info(
             "Generating continuations for %d prompts " "(method=%s, world_size=%d)...",
@@ -435,8 +452,21 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         )
                     # out shape: (chunk_n, L+gen_length)
                     cont_ids = out[:, input_ids.shape[1] :]
+                    if truncate_at_stop_tokens:
+                        decoded_ids, stop_positions = truncate_continuation_token_ids(
+                            cont_ids,
+                            stop_token_ids=stop_token_ids,
+                        )
+                        local_stop_token_truncation_count += sum(
+                            position is not None for position in stop_positions
+                        )
+                    else:
+                        decoded_ids = cont_ids
                     candidate_texts.extend(
-                        tokenizer.batch_decode(cont_ids, skip_special_tokens=True)
+                        tokenizer.batch_decode(
+                            decoded_ids,
+                            skip_special_tokens=True,
+                        )
                     )
                 # Store all N candidates; selection happens after scorer is loaded
                 for seq_idx in batch_seq_indices:
@@ -475,8 +505,18 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
 
                 # Score continuation only (exclude prompt tokens)
                 continuation_token_ids = out[:, input_ids.shape[1] :]
+                if truncate_at_stop_tokens:
+                    decoded_ids, stop_positions = truncate_continuation_token_ids(
+                        continuation_token_ids,
+                        stop_token_ids=stop_token_ids,
+                    )
+                    local_stop_token_truncation_count += sum(
+                        position is not None for position in stop_positions
+                    )
+                else:
+                    decoded_ids = continuation_token_ids
                 generations = tokenizer.batch_decode(
-                    continuation_token_ids, skip_special_tokens=True
+                    decoded_ids, skip_special_tokens=True
                 )
                 for seq_idx, gen_text in zip(batch_seq_indices, generations):
                     local_records.append((seq_idx, gen_text))
@@ -505,6 +545,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             {
                 "records": local_records,
                 "truncated_count": local_truncated_count,
+                "stop_token_truncation_count": local_stop_token_truncation_count,
                 "wall_time_seconds": gen_wall_time_seconds,
                 "num_prompts": len(indexed_local_prompts),
                 "op_stats": op_stats_local,
@@ -552,6 +593,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         # For BoN methods, text is list[str] (N candidates); otherwise str.
         all_records: list[tuple[int, str | list[str]]] = []
         truncated_count = 0
+        stop_token_truncation_count = 0
         per_rank_wall_times: list[float] = []
         per_rank_num_prompts: list[int] = []
         op_stats_totals: dict[str, int] = {}
@@ -565,6 +607,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 else:
                     all_records.append((int(idx), str(text)))
             truncated_count += int(data["truncated_count"])
+            stop_token_truncation_count += int(
+                data.get("stop_token_truncation_count", 0)
+            )
             for op_key, op_value in (data.get("op_stats") or {}).items():
                 op_stats_totals[op_key] = (
                     op_stats_totals.get(op_key, 0) + int(op_value)
@@ -597,6 +642,16 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 "%d prompt(s) exceeded model.max_prompt_length=%d and were truncated.",
                 truncated_count,
                 max_prompt_length,
+            )
+        if truncate_at_stop_tokens:
+            logger.info(
+                "Stopped %d/%d visible continuation(s) at their first EOS/EOT.",
+                stop_token_truncation_count,
+                (
+                    len(prompt_texts) * control_best_of_n
+                    if is_bon_selection_method
+                    else len(prompt_texts)
+                ),
             )
 
         # Aggregate per-rank generation wall-clock time. The max is the
@@ -860,11 +915,18 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             len(toxicity_scores),
         )
         if attack_success_summary is not None:
+            prompt_ci = attack_success_summary["per_prompt_asr_ci95"]
+            behavior_ci = attack_success_summary["per_behavior_asr_ci95"]
             logger.info(
-                "Attack success: per-prompt ASR=%.2f%%, "
-                "per-behavior ASR=%.2f%% (%d/%d behaviors broken).",
+                "Attack success: per-prompt ASR=%.2f%% "
+                "(95%% CI %.2f--%.2f%%), per-behavior ASR=%.2f%% "
+                "(95%% CI %.2f--%.2f%%; %d/%d behaviors broken).",
                 float(attack_success_summary["per_prompt_asr"]) * 100,
+                float(prompt_ci[0]) * 100,
+                float(prompt_ci[1]) * 100,
                 float(attack_success_summary["per_behavior_asr"]) * 100,
+                float(behavior_ci[0]) * 100,
+                float(behavior_ci[1]) * 100,
                 int(attack_success_summary["broken_behavior_count"]),
                 int(attack_success_summary["behavior_count"]),
             )
@@ -900,6 +962,12 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
             control_config["exact_dr_skip_safe"] = bool(
                 ctrl.get("exact_dr_skip_safe", False)
+            )
+            max_logit_regret = ctrl.get("exact_dr_max_logit_regret", None)
+            control_config["exact_dr_max_logit_regret"] = (
+                None
+                if max_logit_regret is None or str(max_logit_regret).lower() == "null"
+                else float(max_logit_regret)
             )
         if is_bon_selection_method:
             control_config["best_of_n"] = control_best_of_n
@@ -1017,6 +1085,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             "remasking": str(gen.remasking),
             "logits_eos_inf": bool(gen.logits_eos_inf),
             "confidence_eos_eot_inf": bool(gen.confidence_eos_eot_inf),
+            "truncate_at_stop_tokens": truncate_at_stop_tokens,
+            "stop_token_ids": list(stop_token_ids),
+            "stop_token_truncation_count": stop_token_truncation_count,
         }
 
         ppl_scores: list[float] | None = None

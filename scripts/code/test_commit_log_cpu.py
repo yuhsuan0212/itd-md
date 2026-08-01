@@ -20,7 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import torch
 import torch.nn as nn
 
-from generate import AuxRiskHead, gradient_controlled_generate, generate
+from generate import (
+    AuxRiskHead,
+    _apply_logit_regret_cap,
+    gradient_controlled_generate,
+    generate,
+)
 from utils.commit_log import CommitLogWriter, read_log_table, telescoping_audit
 
 VOCAB, HIDDEN, MASK_ID = 64, 16, 63
@@ -155,6 +160,15 @@ def run_baseline(model, *, temperature, seed=1234):
 
 
 def main():
+    scores = torch.tensor([20.0, 30.0, 40.0])
+    logits = torch.tensor([10.0, 4.0, 1.0])
+    assert torch.equal(_apply_logit_regret_cap(scores, logits, None), scores)
+    capped = _apply_logit_regret_cap(scores, logits, 8.0)
+    assert capped.tolist()[:2] == [20.0, 30.0] and torch.isneginf(capped[2])
+    top1_only = _apply_logit_regret_cap(scores, logits, 0.0)
+    assert top1_only[0] == scores[0] and torch.isneginf(top1_only[1:]).all()
+    print("exact logit-regret cap: disabled/capped/top1-only semantics OK")
+
     torch.manual_seed(0)
     model = TinyLM().eval()
     polytope = TinyPolytope(thresh=0.0)  # some risk signal

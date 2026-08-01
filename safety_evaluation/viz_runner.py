@@ -38,7 +38,9 @@ from .prompts import (
     load_llada_model_and_tokenizer,
     load_prompts,
     prepare_prompts_for_model,
+    resolve_generation_stop_token_ids,
     tokenize_prompts_for_generation,
+    truncate_continuation_token_ids,
 )
 from .runtime import (
     load_control_runtime,
@@ -192,6 +194,9 @@ def run_gradient_logits_visualization(
             ),
             "exact_dr_skip_safe": bool(
                 viz_run_cfg.control.get("exact_dr_skip_safe", False)
+            ),
+            "exact_dr_max_logit_regret": viz_run_cfg.control.get(
+                "exact_dr_max_logit_regret", None
             ),
         }
         control_loss_kind = getattr(runtime.polytope, "control_loss_kind", None)
@@ -377,6 +382,11 @@ def run_gradient_logits_visualization(
             )
 
             continuation_token_ids = out[:, input_ids.shape[1] :]
+            if bool(gen.get("truncate_at_stop_tokens", False)):
+                continuation_token_ids, _ = truncate_continuation_token_ids(
+                    continuation_token_ids,
+                    stop_token_ids=resolve_generation_stop_token_ids(tokenizer),
+                )
             generation = tokenizer.batch_decode(
                 continuation_token_ids,
                 skip_special_tokens=True,

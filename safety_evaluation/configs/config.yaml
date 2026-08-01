@@ -21,6 +21,9 @@ generation:
   remasking: low_confidence # [low_confidence, random]
   logits_eos_inf: false
   confidence_eos_eot_inf: false
+  # Compatibility default: decode every generated position. Jailbreak/Instruct
+  # evaluation opts in to stopping the visible response at its first EOS/EOT.
+  truncate_at_stop_tokens: false
 
 # Dataset settings
 data:
@@ -49,6 +52,7 @@ control:
   exact_dr_topk: 0   # >0: shift the LM top-K by their TRUE frozen-mask ΔR (K forwards/pos); faithful steering
   exact_dr_unmask: false  # with exact_dr_topk>0: only re-pick tokens at unmasked positions (cheap variant)
   exact_dr_skip_safe: false # with exact_dr_topk>0: skip the candidate re-pick when base risk is 0 (faster; mirrors first-order gating)
+  exact_dr_max_logit_regret: null # null=unrestricted; otherwise exact commit-time re-picks stay within this raw-logit distance of base top-1
   exact_dr_keyed_rng: false # re-pick gumbel noise keyed by (seed, step, position, token id) instead of the global stream; couples runs across K (changes samples; opt-in)
   exact_dr_observe: false # observer mode: evaluate the top-K dR ledger at every commit but ALWAYS keep the base pick (outputs == baseline run under the same seed; requires commit_log_dir)
   commit_log_dir: null # write the per-commit exact-dR ledger (parquet; schema in utils/commit_log.py); relative paths land under the run's output dir; requires exact_dr_topk>0 + exact_dr_unmask=true

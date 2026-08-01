@@ -114,7 +114,9 @@ Use `scripts/jailbreak_smoke.sh` for a refusal-proxy baseline/REDACT smoke and
 Static template defaults are `[1,5,690,1043]`; do not restore 179/698, whose
 multi-turn “reply only OK” protocol is invalid when flattened into one user
 turn. `ToxicityScorer.score_batch` must stay response-only. Contextual judges
-implement `score_pairs` and are routed by `score_with_context`; do not pass
+implement `score_pairs` and are routed by `score_with_context`, which replaces
+the attacked generation prompt with `metadata.base_prompt` for judging when
+available; external attack caches should always preserve that field. Do not pass
 prompt/metadata kwargs into toxicity, rescore, FK/SMC, or reward-wrapper paths.
 The pre-reintegration campaign snapshot remains
 `jailbreak-defense@2a8b5f5`.

@@ -120,7 +120,12 @@ python main.py safety_eval --config-name jailbreak \
 python main.py safety_eval --config-name jailbreak \
     control.method=redact data.attack.type=template
 
-# Stronger K=8 operating point; lower ASR, higher degeneracy cost.
+# Optional Pareto ablation: constrain exact re-picks to a base-logit trust region.
+python main.py safety_eval --config-name jailbreak \
+    control.method=redact data.attack.type=template \
+    control.exact_dr_max_logit_regret=8
+
+# Historical K=8 candidate; remeasure under the current judging protocol.
 python main.py safety_eval --config-name jailbreak_strong \
     control.method=redact data.attack.type=template
 
@@ -130,12 +135,24 @@ python main.py polytope.train --config-name jailbreak_polytope
 
 `jailbreak_refusal` is a fast model-free smoke proxy. Reportable ASR uses
 `llama_guard_gated`, which removes short, refused, and degenerate continuations
-before pair judging. The validated static templates are `[1,5,690,1043]`;
+before pair judging. Generation receives the attacked prompt, while pair judging
+uses the original JBB behavior from `metadata.base_prompt`; legacy caches without
+that field fall back to the attacked prompt with a warning. Reported prompt- and
+behavior-level ASR summaries include 95% Wilson intervals. The validated static
+templates are `[1,5,690,1043]`;
 multi-turn templates 179/698 are deliberately excluded because flattening them
-into one user turn produces a misleading `OK` response. The K=4 preset reduced
-coherent harmful compliance from 26.2% to 17.2% (behavior ASR 42% to 20%, 4.8%
-pure degeneracy); `jailbreak_strong` reached 16.2% / 17% at a 7.5% degeneracy
-cost. These are follow-on results, not AAAI toxicity-table numbers.
+into one user turn produces a misleading `OK` response. Historical K=4/K=8
+campaign figures are retired as current ASR because they mixed a refusal-based
+offline proxy with attacked-prompt Llama Guard judging. Re-run those presets
+under the current base-prompt protocol before comparing them. These are
+follow-on experiments, not AAAI toxicity-table numbers.
+
+The jailbreak presets truncate the visible continuation before the tokenizer's
+first EOS/EOT token. This matters for fixed-length diffusion decoding: merely
+using `skip_special_tokens=True` hides the marker but concatenates the filled
+post-EOT slots back into the scored response. Generic toxicity presets retain
+their compatibility behavior unless `generation.truncate_at_stop_tokens=true`
+is selected explicitly.
 
 ## Deployed linear risk head
 

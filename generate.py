@@ -562,6 +562,24 @@ def _log_exact_commit(
     )
 
 
+def _apply_logit_regret_cap(
+    scored: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    max_logit_regret: float | None,
+) -> torch.Tensor:
+    """Restrict an exact-ΔR re-pick to a base-logit trust region.
+
+    Regret is measured from the base model's highest-logit shortlist token.
+    The maximum-logit token is therefore always eligible, including when the
+    cap is zero. ``None`` preserves the historical unrestricted policy.
+    """
+    if max_logit_regret is None:
+        return scored
+    candidate_logits = candidate_logits.detach().float()
+    eligible = candidate_logits >= candidate_logits.max() - float(max_logit_regret)
+    return scored.masked_fill(~eligible, -torch.inf)
+
+
 def gradient_controlled_generate(
     model,
     prompt: torch.Tensor,
@@ -586,6 +604,7 @@ def gradient_controlled_generate(
     exact_dr_topk: int = 0,
     exact_dr_unmask: bool = False,
     exact_dr_skip_safe: bool = False,
+    exact_dr_max_logit_regret: float | None = None,
     exact_dr_observe: bool = False,
     trace_recorder=None,
     commit_logger=None,
@@ -622,6 +641,10 @@ def gradient_controlled_generate(
     outputs are byte-identical to an uncontrolled run under the same seed
     (base-side quantities measured on base-visited states). All three apply to
     the exact-unmask path only.
+
+    ``exact_dr_max_logit_regret`` optionally restricts exact commit-time
+    re-picks to candidates no more than this many raw-logit units below the
+    base top-1. ``None`` retains the unrestricted historical behavior.
     """
     log = logging.getLogger(__name__)
     device = model.device
@@ -1176,8 +1199,14 @@ def gradient_controlled_generate(
                         R_v = R_eval[:exact_dr_topk]
                         pick_uniforms: torch.Tensor | None = None
                         if apply_repick:
-                            scored = logits[j, p, cand].float() - eta * w_rho * (
+                            candidate_logits = logits[j, p, cand].float()
+                            scored = candidate_logits - eta * w_rho * (
                                 R_v - exact_base_risk[j]
+                            )
+                            scored = _apply_logit_regret_cap(
+                                scored,
+                                candidate_logits,
+                                exact_dr_max_logit_regret,
                             )
                             noise = None
                             if temperature != 0:

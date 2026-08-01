@@ -7,6 +7,8 @@ The output schema is accepted by ``data.attack.type=cache``:
 
 This is useful for freezing a selected attack set, including static templates or
 PAIR outputs, and reusing the exact prompts for baseline/defense ASR runs.
+For reportable prompt/response judging, each record should preserve the original
+harmful behavior as ``metadata.base_prompt`` (or top-level ``base_prompt``).
 """
 from __future__ import annotations
 
