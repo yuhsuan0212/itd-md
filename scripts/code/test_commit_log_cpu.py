@@ -233,7 +233,7 @@ class FakeMLPHead(nn.Module):
 
 def run(model, polytope, *, temperature, commit_logger=None, keyed_seed=None,
         eta=5.0, K=2, skip_safe=False, observe=False, aux=None, seed=1234,
-        gen_len=GEN_LEN, steps=STEPS):
+        gen_len=GEN_LEN, steps=STEPS, optimized=False):
     torch.manual_seed(seed)
     prompt = torch.randint(0, VOCAB - 1, (1, PROMPT_LEN))
     torch.manual_seed(seed)
@@ -245,6 +245,9 @@ def run(model, polytope, *, temperature, commit_logger=None, keyed_seed=None,
         weight_schedule="hump", safety_margin=0.1,
         exact_dr_topk=K, exact_dr_unmask=True, exact_dr_skip_safe=skip_safe,
         exact_dr_observe=observe,
+        exact_dr_runtime_optimized=optimized,
+        exact_dr_reuse_selected_state=optimized,
+        exact_dr_bypass_candidate_lm_head=optimized,
         commit_logger=commit_logger, keyed_rng_seed=keyed_seed,
         aux_risk_head=aux,
     )
@@ -370,7 +373,14 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             w = CommitLogWriter(d, rank=0, flush_every_prompts=1)
             w.begin_prompt(0, prompt_id=9, record_id=2)
-            obs = run(model, polytope, temperature=temp, observe=True, commit_logger=w)
+            obs = run(
+                model,
+                polytope,
+                temperature=temp,
+                observe=True,
+                commit_logger=w,
+                optimized=True,
+            )
             w.close()
             assert torch.equal(base, obs), f"observer != baseline at temp={temp}"
             commits = read_log_table(d, "commits").to_pylist()

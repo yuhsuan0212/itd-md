@@ -853,6 +853,7 @@ def gradient_controlled_generate(
         exact_unmask_mode
         and exact_dr_runtime_optimized
         and exact_dr_reuse_selected_state
+        and not exact_dr_observe
         and batch_size == 1
         and cfg_scale == 0.0
     )
