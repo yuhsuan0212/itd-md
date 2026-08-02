@@ -96,6 +96,50 @@ class TinyDream(TinyLM):
         return types.SimpleNamespace(sequences=x)
 
 
+class TinyDreamCore(nn.Module):
+    """DreamBaseModel-shaped core used to exercise hidden-only reuse."""
+
+    def __init__(self):
+        super().__init__()
+        self.emb = nn.Embedding(VOCAB, HIDDEN)
+        self.proj = nn.Linear(HIDDEN, HIDDEN)
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None,
+                use_cache=False, output_hidden_states=False, return_dict=True):
+        if inputs_embeds is None:
+            inputs_embeds = self.emb(input_ids)
+        h = torch.tanh(self.proj(inputs_embeds))
+        return types.SimpleNamespace(last_hidden_state=h)
+
+
+class TinyOptimizableDream(TinyDream):
+    """Wrapper/core split matching the public Dream checkpoint structure."""
+
+    def __init__(self):
+        nn.Module.__init__(self)
+        self.model = TinyDreamCore()
+        self.head = nn.Linear(HIDDEN, VOCAB)
+        self.config = types.SimpleNamespace(model_type="dream", hidden_size=HIDDEN)
+
+    def get_input_embeddings(self):
+        return self.model.emb
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None,
+                output_hidden_states=False):
+        out = self.model(
+            input_ids=input_ids,
+            inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask,
+            output_hidden_states=False,
+            return_dict=True,
+        )
+        h = out.last_hidden_state
+        return types.SimpleNamespace(
+            logits=self.head(h),
+            hidden_states=[h] if output_hidden_states else None,
+        )
+
+
 class TinyPolytope(nn.Module):
     def __init__(self, facets=4, bins=10, thresh=0.0):
         super().__init__()
@@ -413,6 +457,97 @@ def main():
     dk2 = dream_run(keyed_rng_seed=7)
     assert torch.equal(dk1, dk2)
     print("dream keyed RNG deterministic OK")
+
+    # Dream runtime optimization must preserve the exact policy while removing
+    # one redundant base-state backbone row per native decode step.  The fake
+    # wrapper mirrors the real checkpoint's ``DreamModel.model`` split.
+    from utils.op_counter import (
+        OP_COUNTER,
+        attach_forward_counter,
+        generation_counter_module,
+    )
+
+    torch.manual_seed(19)
+    dream_opt = TinyOptimizableDream().eval()
+    for p in dream_opt.parameters():
+        p.requires_grad_(False)
+
+    def dream_opt_run(enabled):
+        torch.manual_seed(4321)
+        prompt = torch.randint(0, VOCAB - 2, (1, PROMPT_LEN))
+        torch.manual_seed(4321)
+        OP_COUNTER.reset()
+        handle = attach_forward_counter(generation_counter_module(dream_opt))
+        try:
+            result = dream_gradient_controlled_generate(
+                dream_opt, prompt, None,
+                steps=STEPS, gen_length=GEN_LEN, temperature=0.3,
+                mask_id=MASK_ID, polytope=polytope, encoder=None, eta=5.0,
+                weight_schedule="flat", safety_margin=0.1,
+                exact_dr_topk=2, exact_dr_unmask=True,
+                exact_dr_runtime_optimized=enabled,
+            )
+            counts = OP_COUNTER.snapshot()
+        finally:
+            handle.remove()
+        return result, counts
+
+    dream_old, counts_old = dream_opt_run(False)
+    dream_new, counts_new = dream_opt_run(True)
+    assert torch.equal(dream_old, dream_new), "Dream runtime optimization changed output"
+    assert counts_old["forward_launches"] - counts_new["forward_launches"] == STEPS, (
+        counts_old, counts_new
+    )
+    assert counts_old["forward_rows"] - counts_new["forward_rows"] == STEPS, (
+        counts_old, counts_new
+    )
+    assert counts_old["forward_tokens"] > counts_new["forward_tokens"]
+    print("dream optimized runtime: byte-identical, redundant base rows removed OK")
+
+    # LLaDA's one-commit-per-step regime can reuse the selected candidate row
+    # as the next step's base logits/hidden state.  The first step still needs
+    # a base forward; each of the remaining steps should consume the cache.
+    torch.manual_seed(23)
+    llada_opt = TinyLM().eval()
+    for p in llada_opt.parameters():
+        p.requires_grad_(False)
+
+    def llada_cache_run(enabled):
+        torch.manual_seed(8765)
+        prompt = torch.randint(0, VOCAB - 2, (1, PROMPT_LEN))
+        torch.manual_seed(8765)
+        OP_COUNTER.reset()
+        handle = attach_forward_counter(generation_counter_module(llada_opt))
+        try:
+            result = gradient_controlled_generate(
+                llada_opt, prompt, None,
+                steps=GEN_LEN, gen_length=GEN_LEN, block_length=BLOCK,
+                temperature=0.3, mask_id=MASK_ID,
+                polytope=polytope, encoder=None, eta=5.0,
+                weight_schedule="flat", safety_margin=0.1,
+                exact_dr_topk=2, exact_dr_unmask=True,
+                exact_dr_runtime_optimized=True,
+                exact_dr_reuse_selected_state=enabled,
+            )
+            counts = OP_COUNTER.snapshot()
+        finally:
+            handle.remove()
+        return result, counts
+
+    llada_old, llada_counts_old = llada_cache_run(False)
+    llada_new, llada_counts_new = llada_cache_run(True)
+    assert torch.equal(llada_old, llada_new), "selected-state cache changed output"
+    assert (
+        llada_counts_old["forward_launches"]
+        - llada_counts_new["forward_launches"]
+        == GEN_LEN - 1
+    ), (llada_counts_old, llada_counts_new)
+    assert (
+        llada_counts_old["forward_rows"]
+        - llada_counts_new["forward_rows"]
+        == GEN_LEN - 1
+    ), (llada_counts_old, llada_counts_new)
+    print("llada selected-state cache: byte-identical, base rows reused OK")
 
     # dream dual-head: same-head aux reproduces primary, outputs unchanged
     with tempfile.TemporaryDirectory() as d:

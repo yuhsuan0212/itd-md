@@ -74,6 +74,31 @@ def test_hydra_and_aliases() -> None:
             )
             assert got == expected, (alias, got, expected)
 
+        optimized = compose(
+            config_name="config",
+            overrides=[
+                "control.method=redact",
+                "control.exact_dr_runtime_optimized=true",
+                "control.exact_dr_reuse_selected_state=true",
+            ],
+        )
+        validate_config(optimized)
+
+        for overrides in (
+            ["control.exact_dr_reuse_selected_state=true"],
+            [
+                "control.exact_dr_runtime_optimized=true",
+                "control.exact_dr_reuse_selected_state=true",
+            ],
+        ):
+            bad = compose(config_name="config", overrides=overrides)
+            try:
+                validate_config(bad)
+            except ValueError as exc:
+                assert "exact_dr_reuse_selected_state" in str(exc)
+            else:
+                raise AssertionError(f"Invalid reuse config was accepted: {overrides}")
+
 
 def test_toxicity_factory() -> None:
     original = scoring.ToxicityScorer

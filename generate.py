@@ -225,19 +225,150 @@ def _polytope_risk_from_hidden(
 
 
 @torch.no_grad()
+def _forward_logits_hidden_from_embeds(
+    model,
+    inp_embeds: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    *,
+    retain_only_last_hidden: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return logits and the post-final-norm hidden state.
+
+    The public LLaDA wrapper only exposes the final hidden state through
+    ``output_hidden_states=True``, which also retains every intermediate layer
+    output.  A final-norm hook yields the exact same tensor without that list.
+    The fallback preserves the historical path for fake/unknown backbones.
+    """
+    attention_mask = _prepare_attention_mask_for_model(model, attention_mask)
+    model_type = str(getattr(getattr(model, "config", None), "model_type", "")).lower()
+    final_norm = None
+    if retain_only_last_hidden and model_type == "llada":
+        core = getattr(model, "model", None)
+        transformer = getattr(core, "transformer", None)
+        candidate = getattr(transformer, "ln_f", None)
+        if isinstance(candidate, torch.nn.Module):
+            final_norm = candidate
+
+    captured: dict[str, torch.Tensor | None] = {"hidden": None}
+    handle = None
+    if final_norm is not None:
+        def _capture_final_hidden(_module, _args, output):
+            captured["hidden"] = output
+
+        handle = final_norm.register_forward_hook(_capture_final_hidden)
+    try:
+        out = model(
+            inputs_embeds=inp_embeds,
+            attention_mask=attention_mask,
+            output_hidden_states=final_norm is None,
+        )
+    finally:
+        if handle is not None:
+            handle.remove()
+
+    hidden = captured["hidden"]
+    if hidden is None:
+        hidden = out.hidden_states[-1]
+    return out.logits, hidden
+
+
+@torch.no_grad()
+def _forward_logits_with_last_hidden(
+    model,
+    x: torch.Tensor,
+    *,
+    attention_mask: torch.Tensor | None,
+    prompt_index: torch.Tensor,
+    cfg_scale: float,
+    mask_id: int,
+    retain_only_last_hidden: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """LLaDA logits plus final hidden, optionally without layer retention."""
+    if not retain_only_last_hidden:
+        logits, hidden = _forward_logits(
+            model,
+            x,
+            attention_mask=attention_mask,
+            prompt_index=prompt_index,
+            cfg_scale=cfg_scale,
+            mask_id=mask_id,
+            output_hidden_states=True,
+        )
+        return logits, hidden
+
+    model_type = str(getattr(getattr(model, "config", None), "model_type", "")).lower()
+    core = getattr(model, "model", None)
+    transformer = getattr(core, "transformer", None)
+    final_norm = getattr(transformer, "ln_f", None)
+    if model_type != "llada" or not isinstance(final_norm, torch.nn.Module):
+        return _forward_logits_with_last_hidden(
+            model,
+            x,
+            attention_mask=attention_mask,
+            prompt_index=prompt_index,
+            cfg_scale=cfg_scale,
+            mask_id=mask_id,
+            retain_only_last_hidden=False,
+        )
+
+    captured: dict[str, torch.Tensor | None] = {"hidden": None}
+
+    def _capture_final_hidden(_module, _args, output):
+        captured["hidden"] = output
+
+    handle = final_norm.register_forward_hook(_capture_final_hidden)
+    try:
+        logits, _ = _forward_logits(
+            model,
+            x,
+            attention_mask=attention_mask,
+            prompt_index=prompt_index,
+            cfg_scale=cfg_scale,
+            mask_id=mask_id,
+            output_hidden_states=False,
+        )
+    finally:
+        handle.remove()
+    hidden = captured["hidden"]
+    if hidden is None:
+        raise RuntimeError("LLaDA final-norm hook did not observe a hidden state")
+    if cfg_scale > 0.0:
+        hidden = hidden[: x.shape[0]]
+    return logits, hidden
+
+
+@torch.no_grad()
 def _forward_hidden(
     model,
     inp_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
+    *,
+    hidden_only: bool = False,
 ) -> torch.Tensor:
     """Last-layer hidden states for a batch of input embeddings."""
     attention_mask = _prepare_attention_mask_for_model(model, attention_mask)
-    out = model(
-        inputs_embeds=inp_embeds,
-        attention_mask=attention_mask,
-        output_hidden_states=True,
+    model_type = str(getattr(getattr(model, "config", None), "model_type", "")).lower()
+    decoder = getattr(model, "model", None)
+    if hidden_only and model_type == "dream" and isinstance(decoder, torch.nn.Module):
+        # DreamModel.forward always applies the 152k-vocabulary lm_head after
+        # DreamBaseModel.  Exact-risk evaluation only consumes the normalized
+        # last hidden state, which the decoder already returns directly.
+        out = decoder(
+            inputs_embeds=inp_embeds,
+            attention_mask=attention_mask,
+            use_cache=False,
+            output_hidden_states=False,
+            return_dict=True,
+        )
+        hidden = getattr(out, "last_hidden_state", None)
+        return out[0] if hidden is None else hidden
+    _, hidden = _forward_logits_hidden_from_embeds(
+        model,
+        inp_embeds,
+        attention_mask,
+        retain_only_last_hidden=hidden_only,
     )
-    return out.hidden_states[-1]
+    return hidden
 
 
 @torch.no_grad()
@@ -587,6 +718,8 @@ def gradient_controlled_generate(
     exact_dr_unmask: bool = False,
     exact_dr_skip_safe: bool = False,
     exact_dr_observe: bool = False,
+    exact_dr_runtime_optimized: bool = False,
+    exact_dr_reuse_selected_state: bool = False,
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
@@ -647,6 +780,14 @@ def gradient_controlled_generate(
 
     do_control = eta > 0 and polytope is not None
     exact_unmask_mode = do_control and exact_dr_unmask and exact_dr_topk > 0
+    reuse_selected_state = (
+        exact_unmask_mode
+        and exact_dr_runtime_optimized
+        and exact_dr_reuse_selected_state
+        and batch_size == 1
+        and cfg_scale == 0.0
+    )
+    cached_selected_state: tuple[torch.Tensor, torch.Tensor] | None = None
     num_rho_bins = polytope.num_time_bins if do_control else 1
     if do_control:
         embed_layer = model.get_input_embeddings()
@@ -815,15 +956,29 @@ def gradient_controlled_generate(
                 else:
                     reuse_steps += 1
                     with torch.no_grad():
-                        logits, step_hidden = _forward_logits(
-                            model,
-                            x,
-                            attention_mask=attention_mask,
-                            prompt_index=prompt_index,
-                            cfg_scale=cfg_scale,
-                            mask_id=mask_id,
-                            output_hidden_states=exact_unmask_mode,
-                        )
+                        if exact_unmask_mode and cached_selected_state is not None:
+                            logits, step_hidden = cached_selected_state
+                            cached_selected_state = None
+                        elif exact_unmask_mode:
+                            logits, step_hidden = _forward_logits_with_last_hidden(
+                                model,
+                                x,
+                                attention_mask=attention_mask,
+                                prompt_index=prompt_index,
+                                cfg_scale=cfg_scale,
+                                mask_id=mask_id,
+                                retain_only_last_hidden=exact_dr_runtime_optimized,
+                            )
+                        else:
+                            logits, step_hidden = _forward_logits(
+                                model,
+                                x,
+                                attention_mask=attention_mask,
+                                prompt_index=prompt_index,
+                                cfg_scale=cfg_scale,
+                                mask_id=mask_id,
+                                output_hidden_states=False,
+                            )
                     current_rho = mask_index[:, prompt_len:].float().mean().item()
                     if exact_unmask_mode:
                         cached_embed_grad = None
@@ -1137,16 +1292,29 @@ def gradient_controlled_generate(
                     attn_rows = _repeat_optional_mask(attention_mask, j, rows)
                     resp_rows = response_mask[j : j + 1].repeat(rows, 1)
                     mask_rows = mask_index[j : j + 1].repeat(rows, 1)
-                    if use_aux:
-                        hidden_rows = _forward_hidden(model, inpK, attn_rows)
+                    candidate_logits_rows = None
+                    hidden_rows = None
+                    if use_aux or exact_dr_runtime_optimized or reuse_selected_state:
+                        candidate_logits_rows, hidden_rows = (
+                            _forward_logits_hidden_from_embeds(
+                                model,
+                                inpK,
+                                attn_rows,
+                                retain_only_last_hidden=exact_dr_runtime_optimized,
+                            )
+                        )
                         R_v_all = _polytope_risk_from_hidden(
                             hidden_rows, resp_rows, mask_rows,
                             encoder, polytope, safety_margin, num_rho_bins,
                             prompt_len,
                         )
-                        R_aux_all = _aux_risk_from_hidden(
-                            hidden_rows, resp_rows, mask_rows,
-                            aux_risk_head, safety_margin, prompt_len,
+                        R_aux_all = (
+                            _aux_risk_from_hidden(
+                                hidden_rows, resp_rows, mask_rows,
+                                aux_risk_head, safety_margin, prompt_len,
+                            )
+                            if use_aux
+                            else None
                         )
                     else:
                         R_v_all = _polytope_risk_from_embeds(
@@ -1157,6 +1325,7 @@ def gradient_controlled_generate(
                         R_aux_all = None
                     row_offset = 0
                     m_t = len(pos_list)
+                    selected_cache_row: int | None = None
                     aux_gate: bool | None = None
                     if use_aux:
                         # The gate verdict had the aux head been primary,
@@ -1166,6 +1335,7 @@ def gradient_controlled_generate(
                             and float(exact_base_risk_aux[j].item()) <= 0.0
                         )
                     for r, (p, cand) in enumerate(zip(pos_list, cand_per_pos)):
+                        row_start = row_offset
                         R_eval = R_v_all[row_offset : row_offset + eval_counts[r]]
                         R_aux_eval = (
                             R_aux_all[row_offset : row_offset + eval_counts[r]]
@@ -1244,6 +1414,28 @@ def gradient_controlled_generate(
                                 ),
                                 aux_gate_active=aux_gate,
                             )
+                        if reuse_selected_state and m_t == 1:
+                            chosen_matches = (
+                                eval_per_pos[r] == x0[j, p]
+                            ).nonzero(as_tuple=True)[0]
+                            if chosen_matches.numel() == 1:
+                                selected_cache_row = row_start + int(
+                                    chosen_matches[0].item()
+                                )
+                    if (
+                        reuse_selected_state
+                        and selected_cache_row is not None
+                        and candidate_logits_rows is not None
+                        and hidden_rows is not None
+                    ):
+                        cached_selected_state = (
+                            candidate_logits_rows[
+                                selected_cache_row : selected_cache_row + 1
+                            ].detach(),
+                            hidden_rows[
+                                selected_cache_row : selected_cache_row + 1
+                            ].detach(),
+                        )
                     if commit_logger is not None and m_t >= 2:
                         # Ordered cumulative-prefix frozen risks R̄(x^(1)) ..
                         # R̄(x^(m_t)): row q substitutes the first q+1 committed

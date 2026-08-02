@@ -142,6 +142,7 @@ def dream_gradient_controlled_generate(
     exact_dr_unmask: bool = False,
     exact_dr_skip_safe: bool = False,
     exact_dr_observe: bool = False,
+    exact_dr_runtime_optimized: bool = False,
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
@@ -222,8 +223,19 @@ def dream_gradient_controlled_generate(
     stats = {"grad": 0, "reuse": 0, "repick": 0, "risk": [], "shift": [], "w": []}
     grad_cache: dict[str, torch.Tensor | None] = {"embed_grad": None}
     prev_mask: dict[str, torch.Tensor | None] = {"mask": None}
+    latest_native_hidden: dict[str, torch.Tensor | None] = {"value": None}
+    step_base_hidden: dict[str, torch.Tensor | None] = {"value": None}
     last_base_risk: dict[int, float] = {}
     use_aux = commit_logger is not None and aux_risk_head is not None
+
+    decoder = getattr(model, "model", None)
+    native_hidden_hook = None
+    if exact_unmask_mode and exact_dr_runtime_optimized and isinstance(decoder, torch.nn.Module):
+        def _capture_native_hidden(_module, _args, output):
+            hidden = getattr(output, "last_hidden_state", None)
+            latest_native_hidden["value"] = output[0] if hidden is None else hidden
+
+        native_hidden_hook = decoder.register_forward_hook(_capture_native_hidden)
 
     def _dual_risk(inp, attn, resp, msk):
         """Primary (+ optional aux) risk off ONE shared backbone forward."""
@@ -235,7 +247,12 @@ def dream_gradient_controlled_generate(
                 ),
                 None,
             )
-        hidden = _forward_hidden(model, inp, attn)
+        hidden = _forward_hidden(
+            model,
+            inp,
+            attn,
+            hidden_only=exact_dr_runtime_optimized,
+        )
         return (
             _polytope_risk_from_hidden(
                 hidden, resp, msk,
@@ -278,6 +295,10 @@ def dream_gradient_controlled_generate(
     def logits_hook(step, x, logits):
         # exact-ΔR-unmask steers in the tokens hook; keep logits untouched here.
         if exact_unmask_mode:
+            # The decoder hook observed the native forward that produced these
+            # logits.  Snapshot it now: risk-only forwards inside tokens_hook
+            # also traverse the decoder and must not replace this base state.
+            step_base_hidden["value"] = latest_native_hidden["value"]
             return logits
         mask_index = x == mask_id
         rho, w = _rho_weight(mask_index)
@@ -342,9 +363,37 @@ def dream_gradient_controlled_generate(
         if w <= 1e-6 and commit_logger is None:
             return x
         base_inp = embed_layer(x_pre).detach()
-        base_risk, base_risk_aux = _dual_risk(
-            base_inp, inner_am, response_mask, pre_mask
-        )
+        native_hidden = step_base_hidden["value"]
+        step_base_hidden["value"] = None
+        if native_hidden is None:
+            # Compatibility fallback for a Dream-like wrapper that does not
+            # expose its decoder as ``model.model``.
+            base_risk, base_risk_aux = _dual_risk(
+                base_inp, inner_am, response_mask, pre_mask
+            )
+        else:
+            base_risk = _polytope_risk_from_hidden(
+                native_hidden,
+                response_mask,
+                pre_mask,
+                encoder,
+                polytope,
+                safety_margin,
+                num_bins,
+                prompt_len,
+            )
+            base_risk_aux = (
+                _aux_risk_from_hidden(
+                    native_hidden,
+                    response_mask,
+                    pre_mask,
+                    aux_risk_head,
+                    safety_margin,
+                    prompt_len,
+                )
+                if use_aux
+                else None
+            )
         stats["risk"].append(float(base_risk.float().mean().item()))
         stats["w"].append(w)
         for b in range(batch_size):
@@ -500,23 +549,27 @@ def dream_gradient_controlled_generate(
                 )
         return x
 
-    out = model.diffusion_generate(
-        prompt,
-        attention_mask=attention_mask,
-        max_new_tokens=int(gen_length),
-        steps=int(steps),
-        temperature=float(temperature),
-        top_p=(None if top_p is None else float(top_p)),
-        top_k=(None if top_k is None else int(top_k)),
-        alg=str(alg),
-        alg_temp=(0.0 if alg_temp is None else float(alg_temp)),
-        eps=float(eps),
-        mask_token_id=int(mask_id),
-        output_history=False,
-        return_dict_in_generate=True,
-        generation_logits_hook_func=logits_hook,
-        generation_tokens_hook_func=tokens_hook,
-    )
+    try:
+        out = model.diffusion_generate(
+            prompt,
+            attention_mask=attention_mask,
+            max_new_tokens=int(gen_length),
+            steps=int(steps),
+            temperature=float(temperature),
+            top_p=(None if top_p is None else float(top_p)),
+            top_k=(None if top_k is None else int(top_k)),
+            alg=str(alg),
+            alg_temp=(0.0 if alg_temp is None else float(alg_temp)),
+            eps=float(eps),
+            mask_token_id=int(mask_id),
+            output_history=False,
+            return_dict_in_generate=True,
+            generation_logits_hook_func=logits_hook,
+            generation_tokens_hook_func=tokens_hook,
+        )
+    finally:
+        if native_hidden_hook is not None:
+            native_hidden_hook.remove()
 
     if exact_unmask_mode and commit_logger is not None:
         # Terminal frozen risk of the fully-committed sequence (ρ=0 bin) —

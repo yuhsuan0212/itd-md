@@ -36,11 +36,13 @@ import torch
 class OpCounter:
     forward_launches: int = 0
     forward_rows: int = 0
+    forward_tokens: int = 0
     backward_launches: int = 0
     reward_calls: int = 0
     reward_texts: int = 0
     reward_model_launches: int = 0
     reward_model_rows: int = 0
+    reward_model_tokens: int = 0
 
     def reset(self) -> None:
         for field in fields(self):
@@ -56,12 +58,37 @@ class OpCounter:
 OP_COUNTER = OpCounter()
 
 
-def _batch_rows(args, kwargs) -> int:
-    """Batch size of a module call: leading dim of the first >=2-D tensor arg."""
+def generation_counter_module(module: torch.nn.Module) -> torch.nn.Module:
+    """Return the module whose calls correspond to backbone executions.
+
+    LLaDA and Dream expose a Hugging Face wrapper as the generation model and
+    store the actual bidirectional transformer under ``.model``.  Risk-only
+    forwards may call that core directly to avoid an unused vocabulary head;
+    attaching the counter to the wrapper would then silently miss those calls.
+    Other model families retain the historical wrapper-level hook.
+    """
+    model_type = str(getattr(getattr(module, "config", None), "model_type", "")).lower()
+    core = getattr(module, "model", None)
+    if model_type in {"llada", "dream"} and isinstance(core, torch.nn.Module):
+        return core
+    return module
+
+
+def _batch_shape(args, kwargs) -> tuple[int, int]:
+    """Return ``(rows, tokens)`` from the first sequence-like tensor argument.
+
+    Generation models are called with either token IDs ``[B, L]`` or input
+    embeddings ``[B, L, H]``.  Counting only ``B`` makes a candidate row from
+    a long adversarial prompt look identical to one from a short toxicity
+    prompt, even though bidirectional diffusion backbones process the full
+    sequence.  ``tokens=B*L`` keeps that length dependence visible without
+    changing the measured execution path.
+    """
     for value in list(args) + list(kwargs.values()):
         if torch.is_tensor(value) and value.dim() >= 2:
-            return int(value.shape[0])
-    return 1
+            rows = int(value.shape[0])
+            return rows, rows * int(value.shape[1])
+    return 1, 1
 
 
 def attach_forward_counter(module: torch.nn.Module, *, kind: str = "generation"):
@@ -70,13 +97,15 @@ def attach_forward_counter(module: torch.nn.Module, *, kind: str = "generation")
         raise ValueError(f"Unknown forward-counter kind: {kind!r}")
 
     def _hook(_module, args, kwargs):
-        rows = _batch_rows(args, kwargs)
+        rows, tokens = _batch_shape(args, kwargs)
         if kind == "generation":
             OP_COUNTER.forward_launches += 1
             OP_COUNTER.forward_rows += rows
+            OP_COUNTER.forward_tokens += tokens
         else:
             OP_COUNTER.reward_model_launches += 1
             OP_COUNTER.reward_model_rows += rows
+            OP_COUNTER.reward_model_tokens += tokens
         return None
 
     return module.register_forward_pre_hook(_hook, with_kwargs=True)

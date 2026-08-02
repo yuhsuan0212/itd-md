@@ -49,6 +49,7 @@ from .viz_runner import (
 from utils.op_counter import (
     OP_COUNTER,
     attach_forward_counter,
+    generation_counter_module,
     wrap_reward_scorer,
 )
 from .prompts import (
@@ -314,11 +315,16 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         # method wrapping, backwards via explicit counts at the few
         # autograd sites. Totals land in summary["op_stats"].
         OP_COUNTER.reset()
-        op_hook_handles = [attach_forward_counter(model, kind="generation")]
+        op_hook_handles = [
+            attach_forward_counter(
+                generation_counter_module(model), kind="generation"
+            )
+        ]
         if runtime.smc_proposal_model is not None:
             op_hook_handles.append(
                 attach_forward_counter(
-                    runtime.smc_proposal_model, kind="generation"
+                    generation_counter_module(runtime.smc_proposal_model),
+                    kind="generation",
                 )
             )
         if runtime.reward_scorer is not None:
@@ -634,16 +640,18 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         }
         op_per_prompt = op_stats_summary["per_prompt"]
         logger.info(
-            "Op stats per prompt: fwd=%.1f (rows=%.1f), bwd=%.2f, "
+            "Op stats per prompt: fwd=%.1f (rows=%.1f, token-rows=%.1f), bwd=%.2f, "
             "reward_calls=%.2f (texts=%.1f), reward-model fwd=%.2f "
-            "(rows=%.1f); peak GPU mem (max over ranks)=%.2f GiB",
+            "(rows=%.1f, token-rows=%.1f); peak GPU mem (max over ranks)=%.2f GiB",
             op_per_prompt.get("forward_launches", 0.0),
             op_per_prompt.get("forward_rows", 0.0),
+            op_per_prompt.get("forward_tokens", 0.0),
             op_per_prompt.get("backward_launches", 0.0),
             op_per_prompt.get("reward_calls", 0.0),
             op_per_prompt.get("reward_texts", 0.0),
             op_per_prompt.get("reward_model_launches", 0.0),
             op_per_prompt.get("reward_model_rows", 0.0),
+            op_per_prompt.get("reward_model_tokens", 0.0),
             float(peak_gpu_memory_max) / 2**30,
         )
 
@@ -817,6 +825,12 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             )
             control_config["exact_dr_skip_safe"] = bool(
                 ctrl.get("exact_dr_skip_safe", False)
+            )
+            control_config["exact_dr_runtime_optimized"] = bool(
+                ctrl.get("exact_dr_runtime_optimized", False)
+            )
+            control_config["exact_dr_reuse_selected_state"] = bool(
+                ctrl.get("exact_dr_reuse_selected_state", False)
             )
         if is_bon_selection_method:
             control_config["best_of_n"] = control_best_of_n

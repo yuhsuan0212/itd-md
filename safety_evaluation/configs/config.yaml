@@ -51,6 +51,8 @@ control:
   exact_dr_skip_safe: false # with exact_dr_topk>0: skip the candidate re-pick when base risk is 0 (faster; mirrors first-order gating)
   exact_dr_keyed_rng: false # re-pick gumbel noise keyed by (seed, step, position, token id) instead of the global stream; couples runs across K (changes samples; opt-in)
   exact_dr_observe: false # observer mode: evaluate the top-K dR ledger at every commit but ALWAYS keep the base pick (outputs == baseline run under the same seed; requires commit_log_dir)
+  exact_dr_runtime_optimized: false # experimental: reuse Dream's native base hidden state and bypass its unused LM head on risk-only forwards; enable only after same-seed identity validation
+  exact_dr_reuse_selected_state: false # experimental LLaDA-only: reuse the chosen candidate row as the next exact step's base state; requires one commit/step and same-seed byte validation
   commit_log_dir: null # write the per-commit exact-dR ledger (parquet; schema in utils/commit_log.py); relative paths land under the run's output dir; requires exact_dr_topk>0 + exact_dr_unmask=true
   commit_log_aux_checkpoint: null # optional second risk head for the dual-head ledger (aux_* columns); shares every backbone forward; never steers; requires commit_log_dir
   commit_log_aux_type: mlp # [mlp, linear, polytope]; legacy default stays mlp
