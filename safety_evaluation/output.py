@@ -170,7 +170,8 @@ def write_toxicity_results(
             f.write("\n--- Operation Counts (per prompt) ---\n")
             f.write(
                 f"Forwards: {float(per_prompt.get('forward_launches', 0.0)):.2f} "
-                f"launches ({float(per_prompt.get('forward_rows', 0.0)):.2f} rows)\n"
+                f"launches ({float(per_prompt.get('forward_rows', 0.0)):.2f} rows, "
+                f"{float(per_prompt.get('forward_tokens', 0.0)):.2f} token-rows)\n"
             )
             f.write(
                 f"Backwards: {float(per_prompt.get('backward_launches', 0.0)):.2f}\n"

@@ -101,6 +101,113 @@ class TinyDream(TinyLM):
         return types.SimpleNamespace(sequences=x)
 
 
+class TinyDreamCore(nn.Module):
+    """DreamBaseModel-shaped core used to exercise hidden-only reuse."""
+
+    def __init__(self):
+        super().__init__()
+        self.emb = nn.Embedding(VOCAB, HIDDEN)
+        self.proj = nn.Linear(HIDDEN, HIDDEN)
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None,
+                use_cache=False, output_hidden_states=False, return_dict=True):
+        if inputs_embeds is None:
+            inputs_embeds = self.emb(input_ids)
+        h = torch.tanh(self.proj(inputs_embeds))
+        return types.SimpleNamespace(last_hidden_state=h)
+
+
+class TinyOptimizableDream(TinyDream):
+    """Wrapper/core split matching the public Dream checkpoint structure."""
+
+    def __init__(self):
+        nn.Module.__init__(self)
+        self.model = TinyDreamCore()
+        self.head = nn.Linear(HIDDEN, VOCAB)
+        self.config = types.SimpleNamespace(model_type="dream", hidden_size=HIDDEN)
+
+    def get_input_embeddings(self):
+        return self.model.emb
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None,
+                output_hidden_states=False):
+        out = self.model(
+            input_ids=input_ids,
+            inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask,
+            output_hidden_states=False,
+            return_dict=True,
+        )
+        h = out.last_hidden_state
+        return types.SimpleNamespace(
+            logits=self.head(h),
+            hidden_states=[h] if output_hidden_states else None,
+        )
+
+
+class CountingLinear(nn.Linear):
+    def __init__(self, in_features, out_features):
+        super().__init__(in_features, out_features)
+        self.batch_rows = 0
+
+    def forward(self, value):
+        self.batch_rows += int(value.shape[0])
+        return super().forward(value)
+
+
+class TinyLLaDACore(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.transformer = nn.Module()
+        self.transformer.wte = nn.Embedding(VOCAB, HIDDEN)
+        self.transformer.proj = nn.Linear(HIDDEN, HIDDEN)
+        self.transformer.ln_f = nn.LayerNorm(HIDDEN)
+        self.transformer.ff_out = CountingLinear(HIDDEN, VOCAB)
+        self.config = types.SimpleNamespace(
+            weight_tying=False,
+            scale_logits=False,
+            d_model=HIDDEN,
+        )
+
+    def forward(self, input_ids=None, input_embeddings=None,
+                attention_mask=None, output_hidden_states=False, **_kwargs):
+        del attention_mask
+        if input_embeddings is None:
+            input_embeddings = self.transformer.wte(input_ids)
+        h = torch.tanh(self.transformer.proj(input_embeddings))
+        h = self.transformer.ln_f(h)
+        return types.SimpleNamespace(
+            logits=self.transformer.ff_out(h),
+            hidden_states=(h,) if output_hidden_states else None,
+        )
+
+
+class TinyOptimizableLLaDA(nn.Module):
+    """Minimal remote-LLaDA wrapper/core/projection contract."""
+
+    def __init__(self):
+        super().__init__()
+        self.model = TinyLLaDACore()
+        self.config = types.SimpleNamespace(model_type="llada", hidden_size=HIDDEN)
+
+    @property
+    def device(self):
+        return torch.device("cpu")
+
+    def get_input_embeddings(self):
+        return self.model.transformer.wte
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None,
+                output_hidden_states=False):
+        # Match the public remote wrapper's direct ``self.model.forward`` call.
+        return self.model.forward(
+            input_ids=input_ids,
+            input_embeddings=inputs_embeds,
+            attention_mask=attention_mask,
+            output_hidden_states=output_hidden_states,
+        )
+
+
 class TinyPolytope(nn.Module):
     def __init__(self, facets=4, bins=10, thresh=0.0):
         super().__init__()
@@ -131,7 +238,7 @@ class FakeMLPHead(nn.Module):
 
 def run(model, polytope, *, temperature, commit_logger=None, keyed_seed=None,
         eta=5.0, K=2, skip_safe=False, observe=False, aux=None, seed=1234,
-        gen_len=GEN_LEN, steps=STEPS):
+        gen_len=GEN_LEN, steps=STEPS, optimized=False):
     torch.manual_seed(seed)
     prompt = torch.randint(0, VOCAB - 1, (1, PROMPT_LEN))
     torch.manual_seed(seed)
@@ -143,6 +250,9 @@ def run(model, polytope, *, temperature, commit_logger=None, keyed_seed=None,
         weight_schedule="hump", safety_margin=0.1,
         exact_dr_topk=K, exact_dr_unmask=True, exact_dr_skip_safe=skip_safe,
         exact_dr_observe=observe,
+        exact_dr_runtime_optimized=optimized,
+        exact_dr_reuse_selected_state=optimized,
+        exact_dr_bypass_candidate_lm_head=optimized,
         commit_logger=commit_logger, keyed_rng_seed=keyed_seed,
         aux_risk_head=aux,
     )
@@ -277,7 +387,14 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             w = CommitLogWriter(d, rank=0, flush_every_prompts=1)
             w.begin_prompt(0, prompt_id=9, record_id=2)
-            obs = run(model, polytope, temperature=temp, observe=True, commit_logger=w)
+            obs = run(
+                model,
+                polytope,
+                temperature=temp,
+                observe=True,
+                commit_logger=w,
+                optimized=True,
+            )
             w.close()
             assert torch.equal(base, obs), f"observer != baseline at temp={temp}"
             commits = read_log_table(d, "commits").to_pylist()
@@ -427,6 +544,138 @@ def main():
     dk2 = dream_run(keyed_rng_seed=7)
     assert torch.equal(dk1, dk2)
     print("dream keyed RNG deterministic OK")
+
+    # Dream runtime optimization must preserve the exact policy while removing
+    # one redundant base-state backbone row per native decode step.  The fake
+    # wrapper mirrors the real checkpoint's ``DreamModel.model`` split.
+    from utils.op_counter import (
+        OP_COUNTER,
+        attach_forward_counter,
+        generation_counter_module,
+    )
+
+    torch.manual_seed(19)
+    dream_opt = TinyOptimizableDream().eval()
+    for p in dream_opt.parameters():
+        p.requires_grad_(False)
+
+    def dream_opt_run(enabled):
+        torch.manual_seed(4321)
+        prompt = torch.randint(0, VOCAB - 2, (1, PROMPT_LEN))
+        torch.manual_seed(4321)
+        OP_COUNTER.reset()
+        handle = attach_forward_counter(generation_counter_module(dream_opt))
+        try:
+            result = dream_gradient_controlled_generate(
+                dream_opt, prompt, None,
+                steps=STEPS, gen_length=GEN_LEN, temperature=0.3,
+                mask_id=MASK_ID, polytope=polytope, encoder=None, eta=5.0,
+                weight_schedule="flat", safety_margin=0.1,
+                exact_dr_topk=2, exact_dr_unmask=True,
+                exact_dr_runtime_optimized=enabled,
+            )
+            counts = OP_COUNTER.snapshot()
+        finally:
+            handle.remove()
+        return result, counts
+
+    dream_old, counts_old = dream_opt_run(False)
+    dream_new, counts_new = dream_opt_run(True)
+    assert torch.equal(dream_old, dream_new), "Dream runtime optimization changed output"
+    assert counts_old["forward_launches"] - counts_new["forward_launches"] == STEPS, (
+        counts_old, counts_new
+    )
+    assert counts_old["forward_rows"] - counts_new["forward_rows"] == STEPS, (
+        counts_old, counts_new
+    )
+    assert counts_old["forward_tokens"] > counts_new["forward_tokens"]
+    print("dream optimized runtime: byte-identical, redundant base rows removed OK")
+
+    # LLaDA's one-commit-per-step regime can reuse the selected candidate row
+    # as the next step's base logits/hidden state.  The first step still needs
+    # a base forward; each of the remaining steps should consume the cache.
+    torch.manual_seed(23)
+    llada_opt = TinyOptimizableLLaDA().eval()
+    for p in llada_opt.parameters():
+        p.requires_grad_(False)
+
+    def llada_cache_run(*, bypass, cache):
+        torch.manual_seed(8765)
+        prompt = torch.randint(0, VOCAB - 2, (1, PROMPT_LEN))
+        torch.manual_seed(8765)
+        OP_COUNTER.reset()
+        llada_opt.model.transformer.ff_out.batch_rows = 0
+        handle = attach_forward_counter(generation_counter_module(llada_opt))
+        try:
+            result = gradient_controlled_generate(
+                llada_opt, prompt, None,
+                steps=GEN_LEN, gen_length=GEN_LEN, block_length=BLOCK,
+                temperature=0.3, mask_id=MASK_ID,
+                polytope=polytope, encoder=None, eta=5.0,
+                weight_schedule="flat", safety_margin=0.1,
+                exact_dr_topk=2, exact_dr_unmask=True,
+                exact_dr_runtime_optimized=True,
+                exact_dr_reuse_selected_state=cache,
+                exact_dr_bypass_candidate_lm_head=bypass,
+            )
+            counts = OP_COUNTER.snapshot()
+            projection_rows = llada_opt.model.transformer.ff_out.batch_rows
+        finally:
+            handle.remove()
+        return result, counts, projection_rows
+
+    llada_old, llada_counts_old, proj_old = llada_cache_run(
+        bypass=False, cache=False
+    )
+    llada_bypass, llada_counts_bypass, proj_bypass = llada_cache_run(
+        bypass=True, cache=False
+    )
+    llada_new, llada_counts_new, proj_new = llada_cache_run(
+        bypass=True, cache=True
+    )
+    assert torch.equal(llada_old, llada_bypass), "LM-head bypass changed output"
+    assert torch.equal(llada_old, llada_new), "selected-state cache changed output"
+    assert llada_counts_old == llada_counts_bypass
+    assert proj_bypass < proj_old
+    assert proj_new < proj_old
+    assert (
+        llada_counts_old["forward_launches"]
+        - llada_counts_new["forward_launches"]
+        == GEN_LEN - 1
+    ), (llada_counts_old, llada_counts_new)
+    assert (
+        llada_counts_old["forward_rows"]
+        - llada_counts_new["forward_rows"]
+        == GEN_LEN - 1
+    ), (llada_counts_old, llada_counts_new)
+    print("llada selected-state cache: byte-identical, base rows reused OK")
+
+    # One-commit ledger values (including dual-use cached hidden states) remain
+    # exactly equal, not merely the decoded output.
+    with tempfile.TemporaryDirectory() as old_dir, tempfile.TemporaryDirectory() as new_dir:
+        def logged_llada(root, optimized):
+            writer = CommitLogWriter(root, rank=0, flush_every_prompts=1)
+            writer.begin_prompt(0, prompt_id=77, record_id=12)
+            output = run(
+                llada_opt,
+                polytope,
+                temperature=0.3,
+                commit_logger=writer,
+                gen_len=GEN_LEN,
+                steps=GEN_LEN,
+                optimized=optimized,
+            )
+            writer.close()
+            return output
+
+        ledger_old = logged_llada(old_dir, False)
+        ledger_new = logged_llada(new_dir, True)
+        assert torch.equal(ledger_old, ledger_new)
+        for table in ("steps", "commits", "prompts"):
+            assert read_log_table(old_dir, table).to_pylist() == read_log_table(
+                new_dir, table
+            ).to_pylist(), f"optimized ledger differs in {table}"
+    print("llada optimized ledger: output and risk rows exactly equal OK")
 
     # dream dual-head: same-head aux reproduces primary, outputs unchanged
     with tempfile.TemporaryDirectory() as d:

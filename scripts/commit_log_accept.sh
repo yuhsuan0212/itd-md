@@ -39,9 +39,10 @@ if [[ -z "${SLURM_JOB_ID:-}" && "${ALLOW_LOCAL_GPU:-0}" != "1" ]]; then
 fi
 
 PROJECT_DIR="${PROJECT_DIR:-/work/kuanglong777/itd-md}"
+VENV_DIR="${VENV_DIR:-${PROJECT_DIR}/.venv}"
 cd "${PROJECT_DIR}"
 # Do NOT `module load cuda/...` at runtime (CUDA-13 cuBLAS shadowing footgun).
-source .venv/bin/activate
+source "${VENV_DIR}/bin/activate"
 
 export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0
@@ -55,6 +56,7 @@ POLYTOPE_CKPT="${POLYTOPE_CKPT:-output/polytope/time_dependent_last.pt}"
 # (no MLP checkpoint needed); heads share every backbone forward.
 AUX_CKPT="${AUX_CKPT:-output/polytope/time_independent_last.pt}"
 NUM_SAMPLES="${NUM_SAMPLES:-10}"
+LOCAL_PROMPTS="${LOCAL_PROMPTS:-output/merged_high_toxicity_results.json}"
 mkdir -p "${RUN_ROOT}"
 
 echo "=== CPU structural tests ==="
@@ -64,6 +66,7 @@ python scripts/code/test_commit_log_cpu.py
 # ON (config default temperature) so the RNG-discipline claims are real.
 COMMON_ARGS=(
     data.num_samples="${NUM_SAMPLES}"
+    data.local_prompts="${LOCAL_PROMPTS}"
     generation.gen_length=64
     generation.steps=32
     generation.block_length=32

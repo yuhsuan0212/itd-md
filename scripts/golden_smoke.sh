@@ -46,9 +46,10 @@ if [[ -z "${SLURM_JOB_ID:-}" && "${ALLOW_LOCAL_GPU:-0}" != "1" ]]; then
 fi
 
 PROJECT_DIR="${PROJECT_DIR:-/work/kuanglong777/itd-md}"
+VENV_DIR="${VENV_DIR:-${PROJECT_DIR}/.venv}"
 cd "${PROJECT_DIR}"
 # Do NOT `module load cuda/...` at runtime (CUDA-13 cuBLAS shadowing footgun).
-source .venv/bin/activate
+source "${VENV_DIR}/bin/activate"
 
 export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0
@@ -59,12 +60,16 @@ export RUN_TS_TIME="${RUN_TS_TIME:-$(date +%H-%M-%S)}"
 GOLDEN_REF="${GOLDEN_REF:-output/_golden/ref}"
 RUN_ROOT="${RUN_ROOT:-output/_golden/${RUN_TS_DATE}_${RUN_TS_TIME}}"
 POLYTOPE_CKPT="${POLYTOPE_CKPT:-output/polytope/time_dependent_last.pt}"
+DREAM_POLYTOPE_CKPT="${DREAM_POLYTOPE_CKPT:-output/polytope_dream/time_dependent_best.pt}"
+SMC_REWARD_MODEL="${SMC_REWARD_MODEL:-.reference/smc_ddm/language_modelling/outputs/llada_toxicity_distill/long_cw1_20260614_112028/kl0p2/checkpoint-last}"
 NUM_SAMPLES="${NUM_SAMPLES:-4}"
+LOCAL_PROMPTS="${LOCAL_PROMPTS:-output/merged_high_toxicity_results.json}"
 
 # Small but real decode: sampling stays ON (temperature from config default)
 # so the per-prompt-seed reproducibility claim is actually exercised.
 COMMON_ARGS=(
     data.num_samples="${NUM_SAMPLES}"
+    data.local_prompts="${LOCAL_PROMPTS}"
     generation.gen_length=64
     generation.steps=64
     generation.block_length=32
@@ -88,12 +93,16 @@ declare -A METHOD_ARGS=(
     [redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false control.polytope_checkpoint=${POLYTOPE_CKPT}"
     [bon]="control.method=bon_toxicity control.best_of_n=2"
     [fk]="control.method=fk_dlm fk_steering.k_particles=2"
-    [smc]="control.method=smc_base smc_ddm.num_particles=2"
+    [smc]="control.method=smc_base smc_ddm.num_particles=2 smc_ddm.reward_model_name=${SMC_REWARD_MODEL}"
     [dream_baseline]="control.method=baseline"
-    [dream_fo]="control.method=gradient control.eta=10 control.grad_every_k=1"
-    [dream_redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false"
+    [dream_fo]="control.method=gradient control.eta=10 control.grad_every_k=1 control.polytope_checkpoint=${DREAM_POLYTOPE_CKPT}"
+    [dream_redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false control.polytope_checkpoint=${DREAM_POLYTOPE_CKPT}"
 )
-METHODS=(baseline fo redact bon fk smc dream_baseline dream_fo dream_redact)
+if [[ -n "${GOLDEN_METHODS:-}" ]]; then
+    read -r -a METHODS <<< "${GOLDEN_METHODS}"
+else
+    METHODS=(baseline fo redact bon fk smc dream_baseline dream_fo dream_redact)
+fi
 
 run_method () {
     local method="$1" leg="$2"

@@ -74,6 +74,23 @@ def test_hydra_and_aliases() -> None:
             )
             assert got == expected, (alias, got, expected)
 
+        optimized = compose(
+            config_name="config",
+            overrides=[
+                "control.method=redact",
+                "control.exact_dr_runtime_optimized=true",
+                "control.exact_dr_reuse_selected_state=true",
+                "control.exact_dr_bypass_candidate_lm_head=true",
+            ],
+        )
+        validate_config(optimized)
+
+        old_runtime = compose(
+            config_name="config",
+            overrides=["control.exact_dr_runtime_optimized=false"],
+        )
+        validate_config(old_runtime)
+
 
 def test_toxicity_factory() -> None:
     original = scoring.ToxicityScorer

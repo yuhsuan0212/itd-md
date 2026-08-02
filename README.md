@@ -178,3 +178,22 @@ python main.py safety_eval control.risk_model_type=mlp \
 
 Exact-ΔR steering (`exact_dr_topk>0`) is head-family agnostic and supports
 `risk_model_type=polytope`, `linear`, and `mlp`.
+
+### Exact-ΔR runtime
+
+Each evaluated commit position uses one batched backbone pass over its top-K
+candidate rows, not K separate launches. Because a diffusion backbone processes
+the full prompt-plus-response sequence for every row, row count and sequence
+length both matter; evaluation logs report launches, rows, and token-rows.
+
+The compatibility-preserving optimizations are enabled by default through
+`control.exact_dr_runtime_optimized=true`. Dream reuses the native decode hidden
+state and bypasses unused candidate vocabulary projections; LLaDA retains only
+the final hidden state and bypasses the unused K-row vocabulary projection.
+These paths match the historical generations byte-for-byte in the golden gate.
+
+`control.exact_dr_reuse_selected_state=true` is a separate LLaDA-only fast path
+that reuses the chosen candidate state as the next base state. It substantially
+reduces backbone work, but changes floating-point batching and can therefore
+change later token decisions. It is intentionally off by default and requires a
+fresh end-to-end result run whenever enabled.

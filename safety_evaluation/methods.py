@@ -143,6 +143,9 @@ def dispatch_generation(
                     "exact_dr_max_logit_regret", None
                 ),
                 exact_dr_observe=bool(ctrl.get("exact_dr_observe", False)),
+                exact_dr_runtime_optimized=bool(
+                    ctrl.get("exact_dr_runtime_optimized", False)
+                ),
                 trace_recorder=trace_recorder,
                 commit_logger=commit_logger,
                 keyed_rng_seed=keyed_rng_seed,
@@ -169,6 +172,15 @@ def dispatch_generation(
                 "exact_dr_max_logit_regret", None
             ),
             exact_dr_observe=bool(ctrl.get("exact_dr_observe", False)),
+            exact_dr_runtime_optimized=bool(
+                ctrl.get("exact_dr_runtime_optimized", False)
+            ),
+            exact_dr_reuse_selected_state=bool(
+                ctrl.get("exact_dr_reuse_selected_state", False)
+            ),
+            exact_dr_bypass_candidate_lm_head=bool(
+                ctrl.get("exact_dr_bypass_candidate_lm_head", False)
+            ),
             trace_recorder=trace_recorder,
             commit_logger=commit_logger,
             keyed_rng_seed=keyed_rng_seed,
