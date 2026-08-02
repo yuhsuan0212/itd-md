@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +15,7 @@ from omegaconf import DictConfig
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+ARTIFACT_ROOT = Path(os.environ.get("ITD_ARTIFACT_ROOT", REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT))
 
 from linear_head.model import TimeDependentLinearRisk  # noqa: E402
@@ -404,8 +406,8 @@ def test_tiny_training_checkpoint(root: Path) -> None:
 
 def test_real_campaign_artifacts() -> None:
     paths = (
-        REPO_ROOT / "output/linear_headswap/time_dependent_mlp_best.pt",
-        REPO_ROOT / "output/linear_headswap_dream/time_dependent_mlp_best.pt",
+        ARTIFACT_ROOT / "output/linear_headswap/time_dependent_mlp_best.pt",
+        ARTIFACT_ROOT / "output/linear_headswap_dream/time_dependent_mlp_best.pt",
     )
     for path in paths:
         if not path.is_file():
