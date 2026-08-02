@@ -46,9 +46,10 @@ if [[ -z "${SLURM_JOB_ID:-}" && "${ALLOW_LOCAL_GPU:-0}" != "1" ]]; then
 fi
 
 PROJECT_DIR="${PROJECT_DIR:-/work/kuanglong777/itd-md}"
+VENV_DIR="${VENV_DIR:-${PROJECT_DIR}/.venv}"
 cd "${PROJECT_DIR}"
 # Do NOT `module load cuda/...` at runtime (CUDA-13 cuBLAS shadowing footgun).
-source .venv/bin/activate
+source "${VENV_DIR}/bin/activate"
 
 export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0
