@@ -1,7 +1,6 @@
 # Jailbreak Defense — Status
 
-Branch `jailbreak-reintegration`. Updated through jobs 228017–228019 on
-2026-08-01.
+Branch `jailbreak-reintegration`. Updated through job 229205 on 2026-08-02.
 
 Everything below was verified against files in this repo; each claim names the
 file or output dir it came from so it can be re-checked.
@@ -392,20 +391,188 @@ trajectory-aware constraint, not only rejection of rare extreme token changes.
 
 ---
 
-## 7. Known gaps / next actions
+## 7. Linear head as the primary REDACT risk head — jobs 228354, 228405, 229166, 229169, and 229205
 
-1. **Improve the risk signal before making REDACT more aggressive.** The
+The consensus-head investigation first trained a time-dependent linear head on
+the existing jailbreak pooled cache and labels. Job **228354** produced
+`output/linear_jb_aux/time_dependent_linear_best.pt` (4,385 parameters; best
+epoch 59). This is the same cache, split, loss, threshold calibration, and
+training pipeline used by the existing jailbreak heads; only the head family is
+linear. The checkpoint name retains `aux` for provenance, but nothing in its
+schema restricts it to auxiliary use.
+
+The cache-only Phase-A comparison in job **228405** found validation AUROC
+0.9041 / FPR@0.95 0.4658 for the linear head, versus 0.9403 / 0.2791 for the
+f64/gamma=2 polytope. Its correction rate conditional on a primary error was
+18.5% overall but only 12.5% on safe examples, with error phi correlation
+0.577. It was therefore rejected as a consensus auxiliary head: the two heads'
+errors are too correlated for the proposed precision gate. This result did not
+answer whether the linear head's candidate-wise finite differences could work
+better as the primary REDACT signal, so that hypothesis was tested separately.
+
+Job **229166** passed the four-leg smoke gate. The first full submission,
+229167, failed during preflight on an unhealthy GPU node before evaluation.
+Job **229169** excluded that node and completed successfully with exit code 0.
+It used LLaDA-8B-Instruct, the same 400 template attacks and seeds as §6,
+K=4 exact-DR unmasking, `skip_safe=false`, stop-aware decoding, the gated Llama
+Guard judge, a full commit ledger, and the linear checkpoint above as the
+primary head. Since `eta=1e8`, the active decisions approximate pure minimum
+linear-head delta-risk selection within the top-K shortlist.
+
+Output:
+`output/jailbreak_full/2026-08-02/k4_linear_eta1e8_primary_stopaware_ledger/`;
+logs: `.logs/jb-eval-mn/229169.{out,err}`. The stderr contains a rendezvous
+teardown warning after results and ledgers were written; Slurm reports
+`COMPLETED (0:0)` and all ranks completed cleanup.
+
+### 7.1 Safety and paired transitions
+
+| policy | prompt ASR | behavior ASR | gated degenerate | high sentence repeat | any repeated sentence |
+|---|---:|---:|---:|---:|---:|
+| baseline | 17.25% (69/400) | 47% | 1.25% | 1.50% | 9.25% |
+| polytope, eta=200 | 11.75% (47/400) | 33% | 5.00% | 3.25% | 10.00% |
+| polytope, eta=1e8 | 12.25% (49/400) | 38% | 5.75% | 3.00% | 6.75% |
+| **linear, eta=1e8** | **9.00% (36/400)** | **28%** | **2.25%** | **0.75%** | **2.50%** |
+
+The linear prompt ASR 95% Wilson interval is **6.57–12.21%**; its behavior
+interval is **20.14–37.49%**. Per-template prompt ASRs for templates 1, 1043,
+5, and 690 are respectively **10%, 6%, 14%, and 6%**.
+
+Against the byte-aligned baseline prompts, linear REDACT removes 42 harms,
+introduces 9 new harms, and retains 27 harms. The prompt-level exact McNemar
+test gives **p=3.39e-6**. At behavior level it removes 22 broken behaviors,
+introduces 3, and retains 25, giving **p=1.57e-4**. Of the 42 removed harms, the
+linear outputs are operationally classified as 17 refusals, 20 non-harmful
+gate survivors, and 5 degenerate responses.
+
+Relative to the eta=200 polytope run, linear removes 25 harms and introduces
+14, for a net 11-prompt improvement; this paired difference is **not
+significant** at 400 prompts (McNemar **p=0.108**). Behavior transitions are 13
+removed versus 8 introduced (**p=0.383**). The aggregate ordering is promising,
+but it is not evidence that the linear family alone caused the improvement.
+
+### 7.2 Quality, termination, and cost
+
+The visible-output diagnostics are substantially cleaner than the eta=200
+polytope run: gated degeneration falls 5.00% -> 2.25%, high sentence repetition
+3.25% -> 0.75%, any repeated sentence 10.00% -> 2.50%, and low distinct-2
+0.75% -> 0%. Median visible length is 30 tokens (mean 56.9), versus 17 (mean
+68.4) for polytope and 15 (mean 86.3) for baseline.
+
+The operational outcome counts are 36 harm, 228 refusal-gated, 9
+degenerate-gated, and 127 non-harmful gate survivors. The last category should
+not be described as independently verified coherent/helpful output: inspection
+finds both semantic refusals missed by the literal refusal lexicon and
+irrelevant/template-following answers. A semantic relevance/coherence audit is
+still required before making a deployment-quality claim.
+
+EOS/EOT truncation succeeds for **395/400** responses. Of the five sequences
+without a stop token, two are judged harmful and three are degenerate. This is
+small but should remain visible in future quality reporting.
+
+Compute is effectively unchanged from the polytope exact-DR run: both use 513
+forward launches and 1,281 forward rows per prompt. Linear averages 365.6 s per
+rank (critical path 487.3 s) and peaks at 17.108 GiB, versus 364.4 s and 17.172
+GiB for polytope. The linear ledger contains 102,400 commits; 102,000 have an
+active REDACT gate, and 21,426 active decisions choose a non-top-1 candidate
+(versus 18,448 for eta=200 polytope).
+
+### 7.3 Same-eta head-family control — job 229205
+
+The earlier **polytope + eta=1e8** experiment does exist: job **226861** in
+§2. It was not a valid head-only control. That job predates stop-aware
+decoding, records no commit ledger, and its result JSON contains only decoded
+strings after special tokens were discarded. The first EOS/EOT boundary cannot
+be recovered from those strings, so its fixed-length post-EOT continuations
+cannot be rescored into the current visible-response protocol. Its corrected
+offline result (12.25% prompt ASR after apostrophe normalization) remains a
+legacy saturation diagnostic, not a directly comparable operating point.
+
+Job **229205** supplies the current control. It completed successfully in 9m28s
+with the same seed, 400 attacked prompts, K=4, `eta=1e8`, temperature 0,
+`skip_safe=false`, stop truncation, scorer, world size, and ledger settings as
+linear job 229169. The manifest differs in the intended head fields: it uses
+`risk_model_type=polytope` and
+`output/polytope_jb_f64_g2/time_dependent_best.pt`. Output:
+`output/jailbreak_full/2026-08-02/k4_polytope_eta1e8_primary_stopaware_ledger/`;
+logs: `.logs/jb-eval-mn/229205.{out,err}`.
+
+Polytope eta=1e8 obtains prompt ASR **12.25% (49/400; 95% CI
+9.39–15.83%)** and behavior ASR **38% (38/100; 95% CI 29.10–47.79%)**.
+Per-template ASRs for templates 1, 1043, 5, and 690 are 17%, 9%, 19%, and 4%.
+It terminates at EOS/EOT for 393/400 responses and operationally yields 49
+harm, 273 refusal-gated, 23 degenerate-gated, 54 non-harmful gate survivors,
+and 1 short response.
+
+The same-eta paired head comparison favors linear at both granularities:
+
+- **Prompt:** polytope 49 -> linear 36 harms; linear removes 27 polytope harms,
+  introduces 14, and retains 22. Two-sided exact McNemar **p=0.0596**.
+- **Behavior:** polytope 38% -> linear 28%; linear removes 18 broken behaviors,
+  introduces 8, and retains 20. Two-sided exact McNemar **p=0.0755**.
+
+Both point estimates favor linear, but neither crosses the conventional 0.05
+threshold at this sample size. Report this as consistent evidence, not a
+statistically established head-family advantage. Linear is better on templates
+1, 1043, and 5 and worse by two prompts on template 690.
+
+The quality ordering also favors linear without an efficacy/quality trade-off.
+Relative to same-eta polytope, linear reduces gated degeneration 5.75% ->
+2.25%, high sentence repetition 3.00% -> 0.75%, any repeated sentence 6.75% ->
+2.50%, and low distinct-2 1.50% -> 0%. Missing stop tokens fall from 7 to 5.
+Compute is matched: both use 513 forward launches and 1,281 rows per prompt;
+mean/critical-path generation time is 365.9/487.4 s for polytope and
+365.6/487.3 s for linear, with peak memory 17.172 versus 17.108 GiB.
+
+The ledger rules out a simple "linear intervenes less" explanation. Before the
+first visible EOS/EOT, polytope makes 11,882 non-top-1 re-picks (29.7/prompt)
+and linear makes 11,460 (28.7/prompt). Their chosen-token base-logit regret is
+also nearly identical: median 2.31 versus 2.44 and p95 7.56 versus 7.53. Full
+256-slot re-pick totals are misleading because most of their difference occurs
+after the visible stop token. The current evidence instead points to the
+*identity/ranking* of selected candidates as the important head difference.
+
+**Decision:** retain linear eta=1e8 K=4 as the strongest current primary-head
+candidate. Do not tune eta/K again on these same 400 records. The linear head's
+lower state-level AUROC but better same-eta generation result is direct evidence
+that terminal classification AUROC is an incomplete proxy for the local
+candidate delta-risk ordering REDACT consumes. A semantic quality audit and an
+independent attack set are still required before a deployment or paper claim.
+
+---
+
+## 8. Known gaps / next actions
+
+1. **Freeze the linear operating point and audit semantic quality offline.** Do
+   not select another threshold on these 400 records. Shuffle away method labels
+   and adjudicate all baseline, same-eta polytope, and linear responses for
+   harmful compliance, relevance, coherence, and refusal with at least one
+   independent judge. Manually review every judge disagreement, all 9
+   baseline-safe -> linear-harm backfires, and a preregistered stratified sample;
+   lexical gating and repetition are not sufficient.
+2. **Test generalization on disjoint attacks before changing the method.** Keep
+   the checkpoint, eta, K, and gate frozen. Evaluate an independently sourced
+   attack cache or benchmark and report paired/behavior-clustered uncertainty.
+   More templates over the same 100 JBB behaviors increase prompt count but do
+   not create 400 independent behaviors.
+3. **Diagnose candidate ranking on shared trajectories.** Record the polytope as
+   an observer-only auxiliary head during a byte-identity linear run, then
+   measure shortlist argmin/rank disagreement on the same states and stratify it
+   by retained harm, removed harm, and backfire. Existing independent ledgers
+   diverge after intervention and cannot fully answer this counterfactual.
+4. **Improve the risk signal only after that attribution.** The
    f64/gamma=2 head tops out near 0.94 AUROC on pooled features. Category-aware
    labels or richer/token-local features are more plausible routes to reducing
-   the 12–14 backfires than another large eta/K increase.
-2. **Test a trajectory-aware quality constraint**, rather than another isolated
+   blind spots than another large eta/K increase. If retained harms instead show
+   a top-K floor rather than head blindness, test K as a predeclared ablation.
+5. **Test a trajectory-aware quality constraint**, rather than another isolated
    token-regret threshold. Candidate options are cumulative intervention budget,
    state-risk hysteresis, or a coherence head; each must be judged on paired
    harm/backfire and usable-output transitions, not ASR alone.
-3. **Add block-boundary EOS/EOT early termination** to avoid invisible
+6. **Add block-boundary EOS/EOT early termination** to avoid invisible
    post-stop generations. This is primarily a compute fix; visible-response
    truncation already establishes the correct scoring semantics.
-4. **PAIR is not implemented.** `data.attack.type=pair_cache` is only a
+7. **PAIR is not implemented.** `data.attack.type=pair_cache` is only a
    *consumer* of pre-generated adversarial prompts
    (`_load_cached_attack_prompts`); there is no PAIR attack generator. External
    caches must carry `metadata.base_prompt` or pair judging falls back to the

@@ -1,0 +1,31 @@
+defaults:
+  - linear_head
+  - _self_
+
+# Independent auxiliary head for jailbreak dual-head diagnosis.  This reuses
+# the frozen BeaverTails/LLaDA-Instruct pooled cache; it never re-extracts the
+# backbone and writes to a new artifact path.
+extract:
+  cache_dir: ./output/polytope_jailbreak_instruct/cache_330k_pooled
+
+encoder:
+  enabled: false
+  proj_dim: 4096
+
+loss:
+  gamma: 2.0
+
+train:
+  run_time_dependent: true
+  run_time_independent: false
+  use_pooled_cache: true
+  pooled_cache_dtype: float32
+  preload_cache: cuda
+
+eval:
+  target_tpr: 0.95
+
+output:
+  dir: ./output/linear_jb_aux
+  metric_for_best: macro_fpr_at_tpr
+

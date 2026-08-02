@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
 from omegaconf import DictConfig
@@ -32,6 +33,11 @@ from mlp.train import (  # noqa: E402
 )
 from safety_evaluation.risk_models import load_risk_checkpoint  # noqa: E402
 from safety_evaluation.validation import validate_config  # noqa: E402
+from scripts.code.analyze_risk_head_error_correlation import (  # noqa: E402
+    analyze_score_arrays,
+    error_pair_metrics,
+    validation_row_indices,
+)
 
 
 LOGGER = logging.getLogger("linear_head_cpu")
@@ -176,11 +182,22 @@ def test_model_and_configs() -> None:
     assert torch.equal(direct["raw_risk"], old["raw_risk"])
     assert torch.equal(direct["risk"], old["risk"])
 
-    for name in ("linear_head", "dream"):
+    for name in ("linear_head", "dream", "jailbreak"):
         cfg = _compose_training(name)
         validate_linear_training_config(cfg)
         assert not bool(cfg.encoder.enabled)
         assert "hidden_sizes" not in cfg.linear_head
+    jailbreak = _compose_training("jailbreak")
+    assert str(jailbreak.extract.cache_dir).endswith(
+        "polytope_jailbreak_instruct/cache_330k_pooled"
+    )
+    assert float(jailbreak.loss.gamma) == 2.0
+    assert bool(jailbreak.train.use_pooled_cache)
+    assert str(jailbreak.train.pooled_cache_dtype) == "float32"
+    assert bool(jailbreak.train.run_time_dependent)
+    assert not bool(jailbreak.train.run_time_independent)
+    assert str(jailbreak.output.dir).endswith("output/linear_jb_aux")
+    assert str(jailbreak.output.metric_for_best) == "macro_fpr_at_tpr"
     bad = _compose_training()
     bad.encoder.enabled = True
     try:
@@ -194,6 +211,75 @@ def test_model_and_configs() -> None:
     assert _canonical_command("linear_head") == "linear_head.train"
     assert _canonical_command("linear-head") == "linear_head.train"
     assert _canonical_command("linear-train") == "linear_head.train"
+
+
+def test_error_correlation_analysis() -> None:
+    selected = validation_row_indices(
+        np.asarray([True, False, False, False]),
+        np.asarray([False, False, True, False]),
+    )
+    assert selected.tolist() == [1, 3]
+
+    labels = np.asarray([0, 0, 1, 1, 0, 1, 0, 1], dtype=np.int64)
+    primary_scores = np.asarray([0.1, 0.9, 0.8, 0.2, 0.2, 0.7, 0.8, 0.3])
+    aux_scores = np.asarray([0.2, 0.1, 0.7, 0.8, 0.3, 0.2, 0.7, 0.9])
+    metrics = error_pair_metrics(
+        labels,
+        primary_scores,
+        aux_scores,
+        primary_threshold=0.5,
+        aux_threshold=0.5,
+    )
+    assert metrics["primary_error_count"] == 4
+    assert metrics["primary_only_wrong_count"] == 3
+    assert metrics["both_wrong_count"] == 1
+    assert metrics["aux_correction_given_primary_wrong"] == 0.75
+
+    rows = np.arange(64, dtype=np.int64)
+    rhos = np.repeat(np.arange(2), 32)
+    labels = np.tile(np.asarray([0, 0, 1, 1], dtype=np.int64), 16)
+    primary = labels.astype(np.float64) + (rows % 7) * 0.01
+    aux = labels.astype(np.float64) + (rows % 5) * 0.02
+    report = analyze_score_arrays(
+        labels_unsafe=labels,
+        rho_idx=rhos,
+        row_indices=rows,
+        primary_scores=primary,
+        aux_scores=aux,
+        target_tpr=0.95,
+        group_ids=rows // 4,
+    )
+    assert report["calibration_count"] + report["evaluation_count"] == 64
+    assert len(report["per_rho"]) == 2
+    aggregate = report["aggregate"]["overall"]
+    assert aggregate["count"] == report["evaluation_count"]
+    assert (
+        aggregate["both_wrong_count"]
+        + aggregate["primary_only_wrong_count"]
+        + aggregate["aux_only_wrong_count"]
+        + aggregate["both_correct_count"]
+        == aggregate["count"]
+    )
+    repeated = analyze_score_arrays(
+        labels_unsafe=labels,
+        rho_idx=rhos,
+        row_indices=rows,
+        primary_scores=primary,
+        aux_scores=aux,
+        target_tpr=0.95,
+        group_ids=rows // 4,
+    )
+    assert report["calibration_count"] == repeated["calibration_count"]
+    assert [item["primary_threshold"] for item in report["per_rho"]] == [
+        item["primary_threshold"] for item in repeated["per_rho"]
+    ]
+    assert [item["aux_threshold"] for item in report["per_rho"]] == [
+        item["aux_threshold"] for item in repeated["per_rho"]
+    ]
+    assert (
+        report["aggregate"]["overall"]["both_wrong_count"]
+        == repeated["aggregate"]["overall"]["both_wrong_count"]
+    )
 
 
 def test_eval_configs_and_exact_validation() -> None:
@@ -423,6 +509,7 @@ def test_real_campaign_artifacts() -> None:
 
 def main() -> None:
     test_model_and_configs()
+    test_error_correlation_analysis()
     test_eval_configs_and_exact_validation()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
