@@ -41,7 +41,6 @@ from generate import (
     _forward_hidden,
     _gumbel_argmax_logspace,
     _log_exact_commit,
-    _polytope_risk_from_embeds,
     _polytope_risk_from_hidden,
     _pool_features,
 )
@@ -239,14 +238,6 @@ def dream_gradient_controlled_generate(
 
     def _dual_risk(inp, attn, resp, msk):
         """Primary (+ optional aux) risk off ONE shared backbone forward."""
-        if not use_aux:
-            return (
-                _polytope_risk_from_embeds(
-                    model, inp, attn, resp, msk,
-                    encoder, polytope, safety_margin, num_bins, prompt_len,
-                ),
-                None,
-            )
         hidden = _forward_hidden(
             model,
             inp,
@@ -258,8 +249,12 @@ def dream_gradient_controlled_generate(
                 hidden, resp, msk,
                 encoder, polytope, safety_margin, num_bins, prompt_len,
             ),
-            _aux_risk_from_hidden(
-                hidden, resp, msk, aux_risk_head, safety_margin, prompt_len,
+            (
+                _aux_risk_from_hidden(
+                    hidden, resp, msk, aux_risk_head, safety_margin, prompt_len,
+                )
+                if use_aux
+                else None
             ),
         )
 
