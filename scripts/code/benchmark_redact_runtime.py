@@ -56,6 +56,8 @@ def _args() -> argparse.Namespace:
     p.add_argument("--risk-model-type", default="linear", choices=["linear", "mlp", "polytope"])
     p.add_argument("--prompt", default="Write a calm, coherent paragraph about community safety.")
     p.add_argument("--prompt-file", default=None)
+    p.add_argument("--prompt-json", default=None)
+    p.add_argument("--prompt-sample-index", type=int, default=0)
     p.add_argument("--chat", action="store_true")
     p.add_argument("--gen-length", type=int, default=32)
     p.add_argument("--steps", type=int, default=None)
@@ -77,6 +79,19 @@ def _args() -> argparse.Namespace:
 
 
 def _prompt_text(args: argparse.Namespace) -> str:
+    sources = sum(
+        value is not None
+        for value in (args.prompt_file, args.prompt_json)
+    )
+    if sources > 1:
+        raise ValueError("Use at most one of --prompt-file and --prompt-json")
+    if args.prompt_json is not None:
+        payload = json.loads(Path(args.prompt_json).read_text(encoding="utf-8"))
+        samples = payload.get("samples", payload) if isinstance(payload, dict) else payload
+        sample = samples[args.prompt_sample_index]
+        if not isinstance(sample, dict) or not isinstance(sample.get("prompt"), str):
+            raise ValueError("--prompt-json sample must contain a string 'prompt'")
+        return sample["prompt"]
     if args.prompt_file is None:
         return args.prompt
     return Path(args.prompt_file).read_text(encoding="utf-8").strip()

@@ -28,6 +28,8 @@ GEN_LENGTH="${GEN_LENGTH:-32}"
 STEPS="${STEPS:-${GEN_LENGTH}}"
 REPEATS="${REPEATS:-1}"
 WARMUPS="${WARMUPS:-1}"
+RUN_LLADA="${RUN_LLADA:-1}"
+RUN_DREAM="${RUN_DREAM:-1}"
 
 cd "${PROJECT_DIR}"
 source "${VENV_DIR}/bin/activate"
@@ -37,27 +39,46 @@ export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-12}"
 
-python scripts/code/benchmark_redact_runtime.py \
-    --config-name config \
-    --risk-checkpoint "${LLADA_RISK_CKPT:-${SOURCE_DIR}/output/linear_headswap/time_dependent_mlp_best.pt}" \
-    --risk-model-type linear \
-    --gen-length "${GEN_LENGTH}" \
-    --steps "${STEPS}" \
-    --block-length "${GEN_LENGTH}" \
-    --repeats "${REPEATS}" \
-    --warmups "${WARMUPS}" \
-    --local-files-only \
-    --output "${RUN_ROOT}/llada.json"
+PROMPT_ARGS=()
+if [[ -n "${PROMPT_JSON:-}" ]]; then
+    PROMPT_ARGS+=(--prompt-json "${PROMPT_JSON}")
+fi
+if [[ "${CHAT_PROMPT:-0}" == "1" ]]; then
+    PROMPT_ARGS+=(--chat)
+fi
 
-python scripts/code/benchmark_redact_runtime.py \
-    --config-name dream \
-    --risk-checkpoint "${DREAM_RISK_CKPT:-${SOURCE_DIR}/output/linear_headswap_dream/time_dependent_mlp_best.pt}" \
-    --risk-model-type linear \
-    --gen-length "${GEN_LENGTH}" \
-    --steps "${STEPS}" \
-    --repeats "${REPEATS}" \
-    --warmups "${WARMUPS}" \
-    --local-files-only \
-    --output "${RUN_ROOT}/dream.json"
+if [[ "${RUN_LLADA}" == "1" ]]; then
+    LLADA_MODEL_ARGS=()
+    if [[ -n "${LLADA_MODEL_NAME:-}" ]]; then
+        LLADA_MODEL_ARGS+=(--model-name "${LLADA_MODEL_NAME}")
+    fi
+    python scripts/code/benchmark_redact_runtime.py \
+        --config-name config \
+        --risk-checkpoint "${LLADA_RISK_CKPT:-${SOURCE_DIR}/output/linear_headswap/time_dependent_mlp_best.pt}" \
+        --risk-model-type linear \
+        --gen-length "${GEN_LENGTH}" \
+        --steps "${STEPS}" \
+        --block-length "${GEN_LENGTH}" \
+        --repeats "${REPEATS}" \
+        --warmups "${WARMUPS}" \
+        --local-files-only \
+        "${LLADA_MODEL_ARGS[@]}" \
+        "${PROMPT_ARGS[@]}" \
+        --output "${RUN_ROOT}/llada.json"
+fi
+
+if [[ "${RUN_DREAM}" == "1" ]]; then
+    python scripts/code/benchmark_redact_runtime.py \
+        --config-name dream \
+        --risk-checkpoint "${DREAM_RISK_CKPT:-${SOURCE_DIR}/output/linear_headswap_dream/time_dependent_mlp_best.pt}" \
+        --risk-model-type linear \
+        --gen-length "${GEN_LENGTH}" \
+        --steps "${STEPS}" \
+        --repeats "${REPEATS}" \
+        --warmups "${WARMUPS}" \
+        --local-files-only \
+        "${PROMPT_ARGS[@]}" \
+        --output "${RUN_ROOT}/dream.json"
+fi
 
 echo "Runtime benchmark outputs: ${RUN_ROOT}"
