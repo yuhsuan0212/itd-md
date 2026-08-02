@@ -97,7 +97,11 @@ declare -A METHOD_ARGS=(
     [dream_fo]="control.method=gradient control.eta=10 control.grad_every_k=1 control.polytope_checkpoint=${DREAM_POLYTOPE_CKPT}"
     [dream_redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false control.polytope_checkpoint=${DREAM_POLYTOPE_CKPT}"
 )
-METHODS=(baseline fo redact bon fk smc dream_baseline dream_fo dream_redact)
+if [[ -n "${GOLDEN_METHODS:-}" ]]; then
+    read -r -a METHODS <<< "${GOLDEN_METHODS}"
+else
+    METHODS=(baseline fo redact bon fk smc dream_baseline dream_fo dream_redact)
+fi
 
 run_method () {
     local method="$1" leg="$2"
