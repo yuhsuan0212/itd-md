@@ -61,15 +61,16 @@ OP_COUNTER = OpCounter()
 def generation_counter_module(module: torch.nn.Module) -> torch.nn.Module:
     """Return the module whose calls correspond to backbone executions.
 
-    LLaDA and Dream expose a Hugging Face wrapper as the generation model and
-    store the actual bidirectional transformer under ``.model``.  Risk-only
-    forwards may call that core directly to avoid an unused vocabulary head;
-    attaching the counter to the wrapper would then silently miss those calls.
-    Other model families retain the historical wrapper-level hook.
+    Dream exposes a Hugging Face wrapper and risk-only optimized forwards call
+    its ``.model`` core directly, so the hook belongs on that core.  LLaDA's
+    remote-code wrapper, however, invokes ``self.model.forward(...)`` instead
+    of ``self.model(...)``; a module hook on its core would therefore never
+    fire.  All current LLaDA paths traverse the wrapper, so it retains the
+    historical wrapper-level hook.
     """
     model_type = str(getattr(getattr(module, "config", None), "model_type", "")).lower()
     core = getattr(module, "model", None)
-    if model_type in {"llada", "dream"} and isinstance(core, torch.nn.Module):
+    if model_type == "dream" and isinstance(core, torch.nn.Module):
         return core
     return module
 

@@ -61,6 +61,7 @@ def _args() -> argparse.Namespace:
     p.add_argument("--safety-margin", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=1234)
     p.add_argument("--repeats", type=int, default=2)
+    p.add_argument("--warmups", type=int, default=1)
     p.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=None)
     p.add_argument("--output", required=True)
     p.add_argument("--require-identity", action="store_true")
@@ -99,6 +100,8 @@ def main() -> None:
         raise RuntimeError("benchmark_redact_runtime.py requires CUDA")
     if args.repeats < 1:
         raise ValueError("--repeats must be >= 1")
+    if args.warmups < 0:
+        raise ValueError("--warmups must be >= 0")
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
     log = logging.getLogger("redact-runtime")
@@ -153,6 +156,7 @@ def main() -> None:
         torch.manual_seed(args.seed + repeat)
         torch.cuda.manual_seed_all(args.seed + repeat)
         OP_COUNTER.reset()
+        allocated_before = torch.cuda.memory_allocated(device)
         torch.cuda.reset_peak_memory_stats(device)
         handle = attach_forward_counter(generation_counter_module(model))
         torch.cuda.synchronize(device)
@@ -221,6 +225,7 @@ def main() -> None:
             "repeat": repeat,
             "elapsed_seconds": elapsed,
             "peak_allocated_bytes": peak,
+            "incremental_peak_bytes": max(0, peak - allocated_before),
             "op_counts": counts,
             "token_ids": tokens,
             "decoded": tokenizer.decode(tokens, skip_special_tokens=False),
@@ -228,6 +233,9 @@ def main() -> None:
 
     runs: list[dict] = []
     identity_failures: list[dict] = []
+    for warmup in range(args.warmups):
+        for name in variants:
+            run_one(name, -(warmup + 1))
     for repeat in range(args.repeats):
         order = variants if repeat % 2 == 0 else list(reversed(variants))
         repeat_runs = {name: run_one(name, repeat) for name in order}
@@ -269,6 +277,7 @@ def main() -> None:
             "temperature": temperature,
             "eta": args.eta,
             "top_k": args.top_k,
+            "warmups": args.warmups,
         },
         "summaries": summaries,
         "identity_failures": identity_failures,

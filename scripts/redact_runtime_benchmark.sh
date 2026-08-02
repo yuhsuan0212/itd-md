@@ -27,6 +27,7 @@ RUN_ROOT="${RUN_ROOT:-${SOURCE_DIR}/output/runtime_opt_accept/${SLURM_JOB_ID:-lo
 GEN_LENGTH="${GEN_LENGTH:-32}"
 STEPS="${STEPS:-${GEN_LENGTH}}"
 REPEATS="${REPEATS:-1}"
+WARMUPS="${WARMUPS:-1}"
 
 cd "${PROJECT_DIR}"
 source "${VENV_DIR}/bin/activate"
@@ -44,6 +45,7 @@ python scripts/code/benchmark_redact_runtime.py \
     --steps "${STEPS}" \
     --block-length "${GEN_LENGTH}" \
     --repeats "${REPEATS}" \
+    --warmups "${WARMUPS}" \
     --local-files-only \
     --output "${RUN_ROOT}/llada.json"
 
@@ -54,6 +56,7 @@ python scripts/code/benchmark_redact_runtime.py \
     --gen-length "${GEN_LENGTH}" \
     --steps "${STEPS}" \
     --repeats "${REPEATS}" \
+    --warmups "${WARMUPS}" \
     --local-files-only \
     --output "${RUN_ROOT}/dream.json"
 

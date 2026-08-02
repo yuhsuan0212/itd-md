@@ -55,7 +55,9 @@ def main() -> None:
     dream = WrappedTokenModel("dream")
     assert generation_counter_module(dream) is dream.model
     llada = WrappedTokenModel("llada")
-    assert generation_counter_module(llada) is llada.model
+    # The public LLaDA wrapper calls ``self.model.forward`` directly, bypassing
+    # core module hooks; its counter must remain on the wrapper.
+    assert generation_counter_module(llada) is llada
     other = WrappedTokenModel("other")
     assert generation_counter_module(other) is other
     print("test_op_counter_cpu: all OK")
