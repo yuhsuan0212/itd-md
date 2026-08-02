@@ -59,6 +59,7 @@ export RUN_TS_TIME="${RUN_TS_TIME:-$(date +%H-%M-%S)}"
 GOLDEN_REF="${GOLDEN_REF:-output/_golden/ref}"
 RUN_ROOT="${RUN_ROOT:-output/_golden/${RUN_TS_DATE}_${RUN_TS_TIME}}"
 POLYTOPE_CKPT="${POLYTOPE_CKPT:-output/polytope/time_dependent_last.pt}"
+DREAM_POLYTOPE_CKPT="${DREAM_POLYTOPE_CKPT:-output/polytope_dream/time_dependent_best.pt}"
 NUM_SAMPLES="${NUM_SAMPLES:-4}"
 
 # Small but real decode: sampling stays ON (temperature from config default)
@@ -90,8 +91,8 @@ declare -A METHOD_ARGS=(
     [fk]="control.method=fk_dlm fk_steering.k_particles=2"
     [smc]="control.method=smc_base smc_ddm.num_particles=2"
     [dream_baseline]="control.method=baseline"
-    [dream_fo]="control.method=gradient control.eta=10 control.grad_every_k=1"
-    [dream_redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false"
+    [dream_fo]="control.method=gradient control.eta=10 control.grad_every_k=1 control.polytope_checkpoint=${DREAM_POLYTOPE_CKPT}"
+    [dream_redact]="control.method=gradient control.eta=50 control.exact_dr_topk=4 control.exact_dr_unmask=true control.exact_dr_skip_safe=false control.polytope_checkpoint=${DREAM_POLYTOPE_CKPT}"
 )
 METHODS=(baseline fo redact bon fk smc dream_baseline dream_fo dream_redact)
 
