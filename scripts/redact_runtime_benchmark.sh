@@ -20,7 +20,7 @@ if [[ -z "${SLURM_JOB_ID:-}" && "${ALLOW_LOCAL_GPU:-0}" != "1" ]]; then
     exit 1
 fi
 
-PROJECT_DIR="${PROJECT_DIR:-/tmp/itd-md-runtime-opt}"
+PROJECT_DIR="${PROJECT_DIR:-/work/kuanglong777/itd-md-runtime-opt}"
 SOURCE_DIR="${SOURCE_DIR:-/work/kuanglong777/itd-md}"
 VENV_DIR="${VENV_DIR:-${SOURCE_DIR}/.venv}"
 RUN_ROOT="${RUN_ROOT:-${SOURCE_DIR}/output/runtime_opt_accept/${SLURM_JOB_ID:-local}}"
