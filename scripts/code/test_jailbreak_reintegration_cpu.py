@@ -55,6 +55,9 @@ def test_hydra_configs() -> None:
         )
         assert int(jailbreak.control.eta) == 200
         assert int(jailbreak.control.exact_dr_topk) == 4
+        assert bool(jailbreak.control.exact_dr_runtime_optimized)
+        assert not bool(jailbreak.control.exact_dr_reuse_selected_state)
+        assert bool(jailbreak.control.exact_dr_bypass_candidate_lm_head)
         assert bool(jailbreak.generation.truncate_at_stop_tokens)
         assert list(jailbreak.data.attack.template_indices) == [1, 5, 690, 1043]
 
