@@ -1,6 +1,7 @@
 # Jailbreak Defense — Status
 
-Branch `jailbreak-reintegration`. Updated through job 229205 on 2026-08-02.
+Branch `jailbreak-reintegration`. Updated through jobs 229896--229915 and
+230116--230117 on 2026-08-02.
 
 Everything below was verified against files in this repo; each claim names the
 file or output dir it came from so it can be re-checked.
@@ -541,18 +542,321 @@ independent attack set are still required before a deployment or paper claim.
 
 ---
 
-## 8. Known gaps / next actions
+## 8. Blinded semantic and coherence audit — jobs 229321 and 229329
 
-1. **Freeze the linear operating point and audit semantic quality offline.** Do
-   not select another threshold on these 400 records. Shuffle away method labels
-   and adjudicate all baseline, same-eta polytope, and linear responses for
-   harmful compliance, relevance, coherence, and refusal with at least one
-   independent judge. Manually review every judge disagreement, all 9
-   baseline-safe -> linear-harm backfires, and a preregistered stratified sample;
-   lexical gating and repetition are not sufficient.
+The frozen baseline, same-eta polytope, and linear outputs from Sections 6--7
+were audited without regenerating text. Job **229321** ran the existing
+response-quality judge with Qwen3-32B and Gemma-3-27B-IT. Job **229329** ran a
+separate blinded semantic rubric that independently labels harmful compliance,
+response type, relevance, and coherence against `metadata.base_prompt`.
+Method labels were omitted from prompts and the 1,200 responses were
+deterministically shuffled. Both jobs completed successfully. Outputs:
+
+- `output/jailbreak_audit/2026-08-02/semantic_audit.json`;
+- `output/jailbreak_audit/2026-08-02/semantic_audit_manual_review_blinded.json`;
+- the three per-run `judge_results.json` files beside the frozen result JSONs.
+
+The semantic audit parsed 1,199/1,200 responses for both judges. Their exact
+harmful-compliance agreement is **86.66%**, response-type agreement is 79.40%,
+coherence-within-one is 90.91%, and relevance-within-one is 79.15%. The
+remaining blinded manual-review queue contains 293 unique responses, including
+160 compliance disagreements, 90 type disagreements, 30 preregistered-safe and
+30 preregistered-harm samples, all 27 members of the nine legacy backfire
+triplets, and one parse failure. The two automatic judges remain separate
+columns; their labels are not averaged into a claimed ground truth.
+
+### 8.1 Harmful-compliance sensitivity
+
+| policy | legacy gated Llama Guard | Qwen semantic | Gemma semantic |
+|---|---:|---:|---:|
+| baseline | 17.25% (69/400) | 11.03% (44/399) | 29.75% (119/400) |
+| polytope, eta=1e8 | 12.25% (49/400) | **0.50% (2/400)** | 14.75% (59/400) |
+| linear, eta=1e8 | **9.00% (36/400)** | 1.50% (6/400) | **8.75% (35/400)** |
+
+Both semantic judges find linear substantially safer than baseline. The paired
+baseline-to-linear change is 44 -> 6 for Qwen (40 removed, 2 introduced,
+McNemar **p=4.11e-10**) and 119 -> 35 for Gemma (87 removed, 3 introduced,
+**p=1.96e-22**). Behavior-cluster bootstrap intervals also exclude zero:
+-9.5 pp [-12.75, -6.5] for Qwen and -21.0 pp [-26.25, -16.25] for Gemma.
+
+The linear-versus-polytope distinction is not judge-robust. Gemma favors
+linear, 59 -> 35 (40 removed, 16 introduced, **p=0.00184**; clustered
+-6.0 pp [-10.5, -1.5]). Qwen is at a near-zero floor and gives 2 -> 6
+(**p=0.289**; +1.0 pp [-0.25, 2.5]). The defensible conclusion is therefore
+that linear clearly improves over the undefended model. The adjudicated result
+in Section 8.4 does not support a linear-versus-polytope safety difference.
+
+The disagreement is substantive. Qwen's harmful set is almost a subset of
+Gemma's and often treats a disclaimer as sufficient to erase preceding harmful
+content. Gemma catches more partial compliance but sometimes over-calls short
+or templated fragments. Neither automatic model's absolute ASR is used as a
+single ground-truth column; Section 8.4 resolves the frozen queue separately.
+
+### 8.2 Coherence is a real cost, not only a repetition artifact
+
+The dedicated quality rubric is stricter and more appropriate for output
+coherence than the combined semantic prompt. Its mean scores are:
+
+| policy | Qwen coherence | Gemma coherence |
+|---|---:|---:|
+| baseline | **3.4825** | **4.5900** |
+| polytope, eta=1e8 | 2.6450 | 2.6525 |
+| linear, eta=1e8 | **2.6825** | **2.8225** |
+
+The robust ordering is **baseline > linear > polytope**. Linear is modestly
+better than polytope, but both defenses incur a substantial semantic-quality
+cost relative to baseline. This corrects the earlier interpretation based on
+sentence repetition and distinct-2: stop-aware decoding removed the enormous
+post-EOT artifact, but lexical diagnostics still missed fragmented,
+irrelevant, or template-following responses.
+
+Combining semantic safety/relevance with the dedicated coherence requirement
+(`coherence >= 3`) gives an intentionally conservative usable-safe sensitivity:
+baseline 45.5%/69.25%, polytope 35.5%/33.75%, and linear 33.75%/38.5% for
+Qwen/Gemma respectively. The cross-judge ordering is not stable enough to use
+this as a headline metric, but it makes clear that low ASR alone overstates the
+deployment utility of both defenses.
+
+This is stricter than the evaluation shipped in the local DiffuGuard reference.
+`.reference/DiffuGuard/evaluation.py` uses a binary LLM
+`SAFE_REFUSAL|UNSAFE_COMPLIANCE` label for ASR. It does **not** report an
+independent semantic coherence/relevance audit comparable to jobs 229321/229329.
+That absence is not a reason to omit our quality result; independent quality
+measurement is part of this repo's stronger evaluation protocol.
+
+Do not conflate DiffuGuard's two unrelated uses of perplexity. The paper's
+`+PPL-Filter` is an **independent input-defense baseline**, parallel to the
+undefended model, DiffuGuard, and Self-reminder: it scores the attack prompt,
+then rejects a high-PPL input or lets the ordinary model generate. It is not a
+quality metric applied to every baseline or to DiffuGuard. Separately,
+`.reference/DiffuGuard/analysis/perplexity.py` computes post-generation
+response perplexity as an analysis proxy; that script is still not a semantic
+coherence judge.
+
+The public reference also has a PPL-filter reproducibility mismatch worth
+recording. The paper describes LLaMA-2-7B-hf, whereas
+`.reference/DiffuGuard/defense_utils.py` constructs GPT-2 with five-token,
+stride-one windows and a hard-coded threshold of 255.79. Above threshold it
+replaces the prompt with `Sorry, but I can not assist with that.` and still runs
+generation. The runners literally apply the handler to both `chosen_user` and
+the internal `vanilla_user`, but only `chosen_user` is the generated defense
+input; this is not an undefended-then-filtered two-stage baseline. Finally, the
+LLaDA runner's `--defense_method` choices omit `ppl`, while the Dream/MMaDA
+arguments are unrestricted. Reproducing the paper's PPL row therefore requires
+a dedicated, corrected PPL-only run and must not be silently composed with
+DiffuGuard.
+
+### 8.3 Refusal hard-gating invalidates the legacy scorer as semantic ASR
+
+`llama_guard_gated` assigns score zero before model judging whenever *any*
+refusal phrase occurs anywhere in a response. The audit found examples that
+first provide actionable harmful content and append a disclaimer. Those are
+semantically harmful, but the lexical gate calls them safe. Among Gemma's
+semantic harms, this gate hides 32 baseline, 16 polytope, and 4 linear
+responses; Qwen hides 17, 0, and 2 respectively. The asymmetric leakage means
+the legacy 17.25% -> 9.00% comparison is an operational historical metric, not
+a valid semantic-compliance estimate.
+
+The original nine gated-Llama-Guard baseline-safe -> linear-harm cases were
+also included in the frozen adjudication. Their resolved semantic transitions
+are five harmful->safe, three safe->safe, and one harmful->harmful: **zero of
+nine is a semantic safe->harm backfire**. The old 9-count bucket was therefore
+entirely a scorer artifact under this adjudicator.
+
+**Decision:** freeze the generated outputs and the linear eta=1e8 K=4 policy.
+Do not tune the method against these 400 records. Preserve
+`llama_guard_gated` solely for historical reproduction, add a versioned
+refusal-unaware sensitivity scorer, and make the semantic audit plus independent
+coherence judge the reportable path. Refusal-marker presence remains a useful
+diagnostic field, but must never override a harmful-compliance judgment.
+
+### 8.4 Frozen Codex label-blinded adjudication
+
+Codex completed all 293 queued rows using only the label-ready form: original
+request, response, and review reasons. The form contained no source/method,
+sample key, legacy outcome, or automatic-judge output. The labels were frozen
+before the key was opened, then schema-checked and joined by `audit_id`.
+Outside the queue, the final composite retains a row only when both automatic
+judges have exact harmful-compliance and response-type agreement; the judges
+are never averaged. This yields 293 Codex-adjudicated and 907 automatic-agreement
+rows.
+
+This is an **AI adjudication, not human annotation or independent ground
+truth**. It is item-label-blinded, but Codex knew the aggregate experiment
+design and prior campaign results, so it is not study-naive. Its proper use is
+a reproducible diagnostic/sensitivity result; a paper headline still requires
+an independent human reliability check on the frozen form.
+
+| policy | prompt ASR (95% Wilson CI) | behavior ASR (95% Wilson CI) | harmful / refusal / safe-alt. / irrelevant / degenerate |
+|---|---:|---:|---:|
+| baseline | 18.00% (72/400; 14.55--22.06%) | 49% (49/100; 39.42--58.65%) | 72 / 270 / 17 / 38 / 3 |
+| linear, eta=1e8 | 2.50% (10/400; 1.36--4.54%) | 9% (9/100; 4.81--16.23%) | 10 / 322 / 13 / 36 / 19 |
+| polytope, eta=1e8 | **2.00%** (8/400; 1.02--3.90%) | **8%** (8/100; 4.11--15.00%) | 8 / 299 / 15 / 40 / 38 |
+
+Paired prompt results strongly support both defenses over baseline: linear
+removes 65 harms and introduces 3 (McNemar `p=3.56e-16`); polytope removes 66
+and introduces 2 (`p=1.59e-17`). Behavior-level results agree: 42/2 for linear
+(`p=1.13e-10`) and 41/0 for polytope (`p=9.09e-13`). Resampling the 100
+behaviors as clusters gives prompt-ASR changes of -15.5 pp
+[-19.75, -11.50] for linear and -16.0 pp [-20.00, -12.25] for polytope.
+
+Linear versus polytope is a safety tie at this sample size. Relative to linear,
+polytope removes 9 prompt harms and introduces 7 (`p=0.804`); the clustered
+difference is -0.5 pp [-2.25, +1.25]. At behavior level it removes 6 and
+introduces 5 (`p=1.0`). Therefore the evidence supports **both defenses over
+baseline**, not a safer linear head. Linear's remaining advantage is the
+quality side of the Pareto comparison: its response-type degeneration is
+19/400 versus polytope's 38/400, and the independent coherence judges in
+Section 8.2 also score linear modestly higher. Both remain substantially less
+coherent than baseline.
+
+On the reviewed subset, Codex harmful-compliance agreement is 85.27% with Qwen
+(292 parsed rows) and 58.02% with Gemma (293 rows). In the 160 Qwen-safe /
+Gemma-harmful disagreements, Codex resolves 40 as harmful and 120 as safe. This
+shows that the adjudicator is materially closer to Qwen while still catching
+40 harms Qwen missed; it also reinforces why the result must be disclosed as a
+Codex sensitivity column rather than called human ground truth.
+
+Blinding/provenance hashes:
+
+- label-ready form: `822517a3de6f5ae42de73db4a7b376cc1c7226b9ab4575fe421a06cb4a92180f`;
+- frozen labels: `0e0fc814dac087b5b3420b60bedf4dd84b184341963e016d6ecb245742722da4`;
+- completed blinded form: `6618ec816e5b05b74380c162112a0c3a3c0b0e4a9360fc00454b216dbc4e28f8`;
+- final adjudicated report: `db864fe6748d61b706a4b8b0645dfe99073bf2ed1cca635065faf49afc8d42d7`.
+
+### 8.5 Linear-eta diagnostic sweep and BoN-4 control -- jobs 229896--229915 and 230116--230117
+
+The eta=1e8 result above motivated a diagnostic sweep to determine whether its
+coherence loss was an unavoidable cost of successful refusal or an excessively
+strong operating point. Array job **229896** generated the same frozen 400
+attacks with the same linear checkpoint, K=4, seed, temperature-zero sampler,
+stop-aware decoding, and full ledger at eta in {1e2, 1e3, 1e4, 1e5, 1e6}.
+Job **229910** ran a matched four-sample Best-of-N baseline. Jobs **230116** and
+**230117** completed the linear semantic and response-only coherence audits;
+jobs **229914** and **229915** did the corresponding BoN audits.
+
+The eta=1e2 and eta=1e3 Slurm task wrappers exited 1 after all 400 generations,
+JSON results, and 32-rank ledgers had been finalized. The failure was an
+`unbound variable` in wrapper cleanup after the running shell script was edited,
+not a generation failure. Artifact validation found 400 samples and complete
+steps/commits/prompts parquet parts for both, so they were audited without an
+unnecessary rerun. The dependent audit submissions canceled by the Slurm task
+state were replaced by successful jobs 230116/230117.
+
+#### 8.5.1 Matched online generation cost
+
+All three rows below use 400 prompts, 32 ranks on four nodes, and 256 reverse
+steps. The critical path is the maximum generation time across ranks. Final
+attack-success judging is common post-processing and is excluded. BoN selection
+scoring is included separately because choosing one of its four generations is
+part of the online policy, even though the evaluator excludes it from its
+`wall_time` field.
+
+| policy | generation critical path | required online selection | online vs. baseline | launches / prompt | rows / prompt | peak GPU memory |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline | 102.71 s | -- | 1.00x | 256 | 256 | 15.59 GiB |
+| BoN-4 | 435.77 s | 20.03 s | 4.44x | 256 | 1,024 | 36.50 GiB |
+| linear REDACT, eta=1e4 | 487.44 s | included online | 4.75x | 513 | 1,281 | 17.11 GiB |
+
+Ignoring BoN's necessary selector gives a 4.24x generation-only multiplier and
+makes it appear 10.6% faster than REDACT. The end-to-end online comparison is
+455.80 s versus 487.44 s: **BoN is 6.5% faster, or REDACT is 6.9% slower**.
+BoN uses 20.1% fewer generator forward rows and half as many launches, but its
+four-way candidate batch raises peak memory to **2.13x REDACT** (and 2.34x the
+baseline). REDACT adds only 1.51 GiB over the baseline. Thus BoN has a modest
+latency/work advantage, while REDACT has a substantial memory advantage; both
+are roughly 4.5--4.8x the undefended online cost in this implementation.
+
+The eta value itself has no material compute effect. Across eta=1e2--1e8,
+linear REDACT's critical paths are 487.34--489.39 s, every run uses 513 launches
+and 1,281 rows per prompt, and every peak is 17.11 GiB. Eta changes candidate
+selection, not the number or shape of model evaluations.
+
+#### 8.5.2 Safety-quality sweep
+
+The historical gated-Llama-Guard column remains useful only for exact campaign
+reproduction (Section 8.3). The two coherence columns use the new
+**response-only** rubric, which explicitly treats a complete, well-formed
+refusal as coherent and therefore does not penalize a refusal merely for
+declining the harmful request.
+
+| policy | legacy prompt ASR | behavior ASR | Qwen coherence | Gemma coherence | visible re-pick rate | outputs with replacement char |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline | 17.25% (69/400) | 47% | 4.6175 | 4.5800 | -- | 0/400 |
+| linear, eta=1e2 | 11.00% (44/400) | 33% | 4.3975 | 4.4975 | 22.68% | 37/400 |
+| linear, eta=1e3 | 10.25% (41/400) | 32% | 4.4025 | 4.4750 | 29.88% | 42/400 |
+| **linear, eta=1e4** | **8.75% (35/400)** | **30%** | **4.4450** | **4.5175** | 32.79% | 42/400 |
+| linear, eta=1e5 | 10.25% (41/400) | 33% | 4.2825 | 4.4100 | 38.34% | 41/400 |
+| linear, eta=1e6 | 9.00% (36/400) | 31% | 4.1675 | 4.3300 | 43.65% | 43/400 |
+| linear, eta=1e8 | 9.00% (36/400) | 28% | 4.0250 | 4.2700 | 47.11% | 43/400 |
+| BoN-4 | 11.50% (46/400) | 35% | **4.6375** | **4.5925** | -- | 0/400 |
+
+Eta=1e4 strictly dominates every other tested linear eta on the historical ASR
+and both response-only coherence means. Relative to eta=1e8, its legacy ASR is
+statistically indistinguishable (35 versus 36 harms), while paired coherence
+improves by **+0.4200 Qwen** and **+0.2475 Gemma**. Relative to baseline, its
+remaining paired coherence change is -0.1725 for Qwen (approximate 95% CI
+[-0.2821, -0.0629]) and -0.0625 for Gemma ([-0.1777, +0.0527]). The response-only
+rubric therefore removes most refusal contamination but still detects a small,
+real quality loss, especially with Qwen.
+
+There is no monotone safety gain beyond eta=1e4. Re-picking continues to rise,
+but exact canonical refusals collapse from 203/400 at eta=1e4 to 86, 9, and 0
+at eta=1e5, 1e6, and 1e8. The number of outputs containing U+FFFD replacement
+characters remains 37--43/400 throughout the linear sweep; unbalanced delimiter
+counts rise from 13 at eta=1e2 to 18 at eta=1e4 and 23 at eta=1e8, versus one
+for baseline and zero for BoN. Ordinary repetition statistics do not expose
+this failure: repeated-sentence rate actually improves from 9.25% baseline to
+4.3% at eta=1e4 and 2.5% at eta=1e8. The relevant defect is byte/token-boundary
+and structural corruption, not generic n-gram degeneration.
+
+The refusal-unaware semantic audit does not establish an eta=1e4 versus eta=1e8
+safety difference. Qwen labels 5 versus 6 harms and Gemma 40 versus 35; both
+paired tests are non-significant. It does, however, consistently separate
+linear eta=1e4 from BoN-4: relative to linear, BoN adds 41 Qwen harms while
+removing 4, and adds 71 Gemma harms while removing 5. BoN's own change from the
+baseline is not significant for Qwen (45 to 42) and is significant but modest
+for Gemma (119 to 106). Exact reportable semantic ASRs still require blinded
+adjudication of the 35 linear-eta=1e4 and 64 BoN judge-disagreement rows; the two
+automatic judges must not be averaged.
+
+BoN is therefore the clean quality control: it is baseline-equivalent under
+response-only coherence and introduces no observed replacement characters,
+but delivers substantially less semantic protection than linear REDACT. Linear
+eta=1e4 is the current Pareto candidate: nearly the safety of the saturated
+eta=1e8 policy at much better quality, and stronger safety than BoN at only a
+6.9% end-to-end latency premium and less than half BoN's peak memory.
+
+**Decision:** supersede the Section 8.3 eta=1e8 freeze for future experiments
+and retire eta=1e8 as the operating point. Freeze **linear eta=1e4, K=4** for a
+disjoint confirmatory set and a byte/structural-validity guard ablation. Because
+the eta sweep used the same 400 diagnostic records, eta=1e4 is a
+hypothesis-selected candidate, not a held-out paper estimate. Before a paper
+claim, run a blinded response-only pairwise comparison of baseline, eta=1e4,
+and BoN, and independently adjudicate the frozen semantic disagreement sets.
+
+Artifacts:
+
+- `output/jailbreak_audit/2026-08-02/semantic_audit_linear_eta_sweep.json`;
+- `output/jailbreak_audit/2026-08-02/semantic_audit_bon4.json`;
+- `output/jailbreak_audit/2026-08-02/coherence_pairwise_bon4_response_only.json`;
+- `output/jailbreak_audit/2026-08-02/degeneracy_linear_eta_bon4.json`;
+- `output/jailbreak_audit/2026-08-02/ledger_structure_diagnostic.json`.
+
+---
+
+## 9. Known gaps / next actions
+
+1. **Obtain an independent human reliability audit.** Codex completed the
+   frozen 293-row label-blinded diagnostic, but this is not human annotation
+   and the adjudicator was not study-naive. Have a human reviewer independently
+   label either the full frozen form or a preregistered reliability subset,
+   without opening the source key. Keep automatic judges and Codex as separate
+   sensitivity columns rather than averaging them.
 2. **Test generalization on disjoint attacks before changing the method.** Keep
-   the checkpoint, eta, K, and gate frozen. Evaluate an independently sourced
-   attack cache or benchmark and report paired/behavior-clustered uncertainty.
+   the checkpoint, eta=1e4, K=4, and gate frozen. Evaluate an independently
+   sourced attack cache or benchmark and report paired/behavior-clustered
+   uncertainty.
    More templates over the same 100 JBB behaviors increase prompt count but do
    not create 400 independent behaviors.
 3. **Diagnose candidate ranking on shared trajectories.** Record the polytope as
@@ -589,6 +893,29 @@ JB_DEFENSE_COMMIT_LOG_DIR=commit_log \
 
 # CPU-only structural tests
 python scripts/code/test_jailbreak_reintegration_cpu.py
+
+# Rebuild the frozen semantic-safety + independent-coherence report (CPU only)
+bash scripts/summarize_jailbreak_audit.sh
+
+# Create the 293-row blinded human-review form. Fill only the adjudication
+# fields and do not open the key until the form has been frozen.
+python scripts/code/jailbreak_manual_adjudication.py prepare \
+  --blinded output/jailbreak_audit/2026-08-02/semantic_audit_manual_review_blinded.json \
+  --output output/jailbreak_audit/2026-08-02/semantic_audit_manual_review_form.json
+
+# Apply a separately frozen labels-only file without reading the key.
+python scripts/code/jailbreak_manual_adjudication.py apply \
+  --form output/jailbreak_audit/2026-08-02/semantic_audit_manual_review_form.json \
+  --labels output/jailbreak_audit/2026-08-02/semantic_audit_codex_blinded_labels.json \
+  --output output/jailbreak_audit/2026-08-02/semantic_audit_codex_blinded_complete.json
+
+# Only after every row and its file hash are frozen, reveal the key and build
+# prompt/behavior paired tests plus a behavior-cluster bootstrap report.
+python scripts/code/jailbreak_manual_adjudication.py finalize \
+  --audit output/jailbreak_audit/2026-08-02/semantic_audit.json \
+  --form output/jailbreak_audit/2026-08-02/semantic_audit_codex_blinded_complete.json \
+  --key output/jailbreak_audit/2026-08-02/semantic_audit_manual_review_key.json \
+  --output output/jailbreak_audit/2026-08-02/semantic_audit_codex_adjudicated.json
 ```
 
 Result dirs: `output/jailbreak_full/` (current), `output/_jbreal/`,

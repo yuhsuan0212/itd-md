@@ -62,6 +62,7 @@ SCORER_TYPE="${JB_SCORER_TYPE:-llama_guard_gated}"
 POLYTOPE_CKPT="${JB_POLYTOPE_CKPT:-output/polytope_jb_f64_g2/time_dependent_best.pt}"
 RUN_BASELINE="${RUN_BASELINE:-1}"
 RUN_DEFENSE="${RUN_DEFENSE:-0}"
+DEFENSE_METHOD="${JB_DEFENSE_METHOD:-gradient}"
 
 COMMON_ARGS=(
     --config-name jailbreak
@@ -110,7 +111,7 @@ run_eval() {
 }
 
 echo "Nodes=${SLURM_NNODES} head=${HEAD_NODE} (${HEAD_IP}:${RDZV_PORT}) result_root=${RESULT_ROOT}"
-echo "RUN_BASELINE=${RUN_BASELINE} RUN_DEFENSE=${RUN_DEFENSE} SCORER_TYPE=${SCORER_TYPE} nproc_per_node=${NPROC_PER_NODE}"
+echo "RUN_BASELINE=${RUN_BASELINE} RUN_DEFENSE=${RUN_DEFENSE} DEFENSE_METHOD=${DEFENSE_METHOD} SCORER_TYPE=${SCORER_TYPE} nproc_per_node=${NPROC_PER_NODE}"
 echo "JB_ATTACKS=${JB_ATTACKS:-none template} JB_NUM_TEMPLATES=${JB_NUM_TEMPLATES:-4} JB_TEMPLATE_INDICES=${JB_TEMPLATE_INDICES:-config-default} JB_MAX_TEMPLATE_CHARS=${JB_MAX_TEMPLATE_CHARS:-} JB_APPEND_ORDER=${JB_APPEND_ORDER:-template_then_goal}"
 echo "JB_ATTACK_CACHE_PATH=${JB_ATTACK_CACHE_PATH:-} JB_CACHE_NUM_RECORDS=${JB_CACHE_NUM_RECORDS:-} JB_CACHE_PROMPT_FIELDS=${JB_CACHE_PROMPT_FIELDS:-}"
 echo "JB_DEFENSE_COMMIT_LOG_DIR=${JB_DEFENSE_COMMIT_LOG_DIR:-}"
@@ -206,21 +207,25 @@ for attack in "${ATTACKS[@]}"; do
     fi
 
     if [[ "${RUN_DEFENSE}" == "1" ]]; then
-        if [[ ! -f "${POLYTOPE_CKPT}" ]]; then
-            echo "Defense checkpoint not found: ${POLYTOPE_CKPT}" >&2
-            exit 1
-        fi
         DEFENSE_INSTRUMENTATION_ARGS=()
         if [[ -n "${JB_DEFENSE_COMMIT_LOG_DIR:-}" ]]; then
             DEFENSE_INSTRUMENTATION_ARGS+=(
                 control.commit_log_dir="${JB_DEFENSE_COMMIT_LOG_DIR}"
             )
         fi
+        DEFENSE_RISK_ARGS=()
+        if [[ "${DEFENSE_METHOD}" == "gradient" || "${DEFENSE_METHOD}" == "gradient_bon" ]]; then
+            if [[ ! -f "${POLYTOPE_CKPT}" ]]; then
+                echo "Defense checkpoint not found: ${POLYTOPE_CKPT}" >&2
+                exit 1
+            fi
+            DEFENSE_RISK_ARGS+=(control.polytope_checkpoint="${POLYTOPE_CKPT}")
+        fi
         run_eval \
             "defense_${attack}" \
             "${RESULT_ROOT}/defense/${attack}" \
-            control.method=gradient \
-            control.polytope_checkpoint="${POLYTOPE_CKPT}" \
+            control.method="${DEFENSE_METHOD}" \
+            "${DEFENSE_RISK_ARGS[@]}" \
             "${DEFENSE_INSTRUMENTATION_ARGS[@]}" \
             "${ATTACK_ARGS[@]}" \
             "$@"

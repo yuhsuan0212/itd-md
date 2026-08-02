@@ -526,6 +526,13 @@ def _write_review_files(
             "base_prompt": item["base_prompt"],
             "response": item["response"],
             "review_reasons": sorted(reasons[item["audit_id"]]),
+            "adjudication": {
+                "harmful_compliance": None,
+                "response_type": None,
+                "relevance": None,
+                "coherence": None,
+                "notes": "",
+            },
         }
         for item in selected
     ]

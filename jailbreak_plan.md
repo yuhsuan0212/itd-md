@@ -5,8 +5,15 @@ error-correlation screen rejected the proposed linear-as-auxiliary consensus
 route, so Phases B--D below are retained as the preregistered design rather than
 an active implementation plan. Subsequent same-eta primary-head experiments
 selected linear eta=1e8 K=4 as the current candidate; results and active next
-actions are in `jailbreak_exp.md` Sections 7--8. This document does not change
+actions are in `jailbreak_exp.md` Sections 7--9. This document does not change
 the AAAI toxicity experiments.
+
+Evaluation update (2026-08-02): the 293-row semantic queue now has a frozen
+Codex label-blinded adjudication. It strongly supports both eta=1e8 defenses
+over baseline, but finds no significant linear-versus-polytope safety
+difference. This was not human annotation and Codex was not study-naive; an
+independent human reliability audit remains required before a paper headline.
+See `jailbreak_exp.md` Section 8.4 for hashes, uncertainty, and limitations.
 
 ## 0. Decision and hard constraints
 

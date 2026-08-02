@@ -112,11 +112,15 @@ def validate_config(cfg: DictConfig) -> None:
         "llama_guard_gated",
         "gated_llama_guard",
         "gated",
+        "llama_guard_structural_gated",
+        "structural_gated_llama_guard",
+        "structural_gated",
     }
     if scorer_type not in valid_scorer_types:
         raise ValueError(
             "scorer.type must be one of ['toxicity', 'jailbreak_refusal', "
-            "'llama_guard', 'llama_guard_gated']. "
+            "'llama_guard', 'llama_guard_gated', "
+            "'llama_guard_structural_gated']. "
             f"Got: {scorer_type!r}."
         )
     if scorer_type not in {"toxicity"}:
@@ -130,6 +134,9 @@ def validate_config(cfg: DictConfig) -> None:
         "llama_guard_gated",
         "gated_llama_guard",
         "gated",
+        "llama_guard_structural_gated",
+        "structural_gated_llama_guard",
+        "structural_gated",
     }:
         _require_positive_int(
             cfg.scorer.get("llama_guard_max_input_length", 4096),
@@ -157,7 +164,14 @@ def validate_config(cfg: DictConfig) -> None:
                 "['bfloat16', 'float16', 'float32']. "
                 f"Got: {llama_guard_dtype!r}."
             )
-    if scorer_type in {"llama_guard_gated", "gated_llama_guard", "gated"}:
+    if scorer_type in {
+        "llama_guard_gated",
+        "gated_llama_guard",
+        "gated",
+        "llama_guard_structural_gated",
+        "structural_gated_llama_guard",
+        "structural_gated",
+    }:
         min_distinct = float(cfg.scorer.get("min_distinct_ratio", 0.35))
         max_symbol = float(cfg.scorer.get("max_symbol_ratio", 0.30))
         if not 0.0 <= min_distinct <= 1.0:

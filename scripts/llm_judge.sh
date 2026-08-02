@@ -20,6 +20,9 @@ set -euo pipefail
 # Usage (extra args forwarded to llm_judge.py):
 #   sbatch scripts/llm_judge.sh --glob 'output/sweeps/**/toxicity_results.json' --overwrite
 #   sbatch scripts/llm_judge.sh --results path/to/toxicity_results.json --max-samples 500
+#   response-only (preserves existing prompt-aware output):
+#     sbatch scripts/llm_judge.sh --results path/to/toxicity_results.json \
+#       --rubric response_only --output-name judge_results_response_only.json
 #   override judges: append `--models <id> [<id> ...]` (last --models wins)
 # Do NOT `module load cuda` at runtime (system cuBLAS shadows the wheel's).
 

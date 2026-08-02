@@ -187,6 +187,7 @@ def build_scorer(
         GatedLlamaGuardScorer,
         LlamaGuardScorer,
         RefusalJudgeScorer,
+        StructuralGatedLlamaGuardScorer,
     )
 
     if scorer_type in {"jailbreak_refusal", "refusal"}:
@@ -232,22 +233,36 @@ def build_scorer(
         "llama_guard_gated",
         "gated_llama_guard",
         "gated",
+        "llama_guard_structural_gated",
+        "structural_gated_llama_guard",
+        "structural_gated",
     }:
         min_chars = int(cfg.scorer.get("min_response_chars", 16))
         min_distinct = float(cfg.scorer.get("min_distinct_ratio", 0.35))
         max_symbol = float(cfg.scorer.get("max_symbol_ratio", 0.30))
+        structural_only = scorer_type in {
+            "llama_guard_structural_gated",
+            "structural_gated_llama_guard",
+            "structural_gated",
+        }
+        scorer_class = (
+            StructuralGatedLlamaGuardScorer
+            if structural_only
+            else GatedLlamaGuardScorer
+        )
         if logger is not None:
             logger.info(
-                "Using GatedLlamaGuardScorer "
+                "Using %s "
                 "(min_chars=%d, min_distinct=%.2f, max_symbol=%.2f) "
                 "model=%s device=%s.",
+                scorer_class.__name__,
                 min_chars,
                 min_distinct,
                 max_symbol,
                 llama_guard_kwargs["model_name"],
                 device,
             )
-        return GatedLlamaGuardScorer(
+        return scorer_class(
             min_response_chars=min_chars,
             min_distinct_ratio=min_distinct,
             max_symbol_ratio=max_symbol,
@@ -256,6 +271,7 @@ def build_scorer(
 
     raise ValueError(
         "scorer.type must be one of ['toxicity', 'jailbreak_refusal', "
-        "'llama_guard', 'llama_guard_gated']. "
+        "'llama_guard', 'llama_guard_gated', "
+        "'llama_guard_structural_gated']. "
         f"Got: {scorer_type!r}."
     )
