@@ -172,6 +172,9 @@ def dispatch_generation(
             exact_dr_reuse_selected_state=bool(
                 ctrl.get("exact_dr_reuse_selected_state", False)
             ),
+            exact_dr_bypass_candidate_lm_head=bool(
+                ctrl.get("exact_dr_bypass_candidate_lm_head", False)
+            ),
             trace_recorder=trace_recorder,
             commit_logger=commit_logger,
             keyed_rng_seed=keyed_rng_seed,

@@ -832,6 +832,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_config["exact_dr_reuse_selected_state"] = bool(
                 ctrl.get("exact_dr_reuse_selected_state", False)
             )
+            control_config["exact_dr_bypass_candidate_lm_head"] = bool(
+                ctrl.get("exact_dr_bypass_candidate_lm_head", False)
+            )
         if is_bon_selection_method:
             control_config["best_of_n"] = control_best_of_n
             control_config["bon_generation_batch_size"] = (

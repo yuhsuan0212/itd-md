@@ -23,8 +23,13 @@ from hydra import compose, initialize_config_dir
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from generate import generate as llada_generate
 from generate import gradient_controlled_generate
-from generate_dream import dream_gradient_controlled_generate, is_dream_model
+from generate_dream import (
+    dream_generate,
+    dream_gradient_controlled_generate,
+    is_dream_model,
+)
 from safety_evaluation.risk_models import load_risk_checkpoint
 from utils.llada import infer_hidden_size, load_llada_model_and_tokenizer
 from utils.op_counter import (
@@ -35,9 +40,11 @@ from utils.op_counter import (
 
 
 VARIANTS = {
-    "old": (False, False),
-    "hidden_reuse": (True, False),
-    "selected_cache": (True, True),
+    "baseline": (False, False, False),
+    "old": (False, False, False),
+    "hidden_reuse": (True, False, False),
+    "head_bypass": (True, True, False),
+    "selected_cache": (True, True, True),
 }
 
 
@@ -138,12 +145,12 @@ def main() -> None:
     block_length = args.block_length or args.gen_length
     dream = is_dream_model(model)
     variants = args.variants or (
-        ["old", "hidden_reuse"] if dream else list(VARIANTS)
+        ["baseline", "old", "hidden_reuse"] if dream else list(VARIANTS)
     )
-    if "old" not in variants:
-        raise ValueError("--variants must include old as the identity reference")
-    if dream and "selected_cache" in variants:
-        raise ValueError("selected_cache is LLaDA-only")
+    if "baseline" not in variants or "old" not in variants:
+        raise ValueError("--variants must include baseline and old")
+    if dream and ({"head_bypass", "selected_cache"} & set(variants)):
+        raise ValueError("head_bypass/selected_cache are LLaDA-only")
 
     temperature = (
         float(args.temperature)
@@ -152,7 +159,7 @@ def main() -> None:
     )
 
     def run_one(name: str, repeat: int) -> dict:
-        runtime_optimized, selected_cache = VARIANTS[name]
+        runtime_optimized, head_bypass, selected_cache = VARIANTS[name]
         torch.manual_seed(args.seed + repeat)
         torch.cuda.manual_seed_all(args.seed + repeat)
         OP_COUNTER.reset()
@@ -162,7 +169,39 @@ def main() -> None:
         torch.cuda.synchronize(device)
         started = time.perf_counter()
         try:
-            if dream:
+            if name == "baseline" and dream:
+                output = dream_generate(
+                    model,
+                    prompt_ids,
+                    attention_mask,
+                    steps=steps,
+                    gen_length=args.gen_length,
+                    temperature=temperature,
+                    top_p=cfg.generation.get("top_p", 0.95),
+                    top_k=cfg.generation.get("top_k", None),
+                    alg=str(cfg.generation.get("alg", "entropy")),
+                    alg_temp=float(cfg.generation.get("alg_temp", 0.0)),
+                    eps=float(cfg.generation.get("eps", 1.0e-3)),
+                    mask_id=int(cfg.model.mask_id),
+                )
+            elif name == "baseline":
+                output = llada_generate(
+                    model,
+                    prompt_ids,
+                    attention_mask,
+                    steps=steps,
+                    gen_length=args.gen_length,
+                    block_length=block_length,
+                    temperature=temperature,
+                    cfg_scale=float(cfg.generation.get("cfg_scale", 0.0)),
+                    remasking=str(cfg.generation.get("remasking", "low_confidence")),
+                    mask_id=int(cfg.model.mask_id),
+                    logits_eos_inf=bool(cfg.generation.get("logits_eos_inf", False)),
+                    confidence_eos_eot_inf=bool(
+                        cfg.generation.get("confidence_eos_eot_inf", False)
+                    ),
+                )
+            elif dream:
                 output = dream_gradient_controlled_generate(
                     model,
                     prompt_ids,
@@ -212,6 +251,7 @@ def main() -> None:
                     exact_dr_unmask=True,
                     exact_dr_runtime_optimized=runtime_optimized,
                     exact_dr_reuse_selected_state=selected_cache,
+                    exact_dr_bypass_candidate_lm_head=head_bypass,
                 )
             torch.cuda.synchronize(device)
             elapsed = time.perf_counter() - started
@@ -241,9 +281,13 @@ def main() -> None:
         repeat_runs = {name: run_one(name, repeat) for name in order}
         reference = repeat_runs["old"]["token_ids"]
         for name in variants:
-            same = repeat_runs[name]["token_ids"] == reference
+            same = (
+                None
+                if name == "baseline"
+                else repeat_runs[name]["token_ids"] == reference
+            )
             repeat_runs[name]["identical_to_old"] = same
-            if not same:
+            if same is False:
                 identity_failures.append({"repeat": repeat, "variant": name})
             runs.append(repeat_runs[name])
 
@@ -251,14 +295,24 @@ def main() -> None:
     old_median = statistics.median(
         r["elapsed_seconds"] for r in runs if r["variant"] == "old"
     )
+    baseline_median = statistics.median(
+        r["elapsed_seconds"] for r in runs if r["variant"] == "baseline"
+    )
     for name in variants:
         vals = [r["elapsed_seconds"] for r in runs if r["variant"] == name]
         median = statistics.median(vals)
         summaries[name] = {
             "median_seconds": median,
             "speedup_vs_old": old_median / median,
-            "all_identical_to_old": all(
-                r["identical_to_old"] for r in runs if r["variant"] == name
+            "slowdown_vs_baseline": median / baseline_median,
+            "all_identical_to_old": (
+                None
+                if name == "baseline"
+                else all(
+                    r["identical_to_old"]
+                    for r in runs
+                    if r["variant"] == name
+                )
             ),
         }
 

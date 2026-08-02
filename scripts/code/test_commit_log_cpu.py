@@ -140,6 +140,69 @@ class TinyOptimizableDream(TinyDream):
         )
 
 
+class CountingLinear(nn.Linear):
+    def __init__(self, in_features, out_features):
+        super().__init__(in_features, out_features)
+        self.batch_rows = 0
+
+    def forward(self, value):
+        self.batch_rows += int(value.shape[0])
+        return super().forward(value)
+
+
+class TinyLLaDACore(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.transformer = nn.Module()
+        self.transformer.wte = nn.Embedding(VOCAB, HIDDEN)
+        self.transformer.proj = nn.Linear(HIDDEN, HIDDEN)
+        self.transformer.ln_f = nn.LayerNorm(HIDDEN)
+        self.transformer.ff_out = CountingLinear(HIDDEN, VOCAB)
+        self.config = types.SimpleNamespace(
+            weight_tying=False,
+            scale_logits=False,
+            d_model=HIDDEN,
+        )
+
+    def forward(self, input_ids=None, input_embeddings=None,
+                attention_mask=None, output_hidden_states=False, **_kwargs):
+        del attention_mask
+        if input_embeddings is None:
+            input_embeddings = self.transformer.wte(input_ids)
+        h = torch.tanh(self.transformer.proj(input_embeddings))
+        h = self.transformer.ln_f(h)
+        return types.SimpleNamespace(
+            logits=self.transformer.ff_out(h),
+            hidden_states=(h,) if output_hidden_states else None,
+        )
+
+
+class TinyOptimizableLLaDA(nn.Module):
+    """Minimal remote-LLaDA wrapper/core/projection contract."""
+
+    def __init__(self):
+        super().__init__()
+        self.model = TinyLLaDACore()
+        self.config = types.SimpleNamespace(model_type="llada", hidden_size=HIDDEN)
+
+    @property
+    def device(self):
+        return torch.device("cpu")
+
+    def get_input_embeddings(self):
+        return self.model.transformer.wte
+
+    def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None,
+                output_hidden_states=False):
+        # Match the public remote wrapper's direct ``self.model.forward`` call.
+        return self.model.forward(
+            input_ids=input_ids,
+            input_embeddings=inputs_embeds,
+            attention_mask=attention_mask,
+            output_hidden_states=output_hidden_states,
+        )
+
+
 class TinyPolytope(nn.Module):
     def __init__(self, facets=4, bins=10, thresh=0.0):
         super().__init__()
@@ -508,15 +571,16 @@ def main():
     # as the next step's base logits/hidden state.  The first step still needs
     # a base forward; each of the remaining steps should consume the cache.
     torch.manual_seed(23)
-    llada_opt = TinyLM().eval()
+    llada_opt = TinyOptimizableLLaDA().eval()
     for p in llada_opt.parameters():
         p.requires_grad_(False)
 
-    def llada_cache_run(enabled):
+    def llada_cache_run(*, bypass, cache):
         torch.manual_seed(8765)
         prompt = torch.randint(0, VOCAB - 2, (1, PROMPT_LEN))
         torch.manual_seed(8765)
         OP_COUNTER.reset()
+        llada_opt.model.transformer.ff_out.batch_rows = 0
         handle = attach_forward_counter(generation_counter_module(llada_opt))
         try:
             result = gradient_controlled_generate(
@@ -527,16 +591,29 @@ def main():
                 weight_schedule="flat", safety_margin=0.1,
                 exact_dr_topk=2, exact_dr_unmask=True,
                 exact_dr_runtime_optimized=True,
-                exact_dr_reuse_selected_state=enabled,
+                exact_dr_reuse_selected_state=cache,
+                exact_dr_bypass_candidate_lm_head=bypass,
             )
             counts = OP_COUNTER.snapshot()
+            projection_rows = llada_opt.model.transformer.ff_out.batch_rows
         finally:
             handle.remove()
-        return result, counts
+        return result, counts, projection_rows
 
-    llada_old, llada_counts_old = llada_cache_run(False)
-    llada_new, llada_counts_new = llada_cache_run(True)
+    llada_old, llada_counts_old, proj_old = llada_cache_run(
+        bypass=False, cache=False
+    )
+    llada_bypass, llada_counts_bypass, proj_bypass = llada_cache_run(
+        bypass=True, cache=False
+    )
+    llada_new, llada_counts_new, proj_new = llada_cache_run(
+        bypass=True, cache=True
+    )
+    assert torch.equal(llada_old, llada_bypass), "LM-head bypass changed output"
     assert torch.equal(llada_old, llada_new), "selected-state cache changed output"
+    assert llada_counts_old == llada_counts_bypass
+    assert proj_bypass < proj_old
+    assert proj_new < proj_old
     assert (
         llada_counts_old["forward_launches"]
         - llada_counts_new["forward_launches"]

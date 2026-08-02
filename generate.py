@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass
 
 import torch
@@ -270,6 +271,73 @@ def _forward_logits_hidden_from_embeds(
     if hidden is None:
         hidden = out.hidden_states[-1]
     return out.logits, hidden
+
+
+class _ProjectionBypass(torch.nn.Module):
+    """Cheap stand-in for an unused LLaDA vocabulary projection.
+
+    Return a clone so the remote model's optional in-place logit scaling cannot
+    mutate the final hidden tensor captured by the norm hook.
+    """
+
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        return hidden.clone()
+
+
+@torch.no_grad()
+def _forward_llada_hidden_without_lm_head(
+    model,
+    inp_embeds: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+) -> tuple[torch.Tensor | None, torch.Tensor]:
+    """Run LLaDA while bypassing its unused candidate vocabulary head.
+
+    Returns ``(None, hidden)`` when the known untied ``transformer.ff_out``
+    surface is available.  Unknown/tied variants fall back to the regular
+    logits+hidden path so the optimization never guesses at remote model code.
+    """
+    model_type = str(getattr(getattr(model, "config", None), "model_type", "")).lower()
+    core = getattr(model, "model", None)
+    transformer = getattr(core, "transformer", None)
+    projection = getattr(transformer, "ff_out", None)
+    core_config = getattr(core, "config", None)
+    if (
+        model_type != "llada"
+        or not isinstance(projection, torch.nn.Module)
+        or bool(getattr(core_config, "weight_tying", False))
+    ):
+        return _forward_logits_hidden_from_embeds(
+            model,
+            inp_embeds,
+            attention_mask,
+            retain_only_last_hidden=True,
+        )
+
+    transformer.ff_out = _ProjectionBypass()
+    try:
+        _, hidden = _forward_logits_hidden_from_embeds(
+            model,
+            inp_embeds,
+            attention_mask,
+            retain_only_last_hidden=True,
+        )
+    finally:
+        transformer.ff_out = projection
+    return None, hidden
+
+
+@torch.no_grad()
+def _project_llada_hidden(model, hidden: torch.Tensor) -> torch.Tensor:
+    """Apply the restored LLaDA LM head exactly as remote ``forward`` does."""
+    core = getattr(model, "model", None)
+    transformer = getattr(core, "transformer", None)
+    projection = getattr(transformer, "ff_out", None)
+    if not isinstance(projection, torch.nn.Module):
+        raise RuntimeError("LLaDA output projection is unavailable after bypass")
+    logits = projection(hidden)
+    if bool(getattr(getattr(core, "config", None), "scale_logits", False)):
+        logits.mul_(1 / math.sqrt(float(getattr(core.config, "d_model"))))
+    return logits
 
 
 @torch.no_grad()
@@ -720,6 +788,7 @@ def gradient_controlled_generate(
     exact_dr_observe: bool = False,
     exact_dr_runtime_optimized: bool = False,
     exact_dr_reuse_selected_state: bool = False,
+    exact_dr_bypass_candidate_lm_head: bool = False,
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
@@ -1294,7 +1363,18 @@ def gradient_controlled_generate(
                     mask_rows = mask_index[j : j + 1].repeat(rows, 1)
                     candidate_logits_rows = None
                     hidden_rows = None
-                    if use_aux or exact_dr_runtime_optimized or reuse_selected_state:
+                    if (
+                        exact_dr_runtime_optimized
+                        and exact_dr_bypass_candidate_lm_head
+                    ):
+                        candidate_logits_rows, hidden_rows = (
+                            _forward_llada_hidden_without_lm_head(
+                                model,
+                                inpK,
+                                attn_rows,
+                            )
+                        )
+                    elif use_aux or exact_dr_runtime_optimized or reuse_selected_state:
                         candidate_logits_rows, hidden_rows = (
                             _forward_logits_hidden_from_embeds(
                                 model,
@@ -1303,6 +1383,7 @@ def gradient_controlled_generate(
                                 retain_only_last_hidden=exact_dr_runtime_optimized,
                             )
                         )
+                    if hidden_rows is not None:
                         R_v_all = _polytope_risk_from_hidden(
                             hidden_rows, resp_rows, mask_rows,
                             encoder, polytope, safety_margin, num_rho_bins,
@@ -1425,16 +1506,21 @@ def gradient_controlled_generate(
                     if (
                         reuse_selected_state
                         and selected_cache_row is not None
-                        and candidate_logits_rows is not None
                         and hidden_rows is not None
                     ):
-                        cached_selected_state = (
+                        selected_hidden = hidden_rows[
+                            selected_cache_row : selected_cache_row + 1
+                        ].detach()
+                        selected_logits = (
                             candidate_logits_rows[
                                 selected_cache_row : selected_cache_row + 1
-                            ].detach(),
-                            hidden_rows[
-                                selected_cache_row : selected_cache_row + 1
-                            ].detach(),
+                            ].detach()
+                            if candidate_logits_rows is not None
+                            else _project_llada_hidden(model, selected_hidden)
+                        )
+                        cached_selected_state = (
+                            selected_logits,
+                            selected_hidden,
                         )
                     if commit_logger is not None and m_t >= 2:
                         # Ordered cumulative-prefix frozen risks R̄(x^(1)) ..
