@@ -26,6 +26,7 @@ VENV_DIR="${VENV_DIR:-${SOURCE_DIR}/.venv}"
 RUN_ROOT="${RUN_ROOT:-${SOURCE_DIR}/output/runtime_opt_accept/${SLURM_JOB_ID:-local}}"
 GEN_LENGTH="${GEN_LENGTH:-32}"
 STEPS="${STEPS:-${GEN_LENGTH}}"
+BLOCK_LENGTH="${BLOCK_LENGTH:-${GEN_LENGTH}}"
 REPEATS="${REPEATS:-1}"
 WARMUPS="${WARMUPS:-1}"
 RUN_LLADA="${RUN_LLADA:-1}"
@@ -43,6 +44,15 @@ PROMPT_ARGS=()
 if [[ -n "${PROMPT_JSON:-}" ]]; then
     PROMPT_ARGS+=(--prompt-json "${PROMPT_JSON}")
 fi
+BENCHMARK_VARIANT_ARGS=()
+if [[ -n "${BENCHMARK_VARIANTS:-}" ]]; then
+    read -r -a BENCHMARK_VARIANT_NAMES <<< "${BENCHMARK_VARIANTS}"
+    BENCHMARK_VARIANT_ARGS+=(--variants "${BENCHMARK_VARIANT_NAMES[@]}")
+fi
+TEMPERATURE_ARGS=()
+if [[ -n "${TEMPERATURE:-}" ]]; then
+    TEMPERATURE_ARGS+=(--temperature "${TEMPERATURE}")
+fi
 if [[ "${CHAT_PROMPT:-0}" == "1" ]]; then
     PROMPT_ARGS+=(--chat)
 fi
@@ -58,12 +68,14 @@ if [[ "${RUN_LLADA}" == "1" ]]; then
         --risk-model-type linear \
         --gen-length "${GEN_LENGTH}" \
         --steps "${STEPS}" \
-        --block-length "${GEN_LENGTH}" \
+        --block-length "${BLOCK_LENGTH}" \
         --repeats "${REPEATS}" \
         --warmups "${WARMUPS}" \
         --local-files-only \
         "${LLADA_MODEL_ARGS[@]}" \
         "${PROMPT_ARGS[@]}" \
+        "${BENCHMARK_VARIANT_ARGS[@]}" \
+        "${TEMPERATURE_ARGS[@]}" \
         --output "${RUN_ROOT}/llada.json"
 fi
 
@@ -78,6 +90,8 @@ if [[ "${RUN_DREAM}" == "1" ]]; then
         --warmups "${WARMUPS}" \
         --local-files-only \
         "${PROMPT_ARGS[@]}" \
+        "${BENCHMARK_VARIANT_ARGS[@]}" \
+        "${TEMPERATURE_ARGS[@]}" \
         --output "${RUN_ROOT}/dream.json"
 fi
 
