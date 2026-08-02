@@ -24,11 +24,13 @@ set -euo pipefail
 #   sbatch scripts/safety_eval_multinode.sh control.method=gradient control.eta=5
 # ==========================================================================
 
-cd /work/kuanglong777/itd-md
+PROJECT_DIR="${PROJECT_DIR:-/work/kuanglong777/itd-md}"
+VENV_DIR="${VENV_DIR:-${PROJECT_DIR}/.venv}"
+cd "${PROJECT_DIR}"
 # Do NOT `module load cuda/...` at runtime: the system cuBLAS then shadows the one
 # bundled in the torch wheel (LD_LIBRARY_PATH order) and the version skew crashes
 # the first bf16 GEMM (CUBLAS_STATUS_INVALID_VALUE). The venv is self-contained.
-source .venv/bin/activate
+source "${VENV_DIR}/bin/activate"
 
 EXTRA_ARGS=("$@")
 
