@@ -85,25 +85,11 @@ def test_hydra_and_aliases() -> None:
         )
         validate_config(optimized)
 
-        for overrides in (
-            ["control.exact_dr_reuse_selected_state=true"],
-            [
-                "control.exact_dr_runtime_optimized=true",
-                "control.exact_dr_reuse_selected_state=true",
-            ],
-            ["control.exact_dr_bypass_candidate_lm_head=true"],
-            [
-                "control.exact_dr_runtime_optimized=true",
-                "control.exact_dr_bypass_candidate_lm_head=true",
-            ],
-        ):
-            bad = compose(config_name="config", overrides=overrides)
-            try:
-                validate_config(bad)
-            except ValueError as exc:
-                assert "exact_dr_" in str(exc)
-            else:
-                raise AssertionError(f"Invalid reuse config was accepted: {overrides}")
+        old_runtime = compose(
+            config_name="config",
+            overrides=["control.exact_dr_runtime_optimized=false"],
+        )
+        validate_config(old_runtime)
 
 
 def test_toxicity_factory() -> None:

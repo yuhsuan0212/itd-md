@@ -195,36 +195,6 @@ def validate_config(cfg: DictConfig) -> None:
                 "control.steer_topk and control.exact_dr_topk are mutually exclusive."
             )
         exact_unmask_mode = exact_dr_topk > 0 and exact_dr_unmask
-        reuse_selected_state = bool(
-            cfg.control.get("exact_dr_reuse_selected_state", False)
-        )
-        if reuse_selected_state and not bool(
-            cfg.control.get("exact_dr_runtime_optimized", False)
-        ):
-            raise ValueError(
-                "control.exact_dr_reuse_selected_state=true requires "
-                "control.exact_dr_runtime_optimized=true."
-            )
-        if reuse_selected_state and not exact_unmask_mode:
-            raise ValueError(
-                "control.exact_dr_reuse_selected_state=true requires "
-                "control.exact_dr_topk > 0 with control.exact_dr_unmask=true."
-            )
-        bypass_candidate_head = bool(
-            cfg.control.get("exact_dr_bypass_candidate_lm_head", False)
-        )
-        if bypass_candidate_head and not bool(
-            cfg.control.get("exact_dr_runtime_optimized", False)
-        ):
-            raise ValueError(
-                "control.exact_dr_bypass_candidate_lm_head=true requires "
-                "control.exact_dr_runtime_optimized=true."
-            )
-        if bypass_candidate_head and not exact_unmask_mode:
-            raise ValueError(
-                "control.exact_dr_bypass_candidate_lm_head=true requires "
-                "control.exact_dr_topk > 0 with control.exact_dr_unmask=true."
-            )
         if has_commit_log and not exact_unmask_mode:
             raise ValueError(
                 "control.commit_log_dir instruments the exact commit-time path "
