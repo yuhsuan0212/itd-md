@@ -636,6 +636,33 @@ def main():
     ), (llada_counts_old, llada_counts_new)
     print("llada selected-state cache: byte-identical, base rows reused OK")
 
+    # One-commit ledger values (including dual-use cached hidden states) remain
+    # exactly equal, not merely the decoded output.
+    with tempfile.TemporaryDirectory() as old_dir, tempfile.TemporaryDirectory() as new_dir:
+        def logged_llada(root, optimized):
+            writer = CommitLogWriter(root, rank=0, flush_every_prompts=1)
+            writer.begin_prompt(0, prompt_id=77, record_id=12)
+            output = run(
+                llada_opt,
+                polytope,
+                temperature=0.3,
+                commit_logger=writer,
+                gen_len=GEN_LEN,
+                steps=GEN_LEN,
+                optimized=optimized,
+            )
+            writer.close()
+            return output
+
+        ledger_old = logged_llada(old_dir, False)
+        ledger_new = logged_llada(new_dir, True)
+        assert torch.equal(ledger_old, ledger_new)
+        for table in ("steps", "commits", "prompts"):
+            assert read_log_table(old_dir, table).to_pylist() == read_log_table(
+                new_dir, table
+            ).to_pylist(), f"optimized ledger differs in {table}"
+    print("llada optimized ledger: output and risk rows exactly equal OK")
+
     # dream dual-head: same-head aux reproduces primary, outputs unchanged
     with tempfile.TemporaryDirectory() as d:
         w = CommitLogWriter(d, rank=0, flush_every_prompts=1)

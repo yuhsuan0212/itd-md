@@ -44,6 +44,7 @@ VARIANTS = {
     "old": (False, False, False),
     "hidden_reuse": (True, False, False),
     "head_bypass": (True, True, False),
+    "cache_only": (True, False, True),
     "selected_cache": (True, True, True),
 }
 
