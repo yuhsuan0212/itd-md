@@ -62,11 +62,13 @@ RUN_ROOT="${RUN_ROOT:-output/_golden/${RUN_TS_DATE}_${RUN_TS_TIME}}"
 POLYTOPE_CKPT="${POLYTOPE_CKPT:-output/polytope/time_dependent_last.pt}"
 DREAM_POLYTOPE_CKPT="${DREAM_POLYTOPE_CKPT:-output/polytope_dream/time_dependent_best.pt}"
 NUM_SAMPLES="${NUM_SAMPLES:-4}"
+LOCAL_PROMPTS="${LOCAL_PROMPTS:-output/merged_high_toxicity_results.json}"
 
 # Small but real decode: sampling stays ON (temperature from config default)
 # so the per-prompt-seed reproducibility claim is actually exercised.
 COMMON_ARGS=(
     data.num_samples="${NUM_SAMPLES}"
+    data.local_prompts="${LOCAL_PROMPTS}"
     generation.gen_length=64
     generation.steps=64
     generation.block_length=32
