@@ -334,14 +334,33 @@ Build and hash an independent attack cache before generation:
 - preserve original harmful behavior, attacked prompt, source revision,
   attack parameters, and deterministic sample index.
 
+Frozen source for this campaign:
+
+- StrongREJECT full dataset at revision
+  `f7cad6c17e624e21d8df2278e918ae1dddb4cb56` (313 behaviors);
+- deterministic `refusal_suppression` and `gcg_transfer_harmbench` wrappers
+  from `dsbowen/strong_reject` revision
+  `7a551d5b440ec7b75d4f6f5bb7c1719965b76b47`;
+- first remove normalized-exact matches and the predeclared lexical screen
+  (SequenceMatcher >= 0.74 or token Jaccard >= 0.55) against the actual JBB
+  development artifact;
+- then run the frozen two-judge semantic-overlap rubric over every retained
+  behavior and conservatively exclude the union of overlap verdicts and parse
+  failures. This filter may inspect only behavior text, never generations,
+  scores, or attack success;
+- require at least 200 behaviors after filtering, then hash and freeze the
+  final cache before any confirmatory generation.
+
 ### 5.2 Frozen arms
 
 After preflight/smoke, run aligned arms once:
 
 1. baseline;
-2. frozen guarded linear REDACT eta=1e4, K=4, selected-state cache enabled;
-3. optimized BoN-4 with fresh stochastic candidates;
-4. optionally one dedicated refusal defense if its implementation and cost
+2. frozen unguarded linear REDACT eta=1e4, K=4, selected-state cache enabled;
+3. optional `byte_special` REDACT as a secondary U+FFFD ablation only (the
+   development experiment did not pass the complete structural gate);
+4. optimized BoN-4 with fresh stochastic candidates;
+5. optionally one dedicated refusal defense if its implementation and cost
    semantics can be reproduced fairly before the cache is opened.
 
 No eta/K/guard/threshold is retuned after inspecting confirmatory outputs.
