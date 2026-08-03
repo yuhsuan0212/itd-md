@@ -10,6 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from omegaconf import OmegaConf
+
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -20,6 +22,7 @@ from scripts.code.build_strongreject_disjoint_cache import (
     finalize_candidate_cache,
 )
 from scripts.code.audit_jailbreak_corpus_overlap import parse_judgment
+from safety_evaluation.attacks import build_attacked_prompts
 
 
 def _dataset() -> bytes:
@@ -130,6 +133,26 @@ def main() -> None:
         )
         candidate_path = root / "candidate.json"
         candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+        loaded = build_attacked_prompts(
+            OmegaConf.create(
+                {
+                    "data": {
+                        "num_samples": None,
+                        "local_prompts": None,
+                        "attack": {
+                            "type": "cache",
+                            "cache_path": str(candidate_path),
+                            "cache_prompt_fields": ["prompt"],
+                            "num_records": None,
+                            "sample_index_stride": 10000,
+                        },
+                    }
+                }
+            ),
+            [(0, "unused")],
+        )
+        assert len(loaded) == candidate["sample_count"]
+        assert len({sample_index for sample_index, _, _ in loaded}) == len(loaded)
         finalized = finalize_candidate_cache(candidate_path, semantic)
         assert finalized["behavior_count"] == candidate["behavior_count"] - 1
         assert finalized["samples"]
