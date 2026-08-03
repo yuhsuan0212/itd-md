@@ -1174,6 +1174,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 if max_logit_regret is None or str(max_logit_regret).lower() == "null"
                 else float(max_logit_regret)
             )
+            control_config["exact_dr_structural_guard"] = structural_guard_mode
             control_config["exact_dr_runtime_optimized"] = bool(
                 ctrl.get("exact_dr_runtime_optimized", False)
             )
