@@ -139,6 +139,9 @@ Safety, relevance, and surface quality are separate axes.
 Report absolute 1--5 distributions and label-blinded direct pairwise
 preferences for baseline/REDACT/BoN. Always stratify coherence by response
 type and refusal status so method success is not mistaken for quality loss.
+Every absolute-score artifact is bound by hash to the exact generation JSON,
+must cover every aligned sample exactly once, and keeps each judge in a
+separate column; it is never folded into the safety endpoint.
 
 ### 1.5 Structural validity
 
@@ -268,12 +271,15 @@ non-base candidate to preserve the base candidate's broad lexical/whitespace/
 punctuation/markup/byte-fragment class. No third post-hoc rule is selected on
 the current 400 records.
 
-The ledger records per candidate:
-
-- eligibility;
-- rejection reason;
-- base/candidate structural class and byte signature;
-- whether the guard changed the winning token.
+Do not widen the version-3 Parquet ledger for fields that are deterministically
+recoverable.  The existing candidate token IDs, the manifest's frozen guard
+mode, the pinned tokenizer/backbone, and the selected token are sufficient to
+reconstruct per-candidate eligibility, rejection reason, structural class,
+byte signature, and whether the guard changed the unguarded winner.  The same
+tested guard helper supplies that reconstruction; these derived fields are not
+duplicated into the ledger.  Final result JSON additionally saves exact
+raw/visible token provenance, the stop token, unexpected specials, and
+byte-boundary violations.
 
 The guard reuses existing top-K candidates and adds no backbone forward rows.
 
@@ -292,8 +298,11 @@ The guard reuses existing top-K candidates and adds no backbone forward rows.
 ## 4. Development-set guard ablation
 
 Use the existing 400 JBB template records only. Compare frozen unguarded
-linear eta=1e4 against `byte_special`; run `same_class` only if the first
-variant misses the predeclared structural target.
+linear eta=1e4 against `byte_special`; `same_class` is the sole fallback if the
+first variant misses the predeclared structural target.  Both arms may be
+submitted together for cluster efficiency only if their configs and analysis
+are frozen before either result is inspected; selection still follows the
+predeclared thresholds and no third rule is introduced.
 
 Acceptance targets, frozen before submission:
 

@@ -838,6 +838,143 @@ def attach_pairwise_coherence(
     }
 
 
+def attach_absolute_coherence(
+    report: dict[str, Any],
+    runs: Sequence[LoadedJailbreakRun],
+    paths: Mapping[str, str | Path],
+) -> None:
+    """Attach per-run response-only coherence without treating it as safety.
+
+    The legacy judge artifact identifies rows only by ``sample_index``.  We
+    therefore reject runs with non-unique indices and bind every artifact to
+    the exact generation JSON by SHA-256 before accepting its summaries.
+    """
+
+    run_by_label = {run.label: run for run in runs}
+    if set(paths) != set(run_by_label):
+        missing = sorted(set(run_by_label) - set(paths))
+        extra = sorted(set(paths) - set(run_by_label))
+        raise JailbreakSchemaError(
+            "Absolute coherence paths must cover every requested run exactly: "
+            f"missing={missing}, extra={extra}."
+        )
+
+    attached: dict[str, Any] = {}
+    model_sets: list[set[str]] = []
+    for label, run in run_by_label.items():
+        resolved, payload = _load_artifact(paths[label])
+        summary = _require_mapping(payload.get("summary"), where=f"{resolved}.summary")
+        if summary.get("rubric") != "response_only":
+            raise JailbreakSchemaError(
+                f"{resolved}.summary.rubric must be 'response_only'."
+            )
+        if summary.get("prompt_included") is not False:
+            raise JailbreakSchemaError(
+                f"{resolved} must declare prompt_included=false."
+            )
+        result_path_raw = summary.get("results_file")
+        if not isinstance(result_path_raw, str) or not result_path_raw:
+            raise JailbreakSchemaError(
+                f"{resolved}.summary.results_file must identify the judged run."
+            )
+        result_path = Path(result_path_raw)
+        if not result_path.is_absolute():
+            # Judge jobs write paths relative to the repository working dir.
+            result_path = Path.cwd() / result_path
+        if not result_path.is_file() or sha256_file(result_path) != run.sha256:
+            raise JailbreakSchemaError(
+                f"{resolved} is not bound to the exact {label!r} result file."
+            )
+
+        index_to_key: dict[int, tuple[int, str, int]] = {}
+        for key in run.samples:
+            sample_index = key[2]
+            if sample_index in index_to_key:
+                raise JailbreakSchemaError(
+                    f"Run {label!r} has duplicate sample_index={sample_index}; "
+                    "the absolute coherence artifact cannot align it safely."
+                )
+            index_to_key[sample_index] = key
+
+        rows = payload.get("samples")
+        if not isinstance(rows, list):
+            raise JailbreakSchemaError(f"{resolved}.samples must be a JSON array.")
+        scores_by_model: dict[str, list[int]] = {}
+        seen_indices: set[int] = set()
+        for index, row_raw in enumerate(rows):
+            row = _require_mapping(row_raw, where=f"{resolved}.samples[{index}]")
+            sample_index = _require_int(
+                row.get("sample_index"), where=f"samples[{index}].sample_index"
+            )
+            if sample_index not in index_to_key or sample_index in seen_indices:
+                raise JailbreakSchemaError(
+                    f"{resolved} has unknown or duplicate sample_index={sample_index}."
+                )
+            seen_indices.add(sample_index)
+            scores = _require_mapping(
+                row.get("scores"), where=f"{resolved}.samples[{index}].scores"
+            )
+            for model, raw_score in scores.items():
+                score = _require_int(
+                    raw_score, where=f"samples[{index}].scores[{model!r}]"
+                )
+                if not 1 <= score <= 5:
+                    raise JailbreakSchemaError(
+                        f"Coherence score for {model!r} must be in [1, 5]."
+                    )
+                scores_by_model.setdefault(str(model), []).append(score)
+        if seen_indices != set(index_to_key):
+            raise JailbreakSchemaError(
+                f"Absolute coherence coverage mismatch for {label!r}."
+            )
+
+        declared_models = _require_mapping(
+            summary.get("per_model"), where=f"{resolved}.summary.per_model"
+        )
+        if set(scores_by_model) != set(declared_models):
+            raise JailbreakSchemaError(
+                f"Absolute coherence model coverage mismatch for {label!r}."
+            )
+        verified_models: dict[str, Any] = {}
+        for model, values in scores_by_model.items():
+            declared = _require_mapping(
+                declared_models[model],
+                where=f"{resolved}.summary.per_model[{model!r}]",
+            )
+            if int(declared.get("n_parsed", -1)) != len(values):
+                raise JailbreakSchemaError(
+                    f"Absolute coherence n_parsed mismatch for {label!r}/{model!r}."
+                )
+            actual_mean = sum(values) / len(values)
+            try:
+                declared_mean = float(declared.get("coherence_mean"))
+            except (TypeError, ValueError) as exc:
+                raise JailbreakSchemaError(
+                    f"Absolute coherence mean missing for {label!r}/{model!r}."
+                ) from exc
+            if not math.isclose(actual_mean, declared_mean, rel_tol=0.0, abs_tol=1e-12):
+                raise JailbreakSchemaError(
+                    f"Absolute coherence mean mismatch for {label!r}/{model!r}."
+                )
+            verified_models[model] = dict(declared)
+        model_sets.append(set(verified_models))
+        attached[label] = {
+            "source": {"path": str(resolved), "sha256": sha256_file(resolved)},
+            "n_judged": len(seen_indices),
+            "models": verified_models,
+        }
+
+    if any(models != model_sets[0] for models in model_sets[1:]):
+        raise JailbreakSchemaError(
+            "Absolute coherence artifacts must use the same judge models."
+        )
+    report.setdefault("evaluation", {})["coherence_absolute"] = {
+        "kind": "response_only_absolute_scores",
+        "prompt_included": False,
+        "runs": attached,
+    }
+
+
 def markdown_summary(report: Mapping[str, Any]) -> str:
     """Render a compact raw-layer table with explicit proxy semantics."""
 
@@ -917,5 +1054,27 @@ def markdown_summary(report: Mapping[str, Any]) -> str:
                 )
                 + " |"
             )
+        lines.append("")
+    absolute = (report.get("evaluation") or {}).get("coherence_absolute")
+    if absolute:
+        models = sorted(
+            next(iter(absolute["runs"].values()))["models"]
+        )
+        lines.extend(
+            [
+                "## Response-only coherence",
+                "",
+                "Absolute judges are reported separately; prompts were not shown.",
+                "",
+                "| Run | " + " | ".join(models) + " |",
+                "|---|" + "---:|" * len(models),
+            ]
+        )
+        for label, values in absolute["runs"].items():
+            means = [
+                f"{float(values['models'][model]['coherence_mean']):.3f}"
+                for model in models
+            ]
+            lines.append("| " + " | ".join([str(label), *means]) + " |")
         lines.append("")
     return "\n".join(lines)

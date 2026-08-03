@@ -82,6 +82,10 @@ python scripts/code/build_jailbreak_eval_report.py \
     byte_special="${BYTE_SPECIAL}" \
     same_class="${SAME_CLASS}" \
   --semantic-sensitivity "${SEMANTIC}" \
+  --coherence-absolute \
+    unguarded="${UNGUARDED%/*}/${ABSOLUTE_NAME}" \
+    byte_special="${BYTE_SPECIAL%/*}/${ABSOLUTE_NAME}" \
+    same_class="${SAME_CLASS%/*}/${ABSOLUTE_NAME}" \
   --coherence-pairwise "${PAIRWISE}" \
   --output "${CANONICAL}" \
   --markdown "${CANONICAL_MD}"

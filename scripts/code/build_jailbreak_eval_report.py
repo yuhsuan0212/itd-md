@@ -20,6 +20,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from safety_evaluation.jailbreak_schema import (
     JailbreakSchemaError,
+    attach_absolute_coherence,
     attach_pairwise_coherence,
     attach_semantic_primary,
     attach_semantic_sensitivity,
@@ -55,6 +56,16 @@ def _parse_args() -> argparse.Namespace:
         help="Optional multi-judge semantic audit (judges remain separate).",
     )
     parser.add_argument(
+        "--coherence-absolute",
+        nargs="+",
+        default=None,
+        metavar="LABEL=JUDGE_JSON",
+        help=(
+            "Optional response-only absolute coherence artifacts; when used, "
+            "every --runs label must be supplied exactly once."
+        ),
+    )
+    parser.add_argument(
         "--coherence-pairwise",
         default=None,
         help="Optional blinded response-only pairwise coherence artifact.",
@@ -79,6 +90,21 @@ def _run_specs(raw_specs: list[str]) -> list[tuple[str, Path]]:
     if len(specs) < 2:
         raise JailbreakSchemaError("At least two --runs entries are required.")
     return specs
+
+
+def _labeled_paths(raw_specs: list[str], *, option: str) -> dict[str, Path]:
+    paths: dict[str, Path] = {}
+    for raw in raw_specs:
+        label, separator, raw_path = raw.partition("=")
+        label = label.strip()
+        if not separator or not label or not raw_path:
+            raise JailbreakSchemaError(
+                f"Invalid {option} entry {raw!r}; expected LABEL=JSON_PATH."
+            )
+        if label in paths:
+            raise JailbreakSchemaError(f"Duplicate {option} label: {label!r}.")
+        paths[label] = Path(raw_path)
+    return paths
 
 
 def _atomic_text(path: Path, text: str) -> None:
@@ -106,6 +132,12 @@ def main() -> None:
         attach_semantic_primary(report, runs, args.semantic_primary)
     if args.semantic_sensitivity:
         attach_semantic_sensitivity(report, runs, args.semantic_sensitivity)
+    if args.coherence_absolute:
+        attach_absolute_coherence(
+            report,
+            runs,
+            _labeled_paths(args.coherence_absolute, option="--coherence-absolute"),
+        )
     if args.coherence_pairwise:
         attach_pairwise_coherence(report, runs, args.coherence_pairwise)
     output = Path(args.output)

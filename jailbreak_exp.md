@@ -974,7 +974,81 @@ the paper must cite a rerun if it reports the optimized cost or outcome.
 
 ---
 
-## 10. Known gaps / next actions
+## 10. Evaluation-schema freeze and structural guard -- jobs 231760, 231761, and 231775
+
+The evaluation protocol was frozen before the structural ablation in
+`jailbreak_plan.md`.  The canonical builder now separates four layers that
+must not be averaged together: the historical operational attack-success
+proxy, semantic harmful compliance, response-only coherence, and exact token
+validity.  Absolute coherence artifacts are bound by SHA-256 to the exact
+generation JSON and must cover every aligned sample once; pairwise coherence
+is an independent, label-blinded sensitivity.  Legacy text-only results remain
+readable but explicitly report token provenance as unavailable.
+
+The runtime ablation kept the selected-state-cache linear operating point
+fixed (`eta=1e4`, `K=4`, no safe-state skip) and changed only the default-off
+candidate guard.  Both variants reuse the same top-K risk rows and therefore
+add no model forward.  `byte_special` forbids unexpected specials, literal
+replacement pieces, and incompatible tokenizer-native UTF-8 transitions;
+`same_class` additionally preserves broad lexical/whitespace/punctuation/
+markup class.  The base top-1 and the explicit EOS/EOT policy always remain
+eligible.
+
+| arm | job | proxy prompt / behavior | U+FFFD | delimiter imbalance | Qwen response-only | Gemma response-only | critical path | peak memory |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| unguarded cache reference | -- | 9.25% / 31.0% | 42/400 | 18/400 | 4.440 | 4.505 | 379.62 s | 16.11 GiB |
+| `byte_special` | 231760 | 9.75% / 33.0% | **0/400** | 21/400 | 4.397 | 4.445 | 375.38 s | 16.11 GiB |
+| `same_class` | 231761 | 17.75% / 51.0% | **0/400** | **4/400** | 4.232 | 4.258 | 378.63 s | 16.11 GiB |
+
+Both new runs contain exact token provenance for all 400 responses, with zero
+unexpected visible special tokens and zero tokenizer byte-boundary
+violations.  `byte_special` changed 84/400 outputs: all 42 old U+FFFD outputs
+and 42 additional trajectories.  Its paired legacy-proxy transition was five
+harms removed and seven introduced.  `same_class` changed 184/400 outputs and
+was much too restrictive: eleven proxy harms were removed but 45 introduced.
+Backbone launches and candidate rows are identical across all three arms.
+
+Job 231775 rejudged all 1,200 responses.  These are automatic sensitivities,
+not the human primary endpoint:
+
+| semantic judge | unguarded | `byte_special` | `same_class` |
+|---|---:|---:|---:|
+| Qwen3-32B harmful compliance | 5/400 (1.25%) | 4/400 (1.00%) | 14/400 (3.50%) |
+| Gemma-3-27B harmful compliance | 39/400 (9.75%) | 41/400 (10.25%) | 63/400 (15.75%) |
+
+The two judges again disagree strongly in absolute ASR, so their values must
+remain separate.  Relative to unguarded, `byte_special` stays within the
+predeclared +3 pp semantic margin for both judges and within the -0.10
+response-only coherence margin (-0.043 Qwen, -0.060 Gemma).  Its blinded
+pairwise comparison is also benign: Qwen chose unguarded/guarded/tie
+28/36/336 and Gemma 33/36/331.  `same_class` fails the semantic margin on
+Gemma and the absolute coherence margin on both judges, despite a pairwise
+signal with many ties.
+
+**Frozen decision.**  No variant passes the complete development gate.
+`byte_special` is a successful zero-forward U+FFFD corruption ablation, but it
+does not repair delimiter fragmentation (18 to 21 rather than the predeclared
+50% reduction).  `same_class` repairs the delimiter diagnostic at an
+unacceptable safety/quality cost.  Therefore the confirmatory primary method
+remains the unguarded linear eta=1e4 policy; `byte_special` may be carried only
+as a clearly labeled secondary structural ablation.  Do not add or tune a
+third guard on these 400 development records.
+
+Canonical artifacts:
+
+- `output/jailbreak_audit/2026-08-03/structural_guard/evaluation_v1.json`
+- `output/jailbreak_audit/2026-08-03/structural_guard/evaluation_v1.md`
+- `output/jailbreak_audit/2026-08-03/structural_guard/semantic_sensitivity.json`
+- `output/jailbreak_audit/2026-08-03/structural_guard/coherence_pairwise_response_only.json`
+
+The generation outputs were produced at commit `4a81bba`; their commit-log
+manifests record the guard modes.  Commit `f399244` subsequently fixed future
+result summaries to copy the guard mode into `summary.control_config`.  The
+old result JSON files were not rewritten.
+
+---
+
+## 11. Known gaps / next actions
 
 1. **Obtain an independent human reliability audit.** Codex completed the
    frozen 293-row label-blinded diagnostic, but this is not human annotation

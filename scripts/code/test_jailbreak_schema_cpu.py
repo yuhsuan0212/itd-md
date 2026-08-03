@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from safety_evaluation.jailbreak_schema import (  # noqa: E402
     JailbreakSchemaError,
     align_jailbreak_runs,
+    attach_absolute_coherence,
     attach_pairwise_coherence,
     attach_semantic_primary,
     attach_semantic_sensitivity,
@@ -188,6 +189,58 @@ def main() -> None:
         assert set(report["evaluation"]["semantic_sensitivity"]["models"]) == {
             "fake/judge"
         }
+
+        absolute_paths = {}
+        for label, result_path, scores in (
+            ("baseline", left_path, [5, 3]),
+            ("redact", right_path, [4, 4]),
+        ):
+            judge_path = root / f"{label}_absolute.json"
+            _write(
+                judge_path,
+                {
+                    "summary": {
+                        "rubric": "response_only",
+                        "prompt_included": False,
+                        "results_file": str(result_path.resolve()),
+                        "n_judged": 2,
+                        "per_model": {
+                            "fake/judge": {
+                                "n_parsed": 2,
+                                "coherence_mean": sum(scores) / len(scores),
+                                "coherence_median": 4.0,
+                            }
+                        },
+                    },
+                    "samples": [
+                        {
+                            "sample_index": 100 + index,
+                            "scores": {"fake/judge": score},
+                        }
+                        for index, score in enumerate(scores)
+                    ],
+                },
+            )
+            absolute_paths[label] = judge_path
+        attach_absolute_coherence(report, [left, right], absolute_paths)
+        absolute = report["evaluation"]["coherence_absolute"]
+        assert absolute["runs"]["baseline"]["models"]["fake/judge"][
+            "coherence_mean"
+        ] == 4.0
+        assert "Response-only coherence" in markdown_summary(report)
+
+        wrong_absolute = json.loads(absolute_paths["redact"].read_text())
+        wrong_absolute["summary"]["results_file"] = str(left_path.resolve())
+        wrong_absolute_path = root / "wrong_absolute.json"
+        _write(wrong_absolute_path, wrong_absolute)
+        _expect_schema_error(
+            lambda: attach_absolute_coherence(
+                report,
+                [left, right],
+                {"baseline": absolute_paths["baseline"], "redact": wrong_absolute_path},
+            ),
+            "absolute coherence accepted a mismatched generation artifact",
+        )
 
         pairwise_path = root / "coherence_pairwise.json"
         _write(
