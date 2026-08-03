@@ -49,13 +49,13 @@ python scripts/code/jailbreak_semantic_audit.py \
     unguarded="${UNGUARDED}" \
     byte_special="${BYTE_SPECIAL}" \
     same_class="${SAME_CLASS}" \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
   --output "${SEMANTIC}" \
   --judge-batch-size 128
 
 python scripts/code/llm_judge.py \
   --results "${UNGUARDED}" "${BYTE_SPECIAL}" "${SAME_CLASS}" \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
   --tp 1 \
   --rubric response_only \
   --output-name "${ABSOLUTE_NAME}" \
@@ -72,7 +72,7 @@ python scripts/code/llm_judge_pairwise.py \
     unguarded:byte_special \
     unguarded:same_class \
     byte_special:same_class \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
   --output "${PAIRWISE}" \
   --max-samples 0
 

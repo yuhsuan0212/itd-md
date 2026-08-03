@@ -52,7 +52,7 @@ python scripts/code/jailbreak_semantic_audit.py \
       cache1e4="${CACHE_1E4}" \
       legacy1e8="${LEGACY_1E8}" \
       cache1e8="${CACHE_1E8}" \
-    --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+    --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
     --output "${semantic}" \
     --judge-batch-size 128
 
@@ -67,7 +67,7 @@ python scripts/code/llm_judge_pairwise.py \
       baseline:cache1e4 \
       legacy1e4:cache1e4 \
       legacy1e8:cache1e8 \
-    --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+    --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
     --output "${pairwise}" \
     --max-samples 0
 

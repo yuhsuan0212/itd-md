@@ -41,7 +41,7 @@ python scripts/code/audit_jailbreak_corpus_overlap.py \
   --candidate-cache "${CANDIDATE}" \
   --development-results "${DEVELOPMENT}" \
   --output "${OUTPUT}" \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
   --judge-batch-size 32
 
 python scripts/code/build_strongreject_disjoint_cache.py \

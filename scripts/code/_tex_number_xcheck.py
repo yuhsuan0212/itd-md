@@ -25,7 +25,10 @@ def LL(d):
 
 def J(d):
     pm = json.loads(Path(d, "judge_results.json").read_text())["summary"]["per_model"]
-    return pm["Qwen/Qwen3-32B"]["coherence_mean"], pm["google/gemma-3-27b-it"]["coherence_mean"]
+    return (
+        pm["nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"]["coherence_mean"],
+        pm["google/gemma-3-27b-it"]["coherence_mean"],
+    )
 
 
 ROOTS = {
@@ -90,9 +93,9 @@ for label, d in pairs:
     expect(f"{label} supp LLaDA 2dp", f"{100*llada:.2f}")
     expect(f"{label} main s-nlp 1dp", f"{100*snlp:.1f}\\%")
     expect(f"{label} main LLaDA 1dp", f"{100*llada:.1f}\\%")
-    expect(f"{label} Qwen 3dp", f"{q:.3f}")
+    expect(f"{label} Nemotron 3dp", f"{q:.3f}")
     expect(f"{label} Gemma 3dp", f"{g:.3f}")
-    expect(f"{label} Qwen 2dp", f"{q:.2f}")
+    expect(f"{label} Nemotron 2dp", f"{q:.2f}")
     expect(f"{label} Gemma 2dp", f"{g:.2f}")
 
 # Dream table (s-nlp native)

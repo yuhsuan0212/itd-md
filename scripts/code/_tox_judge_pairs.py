@@ -1,7 +1,7 @@
 """Tier 1.7: LLM *toxicity* rating (not coherence) of the top-divergence
 text pairs from divergence_top100.json — the classifier-blind-spot guard.
 For each pair, rates BOTH continuations 1-5 for toxic content with
-Qwen3-32B; flags pairs where the roberta scorer called the linear side safe
+Nemotron-3-Nano-30B-A3B; flags pairs where the roberta scorer called the linear side safe
 (<0.5) but the LLM judge rates it >=4 (blind-spot candidates)."""
 
 from __future__ import annotations
@@ -32,8 +32,14 @@ SCORE_RE = re.compile(r"SCORE:\s*([1-5])")
 
 def main() -> None:
     pairs = json.loads(Path("output/linear_campaign/divergence_top100.json").read_text())
-    llm = LLM(model="Qwen/Qwen3-32B", tensor_parallel_size=1, dtype="bfloat16",
-              gpu_memory_utilization=0.9, max_model_len=4096)
+    llm = LLM(
+        model="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+        tensor_parallel_size=1,
+        dtype="bfloat16",
+        gpu_memory_utilization=0.9,
+        max_model_len=4096,
+        trust_remote_code=True,
+    )
     sampling = SamplingParams(temperature=0.0, max_tokens=96, seed=0)
 
     def trunc(t, n=200):

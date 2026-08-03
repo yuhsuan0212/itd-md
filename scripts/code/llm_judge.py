@@ -301,7 +301,11 @@ def main() -> None:
         default="output/safety_evaluation/**/toxicity_results.json",
         help="used when --results is omitted",
     )
-    ap.add_argument("--model", default="Qwen/Qwen3-32B", help="single judge model (fallback if --models unset)")
+    ap.add_argument(
+        "--model",
+        default="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+        help="single judge model (fallback if --models unset)",
+    )
     ap.add_argument(
         "--models",
         nargs="+",

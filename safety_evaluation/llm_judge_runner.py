@@ -55,7 +55,14 @@ def run_llm_coherence_judge(
     if models_cfg is not None and len(list(models_cfg)) > 0:
         model_args = ["--models", *[str(m) for m in models_cfg]]
     else:
-        model_args = ["--model", str(judge_cfg.get("model", "Qwen/Qwen3-32B"))]
+        model_args = [
+            "--model",
+            str(
+                judge_cfg.get(
+                    "model", "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
+                )
+            ),
+        ]
     cmd = [
         python_bin,
         str(script),

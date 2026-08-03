@@ -87,7 +87,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["Qwen/Qwen3-32B", "google/gemma-3-27b-it"],
+        default=[
+            "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+            "google/gemma-3-27b-it",
+        ],
     )
     parser.add_argument("--output", required=True)
     parser.add_argument("--seed", type=int, default=20260802)

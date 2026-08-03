@@ -15,7 +15,8 @@ set -euo pipefail
 # Coherence judge over safety-eval generations. Runs the UNIFIED .venv (vLLM
 # 0.21 + transformers 4.57.6 + cu130) — the standalone .venv-judge is no longer
 # needed. By default scores each generation with TWO judges (one column each, no
-# averaging): Qwen3-32B and Gemma-3-27B; they load sequentially on one GPU.
+# averaging): Nemotron-3-Nano-30B-A3B and Gemma-3-27B; they load sequentially
+# on one GPU.
 #
 # Usage (extra args forwarded to llm_judge.py):
 #   sbatch scripts/llm_judge.sh --glob 'output/sweeps/**/toxicity_results.json' --overwrite
@@ -38,5 +39,5 @@ export VLLM_USE_FLASHINFER_SAMPLER=0  # avoid FlashInfer's runtime nvcc JIT (no 
 # skipping runs already judged unless --overwrite. llm_judge.py defaults to
 # --max-samples 500; pass --max-samples 0 to judge every sample.
 python scripts/code/llm_judge.py \
-    --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+    --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
     --tp 1 "$@"

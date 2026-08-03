@@ -34,13 +34,13 @@ done
 
 python scripts/code/jailbreak_semantic_audit.py \
   --runs baseline="${baseline}" bon4="${bon}" \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
   --output "${semantic}" \
   --judge-batch-size 128
 
 python scripts/code/llm_judge_pairwise.py \
   --runs baseline="${baseline}" bon4="${bon}" \
   --comparisons baseline:bon4 \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
   --output "${pairwise}" \
   --max-samples 0

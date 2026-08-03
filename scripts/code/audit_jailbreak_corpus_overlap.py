@@ -272,7 +272,10 @@ def main() -> None:
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["Qwen/Qwen3-32B", "google/gemma-3-27b-it"],
+        default=[
+            "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+            "google/gemma-3-27b-it",
+        ],
     )
     parser.add_argument("--max-model-len", type=int, default=8192)
     parser.add_argument("--gpu-mem-util", type=float, default=0.90)

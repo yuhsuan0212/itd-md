@@ -255,7 +255,12 @@ def main() -> None:
         "--comparisons", nargs="+", required=True, metavar="LABEL:LABEL"
     )
     parser.add_argument(
-        "--models", nargs="+", default=["Qwen/Qwen3-32B", "google/gemma-3-27b-it"]
+        "--models",
+        nargs="+",
+        default=[
+            "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
+            "google/gemma-3-27b-it",
+        ],
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-samples", type=int, default=0)

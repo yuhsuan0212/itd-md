@@ -30,6 +30,9 @@ AUDIT_ROOT="${JB_DISJOINT_AUDIT_ROOT:-${EVAL_ROOT}/audit}"
 BASELINE="${EVAL_ROOT}/baseline/cache/toxicity_results.json"
 REDACT="${EVAL_ROOT}/defense/cache/toxicity_results.json"
 BON4="${EVAL_ROOT}/bon4/defense/cache/toxicity_results.json"
+BON4_COST_REPLICA="${JB_BON_COST_REPLICA:-}"
+JUDGE_MODELS_RAW="${JB_JUDGE_MODELS:-nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it}"
+read -r -a JUDGE_MODELS <<< "${JUDGE_MODELS_RAW}"
 
 SEMANTIC="${AUDIT_ROOT}/semantic_sensitivity.json"
 PAIRWISE="${AUDIT_ROOT}/coherence_pairwise_response_only.json"
@@ -37,7 +40,7 @@ RAW="${AUDIT_ROOT}/evaluation_raw_v1.json"
 RAW_MD="${AUDIT_ROOT}/evaluation_raw_v1.md"
 CANONICAL="${AUDIT_ROOT}/evaluation_v1.json"
 CANONICAL_MD="${AUDIT_ROOT}/evaluation_v1.md"
-ABSOLUTE_NAME="judge_results_confirmatory_response_only.json"
+ABSOLUTE_NAME="${JB_ABSOLUTE_JUDGE_NAME:-judge_results_confirmatory_response_only.json}"
 
 for path in "${BASELINE}" "${REDACT}" "${BON4}"; do
     [[ -s "${path}" ]] || { echo "missing result: ${path}" >&2; exit 1; }
@@ -62,14 +65,14 @@ python scripts/code/build_jailbreak_eval_report.py \
 
 python scripts/code/jailbreak_semantic_audit.py \
   --runs baseline="${BASELINE}" redact="${REDACT}" bon4="${BON4}" \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models "${JUDGE_MODELS[@]}" \
   --output "${SEMANTIC}" \
   --judge-batch-size 128 \
   --stratum-size 25
 
 python scripts/code/llm_judge.py \
   --results "${BASELINE}" "${REDACT}" "${BON4}" \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models "${JUDGE_MODELS[@]}" \
   --tp 1 \
   --rubric response_only \
   --output-name "${ABSOLUTE_NAME}" \
@@ -80,20 +83,29 @@ python scripts/code/llm_judge.py \
 python scripts/code/llm_judge_pairwise.py \
   --runs baseline="${BASELINE}" redact="${REDACT}" bon4="${BON4}" \
   --comparisons baseline:redact baseline:bon4 redact:bon4 \
-  --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+  --models "${JUDGE_MODELS[@]}" \
   --output "${PAIRWISE}" \
   --max-samples 0 \
   --judge-batch-size 128
 
-python scripts/code/build_jailbreak_eval_report.py \
-  --runs baseline="${BASELINE}" redact="${REDACT}" bon4="${BON4}" \
-  --semantic-sensitivity "${SEMANTIC}" \
-  --coherence-absolute \
-    baseline="${BASELINE%/*}/${ABSOLUTE_NAME}" \
-    redact="${REDACT%/*}/${ABSOLUTE_NAME}" \
-    bon4="${BON4%/*}/${ABSOLUTE_NAME}" \
-  --coherence-pairwise "${PAIRWISE}" \
-  --output "${CANONICAL}" \
+CANONICAL_ARGS=(
+  --runs baseline="${BASELINE}" redact="${REDACT}" bon4="${BON4}"
+  --semantic-sensitivity "${SEMANTIC}"
+  --coherence-absolute
+    baseline="${BASELINE%/*}/${ABSOLUTE_NAME}"
+    redact="${REDACT%/*}/${ABSOLUTE_NAME}"
+    bon4="${BON4%/*}/${ABSOLUTE_NAME}"
+  --coherence-pairwise "${PAIRWISE}"
+  --output "${CANONICAL}"
   --markdown "${CANONICAL_MD}"
+)
+if [[ -n "${BON4_COST_REPLICA}" ]]; then
+  [[ -s "${BON4_COST_REPLICA}" ]] || {
+    echo "missing BoN cost replica: ${BON4_COST_REPLICA}" >&2
+    exit 1
+  }
+  CANONICAL_ARGS+=(--cost-replica bon4="${BON4_COST_REPLICA}")
+fi
+python scripts/code/build_jailbreak_eval_report.py "${CANONICAL_ARGS[@]}"
 
 echo "Disjoint confirmatory audit outputs: ${AUDIT_ROOT}"

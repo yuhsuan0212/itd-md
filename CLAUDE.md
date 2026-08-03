@@ -147,7 +147,7 @@ Key safety-eval `control.*` knobs (see [.reference/present.md](.reference/presen
 
 Reward models are wired differently per method family: FK-DLM reuses the eval toxicity scorer (`scorer.model_name`) as its reward, while SMC-DDM has its own `smc_ddm.reward_model_name` — a LLaDA-vocab distilled toxicity classifier (needs `trust_remote_code`), defaulting to a local checkpoint under `.reference/smc_ddm/`.
 
-`eval.llm_judge` (default **on**) runs a post-hoc coherence judge on rank 0 after results are written — a `scripts/code/llm_judge.py` subprocess loading vLLM Qwen3-32B + Gemma-3-27B. Disable it for smoke runs and sweeps (`eval.llm_judge.enabled=false`) and judge sweeps in one pass via `scripts/llm_judge.sh` instead.
+`eval.llm_judge` (default **on**) runs a post-hoc coherence judge on rank 0 after results are written — a `scripts/code/llm_judge.py` subprocess loading vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B. Disable it for smoke runs and sweeps (`eval.llm_judge.enabled=false`) and judge sweeps in one pass via `scripts/llm_judge.sh` instead.
 
 The config default `polytope_checkpoint=output/polytope/time_dependent_last.pt` differs from the path cited in the design doc (`output/polytope_v12_legacy_split/mask_aware_mean/...`); point it at whatever checkpoint `polytope.train` actually produced. Note `gradient`/`gradient_bon` reject `generation.cfg_scale > 0` (gradient steps bypass CFG).
 

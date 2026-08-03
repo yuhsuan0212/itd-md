@@ -78,7 +78,7 @@ run it after any change that touches decode, steering, or eval plumbing.
 - Main sweeps: `scripts/safety_eval_multinode*.sh`, `scripts/methods_*_multinode.sh`,
   `scripts/smc_eval*.sh`, `scripts/dream_methods_multinode.sh`.
 - Faithfulness audit (Table 4): `sbatch scripts/taylor_faithfulness.sh`.
-- Coherence judging: `scripts/llm_judge.sh` (vLLM Qwen3-32B + Gemma-3-27B).
+- Coherence judging: `scripts/llm_judge.sh` (vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B).
 - Op-count/cost table: `scripts/opcount_sweep.sh`.
 - Which existing `output/` run produced which paper table: see
   [RESULTS_MANIFEST.md](RESULTS_MANIFEST.md).

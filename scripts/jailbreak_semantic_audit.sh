@@ -32,7 +32,7 @@ python scripts/code/jailbreak_semantic_audit.py \
       baseline=output/jailbreak_full/2026-08-01/k4_eta200_stopaware_ledger/baseline/template/toxicity_results.json \
       poly1e8=output/jailbreak_full/2026-08-02/k4_polytope_eta1e8_primary_stopaware_ledger/defense/template/toxicity_results.json \
       linear1e8=output/jailbreak_full/2026-08-02/k4_linear_eta1e8_primary_stopaware_ledger/defense/template/toxicity_results.json \
-    --models Qwen/Qwen3-32B google/gemma-3-27b-it \
+    --models nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 google/gemma-3-27b-it \
     --output "${OUTPUT}" \
     --seed 20260802 \
     --stratum-size 10 \
