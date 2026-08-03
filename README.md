@@ -202,3 +202,19 @@ The full jailbreak cache acceptance and safety/coherence audit are recorded in
 `jailbreak_exp.md` Section 9. After producing aligned legacy/cache result files,
 `scripts/jailbreak_runtime_cache_audit.sh` reruns the blinded semantic and
 response-only pairwise checks used by that acceptance.
+
+### Best-of-N runtime
+
+`control.bon_runtime_optimized=true` enables the LLaDA BoN active-row decoder.
+It applies vocabulary projection, Gumbel sampling, and the confidence softmax
+only to still-masked rows in the current block instead of the prompt, committed
+tokens, and future blocks. This preserves the sampling law but changes the RNG
+tensor shape, so fixed legacy seeds produce different stochastic candidates;
+the switch remains off until the affected result rows are regenerated.
+`control.bon_bypass_inactive_lm_head=true` controls the projection bypass.
+
+`control.bon_reuse_selection_scores=true` is an exact optimization enabled by
+default: the score already computed for the selected candidate becomes its
+final evaluation score instead of invoking the same scorer again. Use
+`scripts/bon_runtime_benchmark.sh` and `scripts/bon_runtime_accept.sh` for the
+paired GPU benchmark and deterministic smoke gate.

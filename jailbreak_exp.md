@@ -887,9 +887,10 @@ The full speedup is 1.31x by mean time and 1.28--1.30x on the critical path.
 At eta=1e4, the online multiplier against the same 102.71-s baseline falls
 from 4.75x to **3.70x**. The optimized REDACT critical path is therefore 16.7%
 lower than BoN-4's required generation-plus-selection time (379.62 versus
-455.80 s), while using 44% of its peak memory (16.11 versus 36.50 GiB). BoN was
-not modified: this comparison removes redundant work specific to exact-risk
-evaluation and retains all of REDACT's candidate forwards and ledger work.
+455.80 s), while using 44% of its peak memory (16.11 versus 36.50 GiB). This
+comparison used the historical, unoptimized BoN implementation. The subsequent
+BoN runtime follow-up is recorded in Section 9.3; the table above remains a
+faithful comparison of the result files that were actually run.
 
 Ordinary quality proxies do not move at the reported precision. Eta=1e4 keeps
 396/400 stop truncations, 4.25% any-sentence repetition, 2.25% high sentence
@@ -934,6 +935,42 @@ Artifacts:
 - `output/jailbreak_full/2026-08-02/k4_linear_eta1e8_primary_stopaware_cache_ledger/`;
 - `output/jailbreak_audit/2026-08-02/runtime_cache/semantic_audit.json`;
 - `output/jailbreak_audit/2026-08-02/runtime_cache/coherence_pairwise_response_only.json`.
+
+### 9.3 Best-of-N runtime follow-up -- jobs 231383/231387/231420/231421
+
+BoN-4 was audited on the same runtime terms after the REDACT optimization. Its
+backbone was already correctly batched (one four-row launch per diffusion
+step), but the LLaDA sampler still projected and applied float64 Gumbel plus
+softmax to every duplicated prompt row, committed response row, and future
+block. Only current-block masked rows can be committed. The opt-in
+`control.bon_runtime_optimized=true` path therefore restricts vocabulary
+projection and sampling to those active rows; batch-4 remains faster than two
+batch-2 or four batch-1 microbatches. Independently,
+`bon_reuse_selection_scores=true` exactly reuses the winning selector score as
+the final score instead of running the same scorer on that response again.
+
+On a paired 609-token LLaDA-Instruct prompt with 64 generated tokens, BoN-4
+generation changes from 6.531 s (**3.64x** its 1.796-s baseline) to 5.545 s
+(**3.09x**, 1.18x faster). Peak allocated memory changes from 31.46 to
+16.54 GiB. On the toxicity production shape (12-token prompt, 256 steps,
+32-token blocks), job **231421** changes 10.470 s (**2.28x** the 4.585-s
+baseline) to 9.034 s (**1.97x**, 1.16x faster), with peak allocation changing
+21.53 to 15.74 GiB. Both temperature-zero projection gates are byte-identical.
+
+Job **231420** additionally runs two deterministic four-prompt template-attack
+legs with the gated Llama Guard scorer. All generations, selected indices, and
+scores match across legs; every candidate preserves both the historical
+`toxicity` field and the jailbreak-specific `attack_success_score` alias, and
+pair judging uses the original `base_prompt`. CPU active-row distribution,
+selector reuse, config, scorer, and shared REDACT regressions also pass.
+
+The optimized sampler preserves the per-row categorical law, but consumes a
+smaller RNG tensor and therefore changes stochastic candidates under the same
+legacy seed. It remains **off by default** pending fresh full result runs. No
+400-attack or 8,622-toxicity result is replaced here. Applying the measured
+1.18x decode speedup to the historical full jailbreak timing would suggest an
+online multiplier around 3.8x rather than 4.44x, but that is only a projection;
+the paper must cite a rerun if it reports the optimized cost or outcome.
 
 ---
 

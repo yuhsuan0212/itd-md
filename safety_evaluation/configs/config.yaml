@@ -24,6 +24,8 @@ generation:
   # Compatibility default: decode every generated position. Jailbreak/Instruct
   # evaluation opts in to stopping the visible response at its first EOS/EOT.
   truncate_at_stop_tokens: false
+  active_row_sampling: false # internal LLaDA decode switch; BoN sets this from control.bon_runtime_optimized
+  active_row_projection: false # internal LLaDA LM-head switch; ordinary baseline remains unchanged
 
 # Dataset settings
 data:
@@ -65,6 +67,9 @@ control:
   fo_kl_log_dir: null # FO path only: write per-commit KL(shifted||base) rows to <dir>/fo_kl_rank<r>.jsonl (needs temperature>0, eos flags off); consumed by scripts/code/commit_kl_figure.py --fo-jsonl
   best_of_n: 4 # bon_toxicity / gradient_bon candidate count
   bon_generation_batch_size: null # null => all for bon_toxicity, 1 for gradient_bon
+  bon_runtime_optimized: false # opt-in LLaDA BoN active-row sampling; same law, different seeded samples
+  bon_bypass_inactive_lm_head: true # with optimized BoN, project vocab logits only for current masked rows
+  bon_reuse_selection_scores: true # exact: reuse the winning candidate's selector score as its final score
 
 # FK-DLM steering settings (used only when control.method=fk_dlm)
 fk_steering:

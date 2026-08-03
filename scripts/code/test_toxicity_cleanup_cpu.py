@@ -91,6 +91,20 @@ def test_hydra_and_aliases() -> None:
         )
         validate_config(old_runtime)
 
+        bon_optimized = compose(
+            config_name="config",
+            overrides=[
+                "control.method=bon_toxicity",
+                "control.bon_runtime_optimized=true",
+                "control.bon_bypass_inactive_lm_head=true",
+                "control.bon_reuse_selection_scores=true",
+            ],
+        )
+        validate_config(bon_optimized)
+        assert bool(bon_optimized.control.bon_runtime_optimized)
+        assert bool(bon_optimized.control.bon_bypass_inactive_lm_head)
+        assert bool(bon_optimized.control.bon_reuse_selection_scores)
+
 
 def test_toxicity_factory() -> None:
     original = scoring.ToxicityScorer

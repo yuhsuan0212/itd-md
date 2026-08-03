@@ -326,6 +326,27 @@ from 3.54x to 2.65x with byte-identical outputs in both repeats. This is a
 paired runtime benchmark, not a replacement for the full 8,622-prompt Dream
 table until that table's timing is rerun.
 
+### Best-of-N runtime follow-up (2026-08-03)
+
+This follow-up was requested after the REDACT cost audit and does not replace a
+registered campaign row. Jobs **231383/231387** use one 609-token LLaDA-Instruct
+prompt plus 64 generated tokens on the same GPU, with warm-up and alternating
+paired order. Batched BoN-4 generation changes from 6.531 s (**3.64x** the
+1.796-s baseline) to 5.545 s (**3.09x**, 1.18x faster); peak allocated memory
+falls from 31.46 to 16.54 GiB. The optimization removes inactive-row
+vocabulary projection and float64 Gumbel/softmax work; backbone accounting is
+unchanged at 64 launches and 256 rows. Batch-4 is faster than two batch-2 or
+four batch-1 microbatches, so the existing all-candidate batching default is
+retained.
+
+The active-row sampler has the same per-row categorical distribution but a
+different RNG layout, hence `control.bon_runtime_optimized=false` remains the
+compatibility default pending fresh full metrics. The independent
+`bon_reuse_selection_scores=true` path is exact and avoids rescoring the winner.
+CPU distribution/selection tests, the old-path BoN golden leg, and a two-leg
+four-prompt optimized GPU smoke are the acceptance gates; no 8,622-prompt run
+was requested for this follow-up.
+
 ## Registered deviations & open items
 
 1. bon_n3/n4 (Tier 1.3) and Dream finite-eta pair + Dream skip_safe (Tier 2)

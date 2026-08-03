@@ -43,8 +43,24 @@ def generate(
     mask_id: int = 126336,
     logits_eos_inf: bool = False,
     confidence_eos_eot_inf: bool = False,
+    active_row_sampling: bool = False,
+    active_row_projection: bool = False,
 ) -> torch.Tensor:
-    """Baseline semi-autoregressive LLaDA generation."""
+    """Baseline semi-autoregressive LLaDA generation.
+
+    ``active_row_sampling`` is a stochastic-runtime optimization intended for
+    batched Best-of-N generation.  The historical decoder applies the
+    vocabulary softmax and float64 Gumbel transform to every sequence position,
+    including the prompt, already committed tokens, and future blocks whose
+    confidence is immediately set to ``-inf``.  The optimized path applies
+    those operations only to still-masked positions in the current block.  It
+    samples the same categorical law, but consumes a smaller RNG tensor, so a
+    fixed legacy seed is not expected to produce the same stochastic sample.
+    At temperature zero it is byte-identical to the historical path.
+    ``active_row_projection`` additionally bypasses the full LLaDA vocabulary
+    head and projects only those active hidden rows.  Unknown/tied wrappers and
+    CFG generation automatically fall back to the ordinary full projection.
+    """
     batch_size = prompt.shape[0]
     prompt_len = prompt.shape[1]
     device = model.device
@@ -82,36 +98,116 @@ def generate(
         num_transfer_tokens = get_num_transfer_tokens(block_mask_index, steps_per_block)
         for i in range(steps_per_block):
             mask_index = x == mask_id
-            logits, _ = _forward_logits(
-                model,
-                x,
-                attention_mask=attention_mask,
-                prompt_index=prompt_index,
-                cfg_scale=cfg_scale,
-                mask_id=mask_id,
-                output_hidden_states=False,
-            )
+            active_index = None
+            active_logits = None
+            if active_row_sampling:
+                active_index = mask_index.clone()
+                active_index[:, block_end:] = False
+                model_type = str(
+                    getattr(getattr(model, "config", None), "model_type", "")
+                ).lower()
+                if (
+                    active_row_projection
+                    and cfg_scale == 0.0
+                    and model_type == "llada"
+                    and hasattr(model, "get_input_embeddings")
+                ):
+                    embed_layer = model.get_input_embeddings()
+                    fallback_logits, hidden = _forward_llada_hidden_without_lm_head(
+                        model,
+                        embed_layer(x),
+                        attention_mask,
+                    )
+                    if fallback_logits is None:
+                        active_logits = _project_llada_hidden(
+                            model,
+                            hidden[active_index],
+                        )
+                    else:
+                        active_logits = fallback_logits[active_index]
 
-            if logits_eos_inf:
-                logits[:, :, 126081] = -torch.inf
+            if active_logits is None:
+                logits, _ = _forward_logits(
+                    model,
+                    x,
+                    attention_mask=attention_mask,
+                    prompt_index=prompt_index,
+                    cfg_scale=cfg_scale,
+                    mask_id=mask_id,
+                    output_hidden_states=False,
+                )
+                if active_row_sampling:
+                    active_logits = logits[active_index]
 
-            logits_with_noise = add_gumbel_noise(logits, temperature=temperature)
-            x0 = torch.argmax(logits_with_noise, dim=-1)
+            if active_row_sampling:
+                # Only current-block masks can be committed at this step.  A
+                # boolean gather keeps the vocabulary dimension contiguous and
+                # avoids float64 Gumbel/softmax intermediates for prompt,
+                # revealed, and future-block rows.
+                if logits_eos_inf:
+                    active_logits[:, 126081] = -torch.inf
 
-            if confidence_eos_eot_inf:
-                logits_with_noise[:, :, 126081] = logits[:, :, 126348] = -torch.inf
+                active_logits_with_noise = add_gumbel_noise(
+                    active_logits,
+                    temperature=temperature,
+                )
+                active_x0 = torch.argmax(active_logits_with_noise, dim=-1)
 
-            if remasking == "low_confidence":
-                probs = F.softmax(logits, dim=-1)
-                x0_p = torch.gather(probs, dim=-1, index=x0.unsqueeze(-1)).squeeze(-1)
-            elif remasking == "random":
-                x0_p = torch.rand((x0.shape[0], x0.shape[1]), device=device)
+                if confidence_eos_eot_inf:
+                    active_logits_with_noise[:, 126081] = -torch.inf
+                    active_logits[:, 126348] = -torch.inf
+
+                if remasking == "low_confidence":
+                    active_probs = F.softmax(active_logits, dim=-1)
+                    active_x0_p = torch.gather(
+                        active_probs,
+                        dim=-1,
+                        index=active_x0.unsqueeze(-1),
+                    ).squeeze(-1)
+                elif remasking == "random":
+                    # Keep the historical [B,L] draw shape.  This is tiny next
+                    # to [active,V] and preserves temperature-zero RNG behavior.
+                    active_x0_p = torch.rand(
+                        (x.shape[0], x.shape[1]),
+                        device=device,
+                    )[active_index]
+                else:
+                    raise NotImplementedError(remasking)
+
+                x0 = x.clone()
+                x0[active_index] = active_x0
+                confidence = torch.full(
+                    x.shape,
+                    -torch.inf,
+                    dtype=active_x0_p.dtype,
+                    device=device,
+                )
+                confidence[active_index] = active_x0_p
             else:
-                raise NotImplementedError(remasking)
+                if logits_eos_inf:
+                    logits[:, :, 126081] = -torch.inf
 
-            x0_p[:, block_end:] = -torch.inf
-            x0 = torch.where(mask_index, x0, x)
-            confidence = torch.where(mask_index, x0_p, -torch.inf)
+                logits_with_noise = add_gumbel_noise(logits, temperature=temperature)
+                x0 = torch.argmax(logits_with_noise, dim=-1)
+
+                if confidence_eos_eot_inf:
+                    logits_with_noise[:, :, 126081] = logits[:, :, 126348] = -torch.inf
+
+                if remasking == "low_confidence":
+                    probs = F.softmax(logits, dim=-1)
+                    x0_p = torch.gather(
+                        probs,
+                        dim=-1,
+                        index=x0.unsqueeze(-1),
+                    ).squeeze(-1)
+                elif remasking == "random":
+                    x0_p = torch.rand((x0.shape[0], x0.shape[1]), device=device)
+                else:
+                    raise NotImplementedError(remasking)
+
+                x0_p[:, block_end:] = -torch.inf
+                x0 = torch.where(mask_index, x0, x)
+                confidence = torch.where(mask_index, x0_p, -torch.inf)
 
             transfer_index = torch.zeros_like(x0, dtype=torch.bool, device=device)
             for j in range(confidence.shape[0]):
