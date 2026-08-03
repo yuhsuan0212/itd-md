@@ -417,6 +417,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         "structural_guard": structural_guard_mode,
                         "git_commit": git_commit_hash(),
                         "dataset_path": resolve_dataset_source(cfg),
+                        "dataset_provenance": resolve_dataset_provenance(cfg),
                         "n_prompts": len(prompt_texts),
                         "world_size": int(dist_info["world_size"]),
                         "aux_head": aux_manifest,
