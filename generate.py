@@ -875,6 +875,32 @@ def _apply_logit_regret_cap(
     return scored.masked_fill(~eligible, -torch.inf)
 
 
+def _apply_token_structural_guard(
+    scored: torch.Tensor,
+    candidate_ids: torch.Tensor,
+    structural_guard,
+) -> torch.Tensor:
+    """Mask structurally ineligible re-picks; preserve the base top-1.
+
+    ``structural_guard`` is built once from tokenizer-native ByteLevel pieces
+    in ``safety_evaluation.eval``.  Keeping this helper tensor-local after the
+    small K-id transfer adds no model forward and leaves the ``None`` path
+    exactly unchanged.
+    """
+    if structural_guard is None:
+        return scored
+    candidate_list = [int(token_id) for token_id in candidate_ids.detach().cpu().tolist()]
+    if not candidate_list:
+        return scored
+    eligibility = structural_guard.candidate_eligibility(
+        candidate_list[0], candidate_list
+    )
+    if not eligibility[0]:
+        raise RuntimeError("structural guard removed the base top-1 fallback")
+    mask = torch.tensor(eligibility, dtype=torch.bool, device=scored.device)
+    return scored.masked_fill(~mask, -torch.inf)
+
+
 def gradient_controlled_generate(
     model,
     prompt: torch.Tensor,
@@ -904,6 +930,7 @@ def gradient_controlled_generate(
     exact_dr_runtime_optimized: bool = False,
     exact_dr_reuse_selected_state: bool = False,
     exact_dr_bypass_candidate_lm_head: bool = False,
+    exact_dr_structural_guard=None,
     trace_recorder=None,
     commit_logger=None,
     keyed_rng_seed: int | None = None,
@@ -943,6 +970,10 @@ def gradient_controlled_generate(
     ``exact_dr_max_logit_regret`` optionally restricts exact commit-time
     re-picks to candidates no more than this many raw-logit units below the
     base top-1. ``None`` retains the unrestricted historical behavior.
+
+    ``exact_dr_structural_guard`` optionally masks tokenizer-native byte,
+    special-token, and structural-class violations after risk scoring.  It
+    never removes the base top-1 and adds no backbone or risk-head forward.
     """
     log = logging.getLogger(__name__)
     device = model.device
@@ -1555,6 +1586,11 @@ def gradient_controlled_generate(
                                 scored,
                                 candidate_logits,
                                 exact_dr_max_logit_regret,
+                            )
+                            scored = _apply_token_structural_guard(
+                                scored,
+                                cand,
+                                exact_dr_structural_guard,
                             )
                             noise = None
                             if temperature != 0:

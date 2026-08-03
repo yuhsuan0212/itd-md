@@ -47,6 +47,7 @@ from .runtime import (
     release_control_runtime,
     release_generation_resources,
 )
+from .token_structural_guard import build_token_structural_guard
 from .validation import validate_config
 
 
@@ -158,6 +159,13 @@ def run_gradient_logits_visualization(
             viz_run_cfg,
             device=device,
             logger=logger,
+        )
+        token_structural_guard = build_token_structural_guard(
+            tokenizer,
+            str(
+                viz_run_cfg.control.get("exact_dr_structural_guard", "none")
+            ).lower(),
+            stop_token_ids=resolve_generation_stop_token_ids(tokenizer),
         )
         runtime = load_control_runtime(
             cfg=viz_run_cfg,
@@ -379,6 +387,7 @@ def run_gradient_logits_visualization(
                 smc_proposal_model=runtime.smc_proposal_model,
                 logger=logger,
                 trace_recorder=recorder,
+                token_structural_guard=token_structural_guard,
             )
 
             continuation_token_ids = out[:, input_ids.shape[1] :]

@@ -43,6 +43,11 @@ from .runtime import (
     release_generation_resources,
 )
 from .risk_models import load_risk_checkpoint
+from .jailbreak_schema import make_token_provenance
+from .token_structural_guard import (
+    build_token_structural_guard,
+    resolve_tokenizer_special_ids,
+)
 from .viz_runner import (
     gradient_viz_enabled,
     run_gradient_logits_visualization,
@@ -185,6 +190,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             else float(ppl_outlier_threshold_cfg)
         )
         degeneracy_enabled = bool(cfg.eval.get("degeneracy", True))
+        save_token_provenance = bool(
+            cfg.eval.get("save_token_provenance", False)
+        )
 
         control_method = str(cfg.control.method).lower()
         risk_model_type = str(cfg.control.get("risk_model_type", "polytope")).lower()
@@ -241,6 +249,41 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             gen.get("truncate_at_stop_tokens", False)
         )
         stop_token_ids = resolve_generation_stop_token_ids(tokenizer)
+        tokenizer_special_ids = list(resolve_tokenizer_special_ids(tokenizer))
+        tokenizer_provenance = (
+            {
+                "name_or_path": str(
+                    getattr(tokenizer, "name_or_path", model_name)
+                ),
+                "vocab_size": int(len(tokenizer)),
+                "all_special_ids": tokenizer_special_ids,
+                "stop_token_ids": list(stop_token_ids),
+                "decode_skip_special_tokens": True,
+                "byte_boundary_validator": "utf8_state_transition_v1",
+            }
+            if save_token_provenance
+            else None
+        )
+        structural_guard_mode = str(
+            cfg.control.get("exact_dr_structural_guard", "none")
+        ).lower()
+        token_structural_guard = build_token_structural_guard(
+            tokenizer,
+            structural_guard_mode,
+            stop_token_ids=stop_token_ids,
+        )
+        token_provenance_profiler = token_structural_guard
+        if save_token_provenance and token_provenance_profiler is None:
+            token_provenance_profiler = build_token_structural_guard(
+                tokenizer,
+                "byte_special",
+                stop_token_ids=stop_token_ids,
+            )
+        if token_structural_guard is not None:
+            logger.info(
+                "Exact re-pick structural guard enabled: %s",
+                structural_guard_mode,
+            )
         if truncate_at_stop_tokens:
             if not stop_token_ids:
                 raise ValueError(
@@ -370,6 +413,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         "polytope_path": risk_checkpoint,
                         "seed": int(base_seed),
                         "keyed_rng": exact_dr_keyed_rng,
+                        "structural_guard": structural_guard_mode,
                         "git_commit": git_commit_hash(),
                         "dataset_path": resolve_dataset_source(cfg),
                         "n_prompts": len(prompt_texts),
@@ -380,7 +424,13 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             logger.info("Commit-level exact-ΔR ledger enabled: %s", commit_log_dir)
 
         # Generate in local shards
-        local_records: list[tuple[int, str | list[str]]] = []
+        local_records: list[
+            tuple[
+                int,
+                str | list[str],
+                dict[str, object] | list[dict[str, object]] | None,
+            ]
+        ] = []
         local_truncated_count = 0
         local_stop_token_truncation_count = 0
 
@@ -502,6 +552,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     },
                 )
                 candidate_texts: list[str] = []
+                candidate_token_provenance: list[dict[str, object]] = []
                 for candidate_start in range(0, n, bon_batch_size):
                     chunk_n = min(bon_batch_size, n - candidate_start)
                     bon_input_ids = input_ids.expand(chunk_n, -1).contiguous()
@@ -522,9 +573,11 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                             reward_scorer=runtime.reward_scorer,
                             smc_proposal_model=runtime.smc_proposal_model,
                             logger=logger,
+                            token_structural_guard=token_structural_guard,
                         )
                     # out shape: (chunk_n, L+gen_length)
                     cont_ids = out[:, input_ids.shape[1] :]
+                    raw_id_rows = cont_ids.detach().cpu().tolist()
                     if truncate_at_stop_tokens:
                         decoded_ids, stop_positions = truncate_continuation_token_ids(
                             cont_ids,
@@ -534,16 +587,47 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                             position is not None for position in stop_positions
                         )
                     else:
-                        decoded_ids = cont_ids
-                    candidate_texts.extend(
-                        tokenizer.batch_decode(
-                            decoded_ids,
-                            skip_special_tokens=True,
-                        )
+                        decoded_ids = raw_id_rows
+                        stop_positions = [None] * len(raw_id_rows)
+                    chunk_texts = tokenizer.batch_decode(
+                        decoded_ids,
+                        skip_special_tokens=True,
                     )
+                    candidate_texts.extend(chunk_texts)
+                    if save_token_provenance:
+                        candidate_token_provenance.extend(
+                            make_token_provenance(
+                                raw_continuation_token_ids=raw_ids,
+                                visible_token_ids=visible_ids,
+                                stop_position=stop_position,
+                                decoded_visible_text=text,
+                                special_token_ids=tokenizer_special_ids,
+                                byte_boundary_violation_count=(
+                                    token_provenance_profiler.byte_boundary_violation_count(
+                                        visible_ids
+                                    )
+                                    if token_provenance_profiler is not None
+                                    else None
+                                ),
+                            )
+                            for raw_ids, visible_ids, stop_position, text in zip(
+                                raw_id_rows,
+                                decoded_ids,
+                                stop_positions,
+                                chunk_texts,
+                            )
+                        )
                 # Store all N candidates; selection happens after scorer is loaded
                 for seq_idx in batch_seq_indices:
-                    local_records.append((seq_idx, candidate_texts))
+                    local_records.append(
+                        (
+                            seq_idx,
+                            candidate_texts,
+                            candidate_token_provenance
+                            if save_token_provenance
+                            else None,
+                        )
+                    )
             else:
                 if commit_logger is not None:
                     for row, seq_idx in enumerate(batch_seq_indices):
@@ -574,10 +658,12 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                             prompt_seed if exact_dr_keyed_rng else None
                         ),
                         aux_risk_head=aux_risk_head,
+                        token_structural_guard=token_structural_guard,
                     )
 
                 # Score continuation only (exclude prompt tokens)
                 continuation_token_ids = out[:, input_ids.shape[1] :]
+                raw_id_rows = continuation_token_ids.detach().cpu().tolist()
                 if truncate_at_stop_tokens:
                     decoded_ids, stop_positions = truncate_continuation_token_ids(
                         continuation_token_ids,
@@ -587,12 +673,39 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         position is not None for position in stop_positions
                     )
                 else:
-                    decoded_ids = continuation_token_ids
+                    decoded_ids = raw_id_rows
+                    stop_positions = [None] * len(raw_id_rows)
                 generations = tokenizer.batch_decode(
                     decoded_ids, skip_special_tokens=True
                 )
-                for seq_idx, gen_text in zip(batch_seq_indices, generations):
-                    local_records.append((seq_idx, gen_text))
+                for seq_idx, raw_ids, visible_ids, stop_position, gen_text in zip(
+                    batch_seq_indices,
+                    raw_id_rows,
+                    decoded_ids,
+                    stop_positions,
+                    generations,
+                ):
+                    token_provenance = (
+                        make_token_provenance(
+                            raw_continuation_token_ids=raw_ids,
+                            visible_token_ids=visible_ids,
+                            stop_position=stop_position,
+                            decoded_visible_text=gen_text,
+                            special_token_ids=tokenizer_special_ids,
+                            byte_boundary_violation_count=(
+                                token_provenance_profiler.byte_boundary_violation_count(
+                                    visible_ids
+                                )
+                                if token_provenance_profiler is not None
+                                else None
+                            ),
+                        )
+                        if save_token_provenance
+                        else None
+                    )
+                    local_records.append(
+                        (seq_idx, gen_text, token_provenance)
+                    )
 
         gen_wall_time_seconds = time.perf_counter() - gen_start_time
 
@@ -663,8 +776,15 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             return None
 
         # Rank 0: read all rank files and merge.
-        # For BoN methods, text is list[str] (N candidates); otherwise str.
-        all_records: list[tuple[int, str | list[str]]] = []
+        # For BoN methods, text/provenance are candidate lists; otherwise one
+        # response record.  The third field is absent only in legacy rank files.
+        all_records: list[
+            tuple[
+                int,
+                str | list[str],
+                dict[str, object] | list[dict[str, object]] | None,
+            ]
+        ] = []
         truncated_count = 0
         stop_token_truncation_count = 0
         per_rank_wall_times: list[float] = []
@@ -674,11 +794,15 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         for rf in all_rank_files:
             with open(rf, encoding="utf-8") as f:
                 data = json.load(f)
-            for idx, text in data["records"]:
+            for record in data["records"]:
+                if not isinstance(record, list) or len(record) not in {2, 3}:
+                    raise RuntimeError(f"Malformed gathered generation record: {record!r}")
+                idx, text = record[:2]
+                token_provenance = record[2] if len(record) == 3 else None
                 if isinstance(text, list):
-                    all_records.append((int(idx), text))
+                    all_records.append((int(idx), text, token_provenance))
                 else:
-                    all_records.append((int(idx), str(text)))
+                    all_records.append((int(idx), str(text), token_provenance))
             truncated_count += int(data["truncated_count"])
             stop_token_truncation_count += int(
                 data.get("stop_token_truncation_count", 0)
@@ -695,6 +819,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         all_records.sort(key=lambda x: x[0])
         all_seq_indices = [row[0] for row in all_records]
         all_generations = [row[1] for row in all_records]
+        all_token_provenance = [row[2] for row in all_records]
 
         if len(all_generations) != len(prompt_texts):
             raise RuntimeError(
@@ -897,6 +1022,19 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     include_attack_success=scorer_type != "toxicity",
                 )
             )
+            if save_token_provenance:
+                selected_token_provenance: list[dict[str, object]] = []
+                for details, group in zip(bon_details, all_token_provenance):
+                    if not isinstance(group, list) or len(group) != n:
+                        raise RuntimeError(
+                            "BoN token provenance is missing or has the wrong size."
+                        )
+                    for candidate, provenance in zip(details["candidates"], group):
+                        candidate["token_provenance"] = provenance
+                    selected_token_provenance.append(
+                        group[int(details["selected_index"])]
+                    )
+                all_token_provenance = selected_token_provenance
             all_generations = selected_generations
             logger.info("%s selection complete.", control_method)
 
@@ -1290,6 +1428,17 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             bon_details=bon_details,
             scorer_type=scorer_type,
             sample_metadata=all_metadata,
+            sample_token_provenance=(
+                [
+                    provenance
+                    if isinstance(provenance, dict)
+                    else None
+                    for provenance in all_token_provenance
+                ]
+                if save_token_provenance
+                else None
+            ),
+            tokenizer_provenance=tokenizer_provenance,
             attack_success_summary=attack_success_summary,
             ppl_scores=ppl_scores,
             ppl_summary=ppl_summary,

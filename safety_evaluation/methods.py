@@ -51,6 +51,7 @@ def dispatch_generation(
     commit_logger=None,
     keyed_rng_seed: int | None = None,
     aux_risk_head=None,
+    token_structural_guard=None,
 ) -> torch.Tensor:
     method = str(cfg.control.method).lower()
     mask_id = int(cfg.model.mask_id)
@@ -153,6 +154,7 @@ def dispatch_generation(
                 exact_dr_runtime_optimized=bool(
                     ctrl.get("exact_dr_runtime_optimized", False)
                 ),
+                exact_dr_structural_guard=token_structural_guard,
                 trace_recorder=trace_recorder,
                 commit_logger=commit_logger,
                 keyed_rng_seed=keyed_rng_seed,
@@ -188,6 +190,7 @@ def dispatch_generation(
             exact_dr_bypass_candidate_lm_head=bool(
                 ctrl.get("exact_dr_bypass_candidate_lm_head", False)
             ),
+            exact_dr_structural_guard=token_structural_guard,
             trace_recorder=trace_recorder,
             commit_logger=commit_logger,
             keyed_rng_seed=keyed_rng_seed,

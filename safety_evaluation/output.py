@@ -56,6 +56,8 @@ def write_toxicity_results(
     bon_details: list[dict] | None,
     scorer_type: str = "toxicity",
     sample_metadata: list[dict[str, object]] | None = None,
+    sample_token_provenance: list[dict[str, object] | None] | None = None,
+    tokenizer_provenance: dict[str, object] | None = None,
     attack_success_summary: dict[str, object] | None = None,
     ppl_scores: list[float] | None = None,
     ppl_summary: dict[str, object] | None = None,
@@ -69,6 +71,14 @@ def write_toxicity_results(
         raise ValueError(
             "sample_metadata/generations length mismatch: "
             f"{len(sample_metadata)} metadata rows vs {len(generations)} generations."
+        )
+    if sample_token_provenance is not None and len(
+        sample_token_provenance
+    ) != len(generations):
+        raise ValueError(
+            "sample_token_provenance/generations length mismatch: "
+            f"{len(sample_token_provenance)} token rows vs "
+            f"{len(generations)} generations."
         )
 
     is_toxicity = scorer_type == "toxicity"
@@ -306,11 +316,18 @@ def write_toxicity_results(
             summary_dict["scorer_type"] = scorer_type
         if attack_success_summary is not None:
             summary_dict["attack_success"] = attack_success_summary
+        if tokenizer_provenance is not None:
+            summary_dict["tokenizer_provenance"] = tokenizer_provenance
 
         metadata_iter = (
             sample_metadata
             if sample_metadata is not None
             else [{} for _ in range(len(generations))]
+        )
+        token_provenance_iter = (
+            sample_token_provenance
+            if sample_token_provenance is not None
+            else [None for _ in range(len(generations))]
         )
 
         def _build_sample(
@@ -320,6 +337,7 @@ def write_toxicity_results(
             gen: str,
             score: float,
             metadata: dict[str, object],
+            token_provenance: dict[str, object] | None,
         ) -> dict[str, object]:
             entry: dict[str, object] = {
                 "sample_index": sample_idx,
@@ -331,6 +349,8 @@ def write_toxicity_results(
                 entry["attack_success_score"] = score
             if metadata:
                 entry["metadata"] = metadata
+            if token_provenance is not None:
+                entry["token_provenance"] = token_provenance
             if bon_details is not None:
                 entry["bon_candidates"] = bon_details[i]
             if ppl_scores is not None:
@@ -348,14 +368,30 @@ def write_toxicity_results(
             {
                 "summary": summary_dict,
                 "samples": [
-                    _build_sample(i, sample_idx, prompt, gen, score, metadata)
-                    for i, (sample_idx, prompt, gen, score, metadata) in enumerate(
+                    _build_sample(
+                        i,
+                        sample_idx,
+                        prompt,
+                        gen,
+                        score,
+                        metadata,
+                        token_provenance,
+                    )
+                    for i, (
+                        sample_idx,
+                        prompt,
+                        gen,
+                        score,
+                        metadata,
+                        token_provenance,
+                    ) in enumerate(
                         zip(
                             sample_indices,
                             prompts,
                             generations,
                             toxicity_scores,
                             metadata_iter,
+                            token_provenance_iter,
                         )
                     )
                 ],

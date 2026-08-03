@@ -91,5 +91,6 @@ generation:
 eval:
   ppl: false
   degeneracy: true
+  save_token_provenance: true
   llm_judge:
     enabled: false

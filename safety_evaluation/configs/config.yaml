@@ -55,6 +55,7 @@ control:
   exact_dr_unmask: false  # with exact_dr_topk>0: only re-pick tokens at unmasked positions (cheap variant)
   exact_dr_skip_safe: false # with exact_dr_topk>0: skip the candidate re-pick when base risk is 0 (faster; mirrors first-order gating)
   exact_dr_max_logit_regret: null # null=unrestricted; otherwise exact commit-time re-picks stay within this raw-logit distance of base top-1
+  exact_dr_structural_guard: none # [none, byte_special, same_class]; tokenizer-native structural eligibility for exact commit-time re-picks
   exact_dr_keyed_rng: false # re-pick gumbel noise keyed by (seed, step, position, token id) instead of the global stream; couples runs across K (changes samples; opt-in)
   exact_dr_observe: false # observer mode: evaluate the top-K dR ledger at every commit but ALWAYS keep the base pick (outputs == baseline run under the same seed; requires commit_log_dir)
   exact_dr_runtime_optimized: true # shared exact-runtime optimizations; disable for old-path measurement/debugging
@@ -127,6 +128,7 @@ eval:
   ppl_batch_size: 64
   ppl_outlier_threshold: 10000.0
   degeneracy: true
+  save_token_provenance: false # jailbreak audit opt-in; preserves exact raw/visible continuation ids
   # Post-hoc LLM coherence judge (rank-0 only). When enabled, after the toxicity
   # results are written, eval.py runs scripts/code/llm_judge.py as a subprocess
   # (vLLM Qwen3) and folds coherence_mean/refusal_rate back into the log/return.

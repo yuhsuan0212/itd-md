@@ -412,6 +412,24 @@ def validate_config(cfg: DictConfig) -> None:
                     "commit-time path: control.exact_dr_topk > 0 and "
                     "control.exact_dr_unmask=true."
                 )
+        exact_dr_structural_guard = str(
+            cfg.control.get("exact_dr_structural_guard", "none")
+        ).lower()
+        valid_structural_guards = {"none", "byte_special", "same_class"}
+        if exact_dr_structural_guard not in valid_structural_guards:
+            raise ValueError(
+                "control.exact_dr_structural_guard must be one of "
+                f"{sorted(valid_structural_guards)}. "
+                f"Got: {exact_dr_structural_guard!r}."
+            )
+        if exact_dr_structural_guard != "none" and not (
+            exact_dr_topk > 0 and exact_dr_unmask
+        ):
+            raise ValueError(
+                "control.exact_dr_structural_guard requires the exact "
+                "commit-time path: control.exact_dr_topk > 0 and "
+                "control.exact_dr_unmask=true."
+            )
         if steer_topk > 0 and exact_dr_topk > 0:
             raise ValueError(
                 "control.steer_topk and control.exact_dr_topk are mutually exclusive."
