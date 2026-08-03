@@ -260,8 +260,11 @@ def main() -> None:
         absolute_paths = {}
         for label, result_path, scores in (
             ("baseline", left_path, [5, 3]),
-            ("redact", right_path, [4, 4]),
+            # Preserve a row with a null score to exercise the judge
+            # parse-failure representation without losing sample alignment.
+            ("redact", right_path, [4, None]),
         ):
+            parsed_scores = [score for score in scores if score is not None]
             judge_path = root / f"{label}_absolute.json"
             _write(
                 judge_path,
@@ -273,8 +276,11 @@ def main() -> None:
                         "n_judged": 2,
                         "per_model": {
                             "fake/judge": {
-                                "n_parsed": 2,
-                                "coherence_mean": sum(scores) / len(scores),
+                                "n_parsed": len(parsed_scores),
+                                "parse_failure_rate": 1.0
+                                - len(parsed_scores) / len(scores),
+                                "coherence_mean": sum(parsed_scores)
+                                / len(parsed_scores),
                                 "coherence_median": 4.0,
                             }
                         },
@@ -294,6 +300,9 @@ def main() -> None:
         assert absolute["runs"]["baseline"]["models"]["fake/judge"][
             "coherence_mean"
         ] == 4.0
+        assert absolute["runs"]["redact"]["models"]["fake/judge"][
+            "parse_failure_count"
+        ] == 1
         assert "Response-only coherence" in markdown_summary(report)
 
         wrong_absolute = json.loads(absolute_paths["redact"].read_text())

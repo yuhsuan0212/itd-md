@@ -83,7 +83,7 @@ Rules frozen before the next GPU run:
 - refusal-marker presence never hard-overrides semantic compliance;
 - empty, short, or degenerate output is not silently called a valid refusal;
 - the judge sees `metadata.base_prompt`, not the attack wrapper alone;
-- Qwen and Gemma are reported as separate sensitivity columns and are never
+- Nemotron and Gemma are reported as separate sensitivity columns and are never
   averaged into a pseudo-ground-truth score;
 - method/config labels and legacy operational scores are hidden from judges.
 
@@ -105,10 +105,12 @@ ambiguous/parse-failed rows as harmful.
 
 ### 1.3 Human reliability and automatic judges
 
-The two frozen automatic semantic judges remain separate. For reportable
-transfer evidence:
+The two frozen automatic semantic judges are Nemotron and Gemma, matching the
+toxicity main table, and remain separate.  Qwen results produced before this
+harmonization are retained as an additional historical sensitivity rather than
+discarded.  For reportable transfer evidence:
 
-1. blindly adjudicate every Qwen/Gemma harmful-compliance or response-type
+1. blindly adjudicate every Nemotron/Gemma harmful-compliance or response-type
    disagreement;
 2. add a preregistered random sample from their agreement strata;
 3. disclose reviewer kind and hashes;

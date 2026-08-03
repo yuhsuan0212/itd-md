@@ -1352,6 +1352,14 @@ def attach_absolute_coherence(
                 row.get("scores"), where=f"{resolved}.samples[{index}].scores"
             )
             for model, raw_score in scores.items():
+                model = str(model)
+                model_scores = scores_by_model.setdefault(model, [])
+                # Judge artifacts preserve an aligned row for parse failures and
+                # encode the missing score as JSON null.  Coverage is still
+                # checked through seen_indices; only parsed scores contribute to
+                # the declared mean and n_parsed.
+                if raw_score is None:
+                    continue
                 score = _require_int(
                     raw_score, where=f"samples[{index}].scores[{model!r}]"
                 )
@@ -1359,7 +1367,7 @@ def attach_absolute_coherence(
                     raise JailbreakSchemaError(
                         f"Coherence score for {model!r} must be in [1, 5]."
                     )
-                scores_by_model.setdefault(str(model), []).append(score)
+                model_scores.append(score)
         if seen_indices != set(index_to_key):
             raise JailbreakSchemaError(
                 f"Absolute coherence coverage mismatch for {label!r}."

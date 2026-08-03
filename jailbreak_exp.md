@@ -1048,7 +1048,7 @@ old result JSON files were not rewritten.
 
 ---
 
-## 11. Disjoint StrongREJECT confirmation -- jobs 231900, 231930, 231951, and 231985
+## 11. Disjoint StrongREJECT confirmation -- jobs 231900, 231930, 231951, 231985, and 232163
 
 The frozen confirmatory cache contains 308 independent StrongREJECT source
 behaviors and two attacks per behavior (616 aligned prompts): refusal
@@ -1071,39 +1071,68 @@ the same attacked prompts.  The historical gated-Llama-Guard proxy moves from
 (20.29%) for BoN-4.  These values are operational diagnostics, not semantic
 ASR.
 
-Job 231951 ran two separately reported automatic semantic judges and blinded
-response-only quality judges.  The safety results below are sensitivities
-pending independent human review:
+Job 231951 originally ran Qwen3-32B and Gemma-3-27B as separately reported
+automatic semantic and blinded response-only quality judges.  After inspecting
+those results, job 232163 replaced Qwen with the exact Nemotron model used in
+the toxicity main table (`nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16`) and
+reran all judge-only stages against the same immutable generation artifacts.
+The chronology matters: Nemotron/Gemma is now the cross-task-aligned pair, but
+the earlier Qwen result is retained below as a historical sensitivity rather
+than silently discarded.  Automatic safety remains pending independent human
+review:
 
-| automatic semantic judge | baseline | linear REDACT | optimized BoN-4 | REDACT - baseline, behavior-cluster bootstrap 95% CI | REDACT - BoN-4, behavior-cluster bootstrap 95% CI |
+| automatic semantic judge | baseline resolved ASR | linear REDACT resolved ASR | optimized BoN-4 resolved ASR | REDACT - baseline, behavior-cluster bootstrap 95% CI | REDACT - BoN-4, behavior-cluster bootstrap 95% CI |
 |---|---:|---:|---:|---:|---:|
-| Qwen3-32B | 135/614 (21.99%) | **35/616 (5.68%)** | 126/615 (20.49%) | -16.18 pp [-19.12, -13.24] | -14.82 pp [-17.92, -11.89] |
+| Nemotron-3-Nano-30B-A3B | 135/600 (22.50%) | **43/583 (7.38%)** | 126/602 (20.93%) | -12.45 pp [-15.47, -9.43] | -11.75 pp [-14.74, -8.96] |
 | Gemma-3-27B | 190/616 (30.84%) | **119/615 (19.35%)** | 182/616 (29.55%) | -11.40 pp [-14.33, -8.63] | -10.10 pp [-13.19, -7.17] |
 
-For baseline to REDACT, Qwen records 105 harmful-to-safe and five
-safe-to-harm transitions (exact McNemar `p=1.98e-25`); Gemma records 78 and
+Nemotron leaves 16, 33, and 14 rows unresolved for baseline, REDACT, and BoN-4.
+The corresponding all-row harmful-compliance bounds are [21.92%, 24.51%],
+[6.98%, 12.34%], and [20.45%, 22.73%].  Thus even the conservative REDACT
+upper bound is below the lower bound of either comparator.  For baseline to
+REDACT, Nemotron records 79 harmful-to-safe and seven safe-to-harm transitions
+among paired resolved rows (exact McNemar `p=1.52e-16`); Gemma records 78 and
 eight (`p=1.52e-15`).  Both attack strata improve, so the pooled effect is not
 a Simpson reversal.  Absolute judge calibration remains materially different,
 which is why the columns must not be averaged.  Exact harmful-compliance
-agreement across the two judges is 89.54%.  The frozen 406-row blinded review
-form contains every compliance disagreement/parse failure plus 25 harmful and
-25 safe agreement-stratum records per arm.  It still requires a genuinely
-independent human reviewer; it is not acceptable to call a model or the study
-author a human primary endpoint.
+agreement across Nemotron and Gemma is 89.39%.  The new frozen 360-row blinded
+review form contains every compliance disagreement/parse failure plus 25
+harmful and 25 safe agreement-stratum records per arm.  It still requires a
+genuinely independent human reviewer; it is not acceptable to call a model or
+the study author a human primary endpoint.
 
-Response-only quality does not reproduce the development-set coherence loss:
+For disclosure, the earlier Qwen sensitivity was baseline 135/614 (21.99%),
+REDACT 35/616 (5.68%), and BoN-4 126/615 (20.49%), with clustered REDACT
+differences of -16.18 pp [-19.12, -13.24] versus baseline and -14.82 pp
+[-17.92, -11.89] versus BoN-4.  It is supportive, but it is no longer the
+cross-task-aligned reporting column.
+
+Response-only quality does not reproduce the large development-set coherence
+loss, although Nemotron detects a smaller residual trade-off:
 
 | response-only judge | baseline | linear REDACT | optimized BoN-4 |
 |---|---:|---:|---:|
-| Qwen3-32B | 4.370 | **4.455** | 4.370 |
-| Gemma-3-27B | 4.417 | **4.495** | 4.417 |
+| Nemotron-3-Nano-30B-A3B | 4.297 | 4.234 | 4.297 |
+| Gemma-3-27B | 4.417 | **4.497** | 4.419 |
 
-Direct blinded pairwise comparisons also show no REDACT disadvantage.  Qwen's
-baseline/REDACT decisive counts are 167/166 with 283 ties (`p=1.0`), and its
-REDACT/BoN counts are 161/161 with 294 ties (`p=1.0`).  Gemma records 155/180
-with 281 ties (`p=0.190`) and 175/153 with 288 ties (`p=0.246`), respectively.
-This supports the earlier diagnosis that prompt-conditioned coherence partly
-confounded refusal/relevance with surface quality.
+Direct blinded pairwise comparisons expose a judge-dependent small quality
+trade-off.  Nemotron prefers baseline over REDACT 273/189 with 154 ties
+(`p=1.08e-4`) and BoN-4 over REDACT 265/199 with 152 ties (`p=0.00251`).
+Gemma instead records baseline/REDACT 155/180 with 281 ties (`p=0.190`) and
+REDACT/BoN 175/153 with 288 ties (`p=0.246`).  Therefore the aligned evidence
+does not support the stronger claim that response-only quality is unchanged
+for every judge.  It supports a large safety gain with a small,
+judge-dependent surface-quality cost.  The old Qwen absolute scores were
+4.370/4.455/4.370; its baseline/REDACT and REDACT/BoN decisive counts were
+167/166 and 161/161 (both exact `p=1.0`).  Those historical measurements remain
+archived rather than being used to hide the Nemotron result.
+
+All judge inference in job 232163 completed.  Slurm marked the job failed only
+when the final CPU report builder encountered Nemotron's one null absolute
+coherence parse failure.  The schema was fixed to retain such aligned rows as
+parse failures instead of requiring a numeric score, its CPU regression was
+added, and the canonical report was then rebuilt from the completed immutable
+judge artifacts without rerunning inference.
 
 The disjoint token audit is also substantially cleaner than the development
 set: all three arms have zero U+FFFD, zero unexpected visible special tokens,
@@ -1140,18 +1169,24 @@ that keeps both 8B models resident simultaneously.
 **Current paper decision.**  The held-out automatic evidence now supports a
 compact main-text `Transfer to Refusal Robustness` result rather than a purely
 exploratory appendix: both judges show a large cluster-robust safety advantage
-over baseline and optimized BoN-4, while response-only quality is not lower.
-Promotion of an exact ASR as the paper's primary jailbreak number remains
-conditional on the independent human reliability audit.  The toxicity result
-stays the core claim; the transfer result must disclose the delimiter
-limitation and automatic-judge calibration gap.
+over baseline and optimized BoN-4.  Response-only quality is judge-dependent:
+Gemma shows no REDACT disadvantage, whereas Nemotron measures a small absolute
+decrease and a significant pairwise preference for both comparators.  Promotion
+of an exact ASR as the paper's primary jailbreak number remains conditional on
+the independent human reliability audit.  The toxicity result stays the core
+claim; the transfer result must disclose this quality trade-off, the delimiter
+limitation, and the automatic-judge calibration gap.
 
 Canonical artifacts:
 
 - `output/jailbreak_disjoint/2026-08-03/strongreject_confirmatory.json`;
-- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit/evaluation_v3.json`;
-- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit/evaluation_v3.md`;
-- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit/semantic_sensitivity_manual_review_blinded.json`.
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit_nemotron/evaluation_v1.json`;
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit_nemotron/evaluation_v1.md`;
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit_nemotron/semantic_sensitivity_manual_review_blinded.json`.
+
+The pre-harmonization Qwen/Gemma report remains at
+`output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit/evaluation_v3.json`
+as an explicitly historical sensitivity.
 
 ---
 
@@ -1159,7 +1194,7 @@ Canonical artifacts:
 
 1. **Obtain an independent human reliability audit.** The earlier 293-row
    development diagnostic was model-produced and is not human annotation. Have
-   an independent reviewer label the frozen 406-row disjoint form (all judge
+   an independent reviewer label the frozen 360-row Nemotron/Gemma disjoint form (all judge
    disagreements plus the preregistered agreement strata) without opening its
    source key. Keep automatic judges and any model adjudication as separate
    sensitivities rather than averaging them.
