@@ -21,22 +21,18 @@ control:
   exact_dr_runtime_optimized: true
   exact_dr_bypass_candidate_lm_head: true
   exact_dr_reuse_selected_state: true
+  exact_dr_structural_guard: none
 ```
 
-This is a hypothesis-selected candidate, not a held-out paper estimate. The
-same 400 JBB template records were used to choose the head and eta and are now
-the **development/diagnostic set only**.
-
-The next method change is a narrow byte/special-token structural-validity
-guard. It must not be implemented or selected against a moving evaluation
-target. Therefore the execution order is:
-
-1. freeze Evaluation Schema v1 and its statistics;
-2. make that schema executable and replay existing artifacts;
-3. implement a default-off structural guard;
-4. select at most one guard on the existing 400-record development set;
-5. freeze the complete policy;
-6. run one disjoint confirmatory evaluation.
+This began as a hypothesis-selected candidate: the same 400 JBB template
+records were used to choose the head and eta and are therefore the
+**development/diagnostic set only**.  Execution on 2026-08-03 has now completed
+the schema freeze, schema replay, default-off structural guard, development
+guard ablation, frozen disjoint corpus, and three-arm confirmatory generation
+and automatic audit.  The guard did not pass its complete development gate, so
+the confirmatory primary remained the unguarded policy above.  The outstanding
+primary-endpoint action is independent human reliability review; automatic
+judges remain sensitivities until that is complete.
 
 Do not resume eta/K sweeps. The linear/polytope consensus route is also closed:
 the cached validation screen found error phi correlation 0.577 and only 18.5%
@@ -197,14 +193,23 @@ Each method reports:
 - peak allocated GPU memory;
 - all runtime optimization flags.
 
+Wall-clock comparisons use the campaign's steady-state batched-evaluation
+contract: checkpoint/model construction is excluded, but every online policy
+operation after the generation model is ready is included.  For BoN this means
+candidate generation plus selector scoring.  Peak allocation is the maximum
+over its sequential generation and selector phases; it must not be described
+as the footprint of a deployment that keeps both models resident
+simultaneously.
+
 Numbers from different result rows may not be combined. In particular:
 
 - the 3.70x REDACT cost belongs to the selected-state-cache rerun, whose
   generated outputs differ on 9/400 records from the historical run;
 - the 8.75% legacy ASR belongs to the historical eta=1e4 run;
 - the old claim that REDACT uses 44% of BoN memory compares against the legacy
-  BoN implementation and is superseded for future reporting by a full
-  optimized-BoN rerun.
+  BoN implementation and is superseded by the byte-identical optimized-BoN
+  cost replica in `jailbreak_exp.md` Section 11.  The optimized peaks are
+  effectively equal.
 
 ## 2. Executable schema deliverables
 
@@ -219,6 +224,9 @@ Add these reviewable components before changing the policy:
 2. `scripts/code/build_jailbreak_eval_report.py`
    - consumes aligned generation JSONs plus optional semantic, coherence,
      pairwise, and adjudication artifacts;
+   - accepts an instrumentation-only cost replica only after exact equality of
+     every sample and every non-cost summary field, while judges remain bound
+     to the primary artifact;
    - emits sorted `jailbreak_eval_v1.json` and a concise Markdown table;
    - never averages judges or relabels legacy gated scores as semantic ASR.
 3. Future-run token provenance

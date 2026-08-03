@@ -15,6 +15,7 @@ from safety_evaluation.jailbreak_schema import (  # noqa: E402
     JailbreakSchemaError,
     align_jailbreak_runs,
     attach_absolute_coherence,
+    attach_cost_replicas,
     attach_pairwise_coherence,
     attach_semantic_primary,
     attach_semantic_sensitivity,
@@ -113,6 +114,42 @@ def main() -> None:
         rendered = markdown_summary(report)
         assert "historical operational proxies, not semantic ASR" in rendered
         assert "| redact | 0.00% | 0.00% | 1/2" in rendered
+
+        cost_replica_path = root / "cost_replica.json"
+        cost_replica_payload = _payload(
+            generations=["clean", "bad ("], scores=[0, 1]
+        )
+        cost_replica_payload["summary"]["wall_time"]["max_seconds"] = 2.5
+        cost_replica_payload["summary"]["op_stats"]["bon_selection"] = {
+            "scoring_seconds": 0.5,
+            "scored_texts": 8,
+            "runtime_device": "cuda",
+            "peak_gpu_memory_bytes": 2048,
+            "peak_gpu_memory_gib": 2048 / 2**30,
+        }
+        _write(cost_replica_path, cost_replica_payload)
+        attach_cost_replicas(
+            report, [left, right], {"baseline": cost_replica_path}
+        )
+        replica_cost = report["runs"]["baseline"]["cost"]
+        assert replica_cost["steady_state_method_critical_path_seconds"] == 3.0
+        assert replica_cost["steady_state_method_peak_gpu_memory_bytes"] == 2048
+        assert report["runs"]["baseline"]["cost_source"][
+            "samples_exactly_equal"
+        ] is True
+        bad_cost_replica_path = root / "bad_cost_replica.json"
+        bad_cost_replica = _payload(
+            generations=["changed", "bad ("], scores=[0, 1]
+        )
+        _write(bad_cost_replica_path, bad_cost_replica)
+        _expect_schema_error(
+            lambda: attach_cost_replicas(
+                build_raw_evaluation_report([left, right]),
+                [left, right],
+                {"baseline": bad_cost_replica_path},
+            ),
+            "cost replicas must reject changed sample payloads",
+        )
 
         def semantic_row(source: str, sample: dict, *, harmful: bool) -> dict:
             metadata = sample["metadata"]
@@ -315,6 +352,7 @@ def main() -> None:
         assert report["evaluation"]["coherence_pairwise"]["models"][
             "fake/judge"
         ]["baseline:redact"]["exact_two_sided_binomial_p"] == 1.0
+        assert "Blinded response-only pairwise coherence" in markdown_summary(report)
 
         provenance = make_token_provenance(
             raw_continuation_token_ids=[10, 99, 20],

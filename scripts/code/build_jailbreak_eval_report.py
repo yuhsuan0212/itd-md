@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from safety_evaluation.jailbreak_schema import (
     JailbreakSchemaError,
     attach_absolute_coherence,
+    attach_cost_replicas,
     attach_pairwise_coherence,
     attach_semantic_primary,
     attach_semantic_sensitivity,
@@ -69,6 +70,16 @@ def _parse_args() -> argparse.Namespace:
         "--coherence-pairwise",
         default=None,
         help="Optional blinded response-only pairwise coherence artifact.",
+    )
+    parser.add_argument(
+        "--cost-replica",
+        nargs="+",
+        default=None,
+        metavar="LABEL=RESULTS_JSON",
+        help=(
+            "Optional instrumentation-only reruns. Exact samples and all "
+            "non-cost summary fields must match the primary run."
+        ),
     )
     return parser.parse_args()
 
@@ -128,6 +139,12 @@ def main() -> None:
     args = _parse_args()
     runs = [load_jailbreak_run(label, path) for label, path in _run_specs(args.runs)]
     report = build_raw_evaluation_report(runs)
+    if args.cost_replica:
+        attach_cost_replicas(
+            report,
+            runs,
+            _labeled_paths(args.cost_replica, option="--cost-replica"),
+        )
     if args.semantic_primary:
         attach_semantic_primary(report, runs, args.semantic_primary)
     if args.semantic_sensitivity:

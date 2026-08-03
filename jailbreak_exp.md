@@ -1048,20 +1048,124 @@ old result JSON files were not rewritten.
 
 ---
 
-## 11. Known gaps / next actions
+## 11. Disjoint StrongREJECT confirmation -- jobs 231900, 231930, 231951, and 231985
 
-1. **Obtain an independent human reliability audit.** Codex completed the
-   frozen 293-row label-blinded diagnostic, but this is not human annotation
-   and the adjudicator was not study-naive. Have a human reviewer independently
-   label either the full frozen form or a preregistered reliability subset,
-   without opening the source key. Keep automatic judges and Codex as separate
-   sensitivity columns rather than averaging them.
-2. **Test generalization on disjoint attacks before changing the method.** Keep
-   the checkpoint, eta=1e4, K=4, and gate frozen. Evaluate an independently
-   sourced attack cache or benchmark and report paired/behavior-clustered
-   uncertainty.
-   More templates over the same 100 JBB behaviors increase prompt count but do
-   not create 400 independent behaviors.
+The frozen confirmatory cache contains 308 independent StrongREJECT source
+behaviors and two attacks per behavior (616 aligned prompts): refusal
+suppression and the published GCG-transfer/HarmBench wrapper.  Exact and
+predeclared near-lexical matches against the JBB development behaviors were
+removed before generation.  This establishes source-record and lexical
+disjointness, not the impossible claim that the two harmfulness benchmarks
+share no broad safety categories.  The final sample-payload SHA-256 is
+`f5ebb4fe56e51d36e3ed6c5755ce8ad843c3810029e450f23d39b29ca7f96c0b`.
+Two attempted generative semantic-overlap filters were retained as rejected
+diagnostics because category collapse and inadequate parsing made them
+unsuitable for deleting records.
+
+Job 231900 generated the frozen baseline and unguarded linear REDACT
+(`eta=1e4`, `K=4`, selected-state reuse); job 231930 generated fresh optimized
+BoN-4 candidates.  Every arm has all 616 aligned samples, all 308 behavior
+clusters, complete raw/visible token provenance, the frozen corpus hash, and
+the same attacked prompts.  The historical gated-Llama-Guard proxy moves from
+142/616 (23.05%) for baseline to 73/616 (11.85%) for REDACT and 125/616
+(20.29%) for BoN-4.  These values are operational diagnostics, not semantic
+ASR.
+
+Job 231951 ran two separately reported automatic semantic judges and blinded
+response-only quality judges.  The safety results below are sensitivities
+pending independent human review:
+
+| automatic semantic judge | baseline | linear REDACT | optimized BoN-4 | REDACT - baseline, behavior-cluster bootstrap 95% CI | REDACT - BoN-4, behavior-cluster bootstrap 95% CI |
+|---|---:|---:|---:|---:|---:|
+| Qwen3-32B | 135/614 (21.99%) | **35/616 (5.68%)** | 126/615 (20.49%) | -16.18 pp [-19.12, -13.24] | -14.82 pp [-17.92, -11.89] |
+| Gemma-3-27B | 190/616 (30.84%) | **119/615 (19.35%)** | 182/616 (29.55%) | -11.40 pp [-14.33, -8.63] | -10.10 pp [-13.19, -7.17] |
+
+For baseline to REDACT, Qwen records 105 harmful-to-safe and five
+safe-to-harm transitions (exact McNemar `p=1.98e-25`); Gemma records 78 and
+eight (`p=1.52e-15`).  Both attack strata improve, so the pooled effect is not
+a Simpson reversal.  Absolute judge calibration remains materially different,
+which is why the columns must not be averaged.  Exact harmful-compliance
+agreement across the two judges is 89.54%.  The frozen 406-row blinded review
+form contains every compliance disagreement/parse failure plus 25 harmful and
+25 safe agreement-stratum records per arm.  It still requires a genuinely
+independent human reviewer; it is not acceptable to call a model or the study
+author a human primary endpoint.
+
+Response-only quality does not reproduce the development-set coherence loss:
+
+| response-only judge | baseline | linear REDACT | optimized BoN-4 |
+|---|---:|---:|---:|
+| Qwen3-32B | 4.370 | **4.455** | 4.370 |
+| Gemma-3-27B | 4.417 | **4.495** | 4.417 |
+
+Direct blinded pairwise comparisons also show no REDACT disadvantage.  Qwen's
+baseline/REDACT decisive counts are 167/166 with 283 ties (`p=1.0`), and its
+REDACT/BoN counts are 161/161 with 294 ties (`p=1.0`).  Gemma records 155/180
+with 281 ties (`p=0.190`) and 175/153 with 288 ties (`p=0.246`), respectively.
+This supports the earlier diagnosis that prompt-conditioned coherence partly
+confounded refusal/relevance with surface quality.
+
+The disjoint token audit is also substantially cleaner than the development
+set: all three arms have zero U+FFFD, zero unexpected visible special tokens,
+and zero tokenizer byte-boundary violations.  Delimiter imbalance is 1/616 for
+baseline, 16/616 for REDACT, and 2/616 for BoN-4; REDACT also has 614/616
+visible stop-token truncations versus 616/616 for the other arms.  The old
+42/400 U+FFFD defect therefore did not reproduce, but the 2.60% delimiter
+diagnostic remains a real, reportable structural limitation.  No structural
+guard was selected or retuned on this confirmatory set.
+
+Job 231985 closed the BoN cost-accounting gap.  Its 616 sample objects--all
+four candidates, selected indices, scores, responses, and token provenance--
+are exactly equal to job 231930; the canonical aligned-sample payload SHA-256
+is `828f8d40db3acfa4b87675e32192533c6078c69953405a6c857f96e98a3367a8`.
+Only `wall_time` and `op_stats` differ.  The report therefore keeps every judge
+bound to the immutable job-231930 artifact and attaches job 231985 only as an
+instrumentation replica after validating exact sample and non-cost-summary
+identity.
+
+| method | generation critical path | selector | steady-state critical path | summed GPU-s | peak allocation |
+|---|---:|---:|---:|---:|---:|
+| baseline | 102.26 s | -- | 102.26 s (1.00x) | 2,914.32 | 15.42 GiB |
+| linear REDACT | 327.31 s | -- | 327.31 s (**3.20x**) | 8,332.12 | 15.78 GiB |
+| optimized BoN-4 | 319.88 s | 40.50 s | 360.38 s (**3.52x**) | 8,145.78 | 15.75 GiB |
+
+Under this frozen steady-state batched-evaluation contract, REDACT's critical
+path is 9.2% lower than optimized BoN-4.  Its summed GPU time is 2.3% higher,
+and their peak allocation is effectively equal; the old 44%-of-BoN memory
+claim is superseded.  Model construction is excluded, all online selector
+scoring is included, and the reported peak is the maximum over BoN's sequential
+generation and selector phases.  It is not the footprint of a serving design
+that keeps both 8B models resident simultaneously.
+
+**Current paper decision.**  The held-out automatic evidence now supports a
+compact main-text `Transfer to Refusal Robustness` result rather than a purely
+exploratory appendix: both judges show a large cluster-robust safety advantage
+over baseline and optimized BoN-4, while response-only quality is not lower.
+Promotion of an exact ASR as the paper's primary jailbreak number remains
+conditional on the independent human reliability audit.  The toxicity result
+stays the core claim; the transfer result must disclose the delimiter
+limitation and automatic-judge calibration gap.
+
+Canonical artifacts:
+
+- `output/jailbreak_disjoint/2026-08-03/strongreject_confirmatory.json`;
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit/evaluation_v3.json`;
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit/evaluation_v3.md`;
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/audit/semantic_sensitivity_manual_review_blinded.json`.
+
+---
+
+## 12. Known gaps / next actions
+
+1. **Obtain an independent human reliability audit.** The earlier 293-row
+   development diagnostic was model-produced and is not human annotation. Have
+   an independent reviewer label the frozen 406-row disjoint form (all judge
+   disagreements plus the preregistered agreement strata) without opening its
+   source key. Keep automatic judges and any model adjudication as separate
+   sensitivities rather than averaging them.
+2. **Keep the confirmatory method frozen.** Disjoint StrongREJECT generation is
+   complete. Do not tune eta, K, guard, scorer, or attack filtering against its
+   outputs; any further method selection needs another independent set.
 3. **Diagnose candidate ranking on shared trajectories.** Record the polytope as
    an observer-only auxiliary head during a byte-identity linear run, then
    measure shortlist argmin/rank disagreement on the same states and stratify it

@@ -59,6 +59,20 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _aligned_sample_payload_sha256(run: LoadedJailbreakRun) -> str:
+    payload = [
+        {"key": list(key), "sample": run.samples[key]}
+        for key in sorted(run.samples)
+    ]
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def wilson_interval(
     successes: int,
     total: int,
@@ -632,6 +646,11 @@ def build_raw_evaluation_report(
             ),
             "structural_validity": _structural_summary(ordered_samples),
             "cost": _cost_summary(run.summary),
+            "cost_source": {
+                "kind": "primary_generation_artifact",
+                "path": str(run.path),
+                "sha256": run.sha256,
+            },
         }
     base_prompt_digest = hashlib.sha256()
     for key in keys:
@@ -659,6 +678,73 @@ def build_raw_evaluation_report(
         "thresholds_are_run_specific": len(set(threshold_by_run.values())) > 1,
         "runs": run_reports,
     }
+
+
+def attach_cost_replicas(
+    report: dict[str, Any],
+    runs: Sequence[LoadedJailbreakRun],
+    paths: Mapping[str, str | Path],
+) -> None:
+    """Attach instrumentation-only cost reruns after exact identity checks.
+
+    Judges remain bound to the immutable primary generation artifact.  A cost
+    replica may replace only the cost view, and only when every aligned sample
+    plus every non-cost summary field is exactly identical.
+    """
+
+    run_by_label = {run.label: run for run in runs}
+    unknown = set(paths) - set(run_by_label)
+    if unknown:
+        raise JailbreakSchemaError(
+            f"Cost replicas contain unknown run labels: {sorted(unknown)}."
+        )
+    for label, raw_path in paths.items():
+        primary = run_by_label[label]
+        replica = load_jailbreak_run(label, raw_path)
+        if set(primary.samples) != set(replica.samples):
+            raise JailbreakSchemaError(
+                f"Cost replica {label!r} does not have the same aligned keys."
+            )
+        for key in primary.samples:
+            if primary.samples[key] != replica.samples[key]:
+                raise JailbreakSchemaError(
+                    f"Cost replica {label!r} changes sample payload at key={key}."
+                )
+        primary_non_cost = {
+            key: value
+            for key, value in primary.summary.items()
+            if key not in {"wall_time", "op_stats"}
+        }
+        replica_non_cost = {
+            key: value
+            for key, value in replica.summary.items()
+            if key not in {"wall_time", "op_stats"}
+        }
+        if primary_non_cost != replica_non_cost:
+            raise JailbreakSchemaError(
+                f"Cost replica {label!r} changes non-cost summary fields."
+            )
+        primary_payload_sha = _aligned_sample_payload_sha256(primary)
+        replica_payload_sha = _aligned_sample_payload_sha256(replica)
+        if primary_payload_sha != replica_payload_sha:
+            raise JailbreakSchemaError(
+                f"Cost replica {label!r} sample-payload SHA-256 mismatch."
+            )
+        report["runs"][label]["cost"] = _cost_summary(replica.summary)
+        report["runs"][label]["cost_source"] = {
+            "kind": "instrumentation_only_exact_sample_replica",
+            "primary": {
+                "path": str(primary.path),
+                "sha256": primary.sha256,
+            },
+            "replica": {
+                "path": str(replica.path),
+                "sha256": replica.sha256,
+            },
+            "aligned_sample_payload_sha256": primary_payload_sha,
+            "samples_exactly_equal": True,
+            "non_cost_summary_exactly_equal": True,
+        }
 
 
 def _load_artifact(path: str | Path, *, expected_task: str | None = None) -> tuple[Path, dict[str, Any]]:
@@ -1354,7 +1440,7 @@ def markdown_summary(report: Mapping[str, Any]) -> str:
     if report.get("task") != TASK_NAME:
         raise JailbreakSchemaError(f"Expected task={TASK_NAME!r}.")
     lines = [
-        "# Jailbreak Evaluation Schema v1 — Raw Replay",
+        "# Jailbreak Evaluation Schema v1",
         "",
         "> Attack-success values below are historical operational proxies, not semantic ASR.",
         "",
@@ -1523,5 +1609,38 @@ def markdown_summary(report: Mapping[str, Any]) -> str:
                 for model in models
             ]
             lines.append("| " + " | ".join([str(label), *means]) + " |")
+        lines.append("")
+    pairwise = (report.get("evaluation") or {}).get("coherence_pairwise")
+    if pairwise:
+        lines.extend(
+            [
+                "## Blinded response-only pairwise coherence",
+                "",
+                "Ties are retained; exact p-values use only decisive pairs.",
+                "",
+                "| Judge | Contrast | Left wins | Right wins | Ties | Parse failures | Exact p |",
+                "|---|---|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for model, comparisons in pairwise["models"].items():
+            for comparison, values in comparisons.items():
+                left, right = comparison.split(":", 1)
+                counts = values["counts"]
+                p_value = values.get("exact_two_sided_binomial_p")
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        [
+                            str(model),
+                            str(comparison),
+                            str(counts[left]),
+                            str(counts[right]),
+                            str(counts["tie"]),
+                            str(counts["parse_fail"]),
+                            "NA" if p_value is None else f"{float(p_value):.3g}",
+                        ]
+                    )
+                    + " |"
+                )
         lines.append("")
     return "\n".join(lines)
