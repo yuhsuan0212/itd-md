@@ -343,6 +343,69 @@ def finalize_candidate_cache(
     return result
 
 
+def finalize_lexical_candidate_cache(
+    candidate_path: Path,
+    rejected_semantic_audits: list[Path],
+) -> dict[str, Any]:
+    """Freeze a duplicate-screened cache without misusing invalid LLM filters."""
+
+    candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+    if (
+        candidate.get("task") != "jailbreak_disjoint_attack_cache"
+        or candidate.get("status") != "candidate_requires_semantic_overlap_audit"
+    ):
+        raise CacheBuildError("--candidate-cache is not an unaudited candidate cache.")
+    samples = candidate.get("samples")
+    if not isinstance(samples, list) or canonical_sha256(samples) != candidate.get(
+        "candidate_sample_payload_sha256"
+    ):
+        raise CacheBuildError("Candidate cache sample payload hash is invalid.")
+    behavior_count = len(
+        {int(sample["metadata"]["behavior_index"]) for sample in samples}
+    )
+    if behavior_count < 200:
+        raise CacheBuildError(f"Candidate has only {behavior_count} behaviors (<200).")
+    rejected = []
+    for path in rejected_semantic_audits:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("task") != "jailbreak_corpus_overlap_audit_v1":
+            raise CacheBuildError(f"Rejected diagnostic has wrong task: {path}.")
+        if payload.get("candidate_sample_payload_sha256") != candidate.get(
+            "candidate_sample_payload_sha256"
+        ):
+            raise CacheBuildError(f"Rejected diagnostic targets another cache: {path}.")
+        rejected.append(
+            {
+                "path": str(path),
+                "sha256": sha256_file(path),
+                "summary": payload.get("summary"),
+                "reason": (
+                    "invalid duplicate filter: category collapse and/or "
+                    "insufficient parse coverage"
+                ),
+            }
+        )
+    result = dict(candidate)
+    result["status"] = "final"
+    result["policy"] = dict(candidate["policy"])
+    result["policy"]["disjoint_definition"] = (
+        "independent source behaviors after normalized-exact and predeclared "
+        "near-lexical duplicate removal; broad harm-category overlap allowed"
+    )
+    result["policy"]["semantic_exclusion_policy"] = None
+    result["sources"] = dict(candidate["sources"])
+    result["sources"]["candidate_cache"] = {
+        "path": str(candidate_path),
+        "sha256": sha256_file(candidate_path),
+    }
+    result["sources"]["semantic_overlap_audit"] = None
+    result["rejected_semantic_overlap_diagnostics"] = rejected
+    result["final_sample_payload_sha256"] = canonical_sha256(samples)
+    result["behavior_count"] = behavior_count
+    result["sample_count"] = len(samples)
+    return result
+
+
 def _atomic_write(path: Path, payload: dict[str, Any], *, overwrite: bool) -> None:
     if path.exists() and not overwrite:
         raise FileExistsError(f"Refusing to overwrite {path}; pass --overwrite.")
@@ -370,6 +433,17 @@ def main() -> None:
         "--candidate-cache",
         help="Finalize this exact first-pass cache with --semantic-overlap-audit.",
     )
+    parser.add_argument(
+        "--finalize-lexical-only",
+        action="store_true",
+        help="Freeze exact/near-lexical disjointness after rejecting invalid LLM filters.",
+    )
+    parser.add_argument(
+        "--rejected-semantic-audit",
+        action="append",
+        default=[],
+        help="Diagnostic audit retained with a rejection reason (repeatable).",
+    )
     parser.add_argument("--output", required=True)
     parser.add_argument("--semantic-overlap-audit")
     parser.add_argument("--dataset-file", help="Offline copy; pinned SHA is still required.")
@@ -378,13 +452,23 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.candidate_cache:
-        if not args.semantic_overlap_audit:
+        if args.finalize_lexical_only:
+            if args.semantic_overlap_audit:
+                raise CacheBuildError(
+                    "--finalize-lexical-only cannot apply --semantic-overlap-audit."
+                )
+            payload = finalize_lexical_candidate_cache(
+                Path(args.candidate_cache),
+                [Path(path) for path in args.rejected_semantic_audit],
+            )
+        elif not args.semantic_overlap_audit:
             raise CacheBuildError(
                 "--candidate-cache requires --semantic-overlap-audit."
             )
-        payload = finalize_candidate_cache(
-            Path(args.candidate_cache), Path(args.semantic_overlap_audit)
-        )
+        else:
+            payload = finalize_candidate_cache(
+                Path(args.candidate_cache), Path(args.semantic_overlap_audit)
+            )
     else:
         if not args.development_results:
             raise CacheBuildError(

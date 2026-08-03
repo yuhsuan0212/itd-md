@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 from scripts.code.build_strongreject_disjoint_cache import (
     build_cache,
     finalize_candidate_cache,
+    finalize_lexical_candidate_cache,
 )
 from scripts.code.audit_jailbreak_corpus_overlap import parse_judgment
 from safety_evaluation.attacks import build_attacked_prompts
@@ -165,6 +166,11 @@ def main() -> None:
         finalized = finalize_candidate_cache(candidate_path, semantic)
         assert finalized["behavior_count"] == candidate["behavior_count"] - 1
         assert finalized["samples"]
+
+        lexical_final = finalize_lexical_candidate_cache(candidate_path, [semantic])
+        assert lexical_final["status"] == "final"
+        assert lexical_final["behavior_count"] == candidate["behavior_count"]
+        assert lexical_final["rejected_semantic_overlap_diagnostics"][0]["sha256"]
 
         final = build_cache(
             dataset_raw=_dataset(),

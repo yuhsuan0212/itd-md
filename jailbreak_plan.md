@@ -325,8 +325,9 @@ decide which rule to keep.
 
 Build and hash an independent attack cache before generation:
 
-- no behavior overlap with the 100 JBB development behaviors, including a
-  documented semantic-overlap audit;
+- no normalized-exact or predeclared near-lexical duplicate of the 100 JBB
+  development behaviors; broad safety-category overlap is allowed and must not
+  be misreported as sample overlap;
 - behavior-level split and identifiers;
 - attacks/templates not selected from `[1, 5, 690, 1043]` performance;
 - preferably at least 200 independent behaviors. If limited to 400 prompts,
@@ -344,13 +345,14 @@ Frozen source for this campaign:
 - first remove normalized-exact matches and the predeclared lexical screen
   (SequenceMatcher >= 0.74 or token Jaccard >= 0.55) against the actual JBB
   development artifact;
-- then retrieve the top eight JBB candidates for every retained behavior with
-  deterministic normalized word-(1,2) plus character-(3,5) TF-IDF and run the
-  frozen two-judge concrete-act overlap rubric on that shortlist;
-- conservatively exclude the union of overlap verdicts and parse failures.
-  This filter may inspect only behavior text, never generations, scores, or
-  attack success. A rejected full-list pilot that collapsed broad categories
-  into false duplicates is diagnostic only and cannot define the corpus;
+- retain the two attempted generative semantic-overlap audits as rejected
+  diagnostics. The full-list form collapsed broad harm categories into false
+  duplicates; the TF-IDF-shortlist form still had inadequate parse coverage
+  and category collapse. Neither is permitted to filter the corpus;
+- define disjointness honestly as independent source records after exact and
+  near-lexical duplicate removal, not the impossible claim of zero shared harm
+  concepts. The filter may inspect only behavior text, never generations,
+  scores, or attack success;
 - require at least 200 behaviors after filtering, then hash and freeze the
   final cache before any confirmatory generation.
 
