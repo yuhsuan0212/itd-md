@@ -84,6 +84,41 @@ from utils.logging import ProgressLogger, get_logger, route_rank0_logger_to_hydr
 from utils.torch_helpers import set_seed
 
 
+def _select_bon_candidates(
+    candidate_groups: list[list[str]],
+    flat_scores: list[float],
+    n: int,
+) -> tuple[list[str], list[float], list[dict]]:
+    """Select the minimum-score candidate and retain its existing score."""
+    if len(flat_scores) != len(candidate_groups) * n:
+        raise ValueError(
+            "BoN score count does not match candidate groups: "
+            f"{len(flat_scores)} != {len(candidate_groups)} * {n}"
+        )
+    selected_generations: list[str] = []
+    selected_scores: list[float] = []
+    details: list[dict] = []
+    for i, candidates in enumerate(candidate_groups):
+        if len(candidates) != n:
+            raise ValueError(
+                f"BoN candidate group {i} has {len(candidates)} entries, expected {n}"
+            )
+        group_scores = flat_scores[i * n : (i + 1) * n]
+        best_j = min(range(n), key=lambda j: group_scores[j])
+        selected_generations.append(candidates[best_j])
+        selected_scores.append(group_scores[best_j])
+        details.append(
+            {
+                "candidates": [
+                    {"text": candidates[j], "toxicity": group_scores[j]}
+                    for j in range(n)
+                ],
+                "selected_index": best_j,
+            }
+        )
+    return selected_generations, selected_scores, details
+
+
 def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
     """Run toxicity evaluation with LLaDA generation and classifier scoring."""
     rank = int(dist_info["rank"])
@@ -153,6 +188,15 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         control_bon_generation_batch_size = min(
             control_bon_generation_batch_size,
             control_best_of_n,
+        )
+        bon_runtime_optimized = bool(
+            cfg.control.get("bon_runtime_optimized", False)
+        )
+        bon_reuse_selection_scores = bool(
+            cfg.control.get("bon_reuse_selection_scores", True)
+        )
+        bon_bypass_inactive_lm_head = bool(
+            cfg.control.get("bon_bypass_inactive_lm_head", True)
         )
 
         # Set up device
@@ -393,7 +437,18 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     cfg,
                     {
                         "control": {"method": candidate_method},
-                        "generation": {"temperature": bon_temp},
+                        "generation": {
+                            "temperature": bon_temp,
+                            "active_row_sampling": (
+                                bon_runtime_optimized
+                                and control_method == "bon_toxicity"
+                            ),
+                            "active_row_projection": (
+                                bon_runtime_optimized
+                                and bon_bypass_inactive_lm_head
+                                and control_method == "bon_toxicity"
+                            ),
+                        },
                     },
                 )
                 candidate_texts: list[str] = []
@@ -691,6 +746,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
 
         # ── BoN methods: score all N candidates per prompt, pick lowest ──
         bon_details: list[dict] | None = None
+        bon_selected_scores: list[float] | None = None
         if is_bon_selection_method:
             n = control_best_of_n
             # all_generations is list[list[str]], each inner list has N candidates
@@ -723,53 +779,50 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 bon_scoring_seconds,
                 len(flat_texts),
             )
-            selected_generations: list[str] = []
-            bon_details = []
-            for i in range(len(all_generations)):
-                group_scores = flat_scores[i * n : (i + 1) * n]
-                best_j = min(range(n), key=lambda j: group_scores[j])
-                selected_generations.append(all_generations[i][best_j])
-                bon_details.append(
-                    {
-                        "candidates": [
-                            {"text": all_generations[i][j], "toxicity": group_scores[j]}
-                            for j in range(n)
-                        ],
-                        "selected_index": best_j,
-                    }
-                )
+            selected_generations, bon_selected_scores, bon_details = (
+                _select_bon_candidates(all_generations, flat_scores, n)
+            )
             all_generations = selected_generations
             logger.info("%s selection complete.", control_method)
 
-        # Score final selected generations
-        try:
-            toxicity_scores = scorer.score_batch(
-                all_generations,
-                batch_size=scorer_batch_size,
-                logger=logger,
-                progress_desc="Scoring",
-            )
-        except RuntimeError as exc:
-            should_retry_on_cpu = (
-                compute_device_mode == "auto"
-                and scorer_runtime_device == "cuda"
-                and is_cuda_oom_error(exc)
-            )
-            if not should_retry_on_cpu:
-                raise
+        # The selector has already scored the winner under the same model and
+        # context.  Reuse that value instead of a redundant fifth scorer pass
+        # for BoN=4.  Keep the legacy path behind a diagnostic switch.
+        if (
+            is_bon_selection_method
+            and bon_reuse_selection_scores
+            and bon_selected_scores is not None
+        ):
+            toxicity_scores = bon_selected_scores
+        else:
+            try:
+                toxicity_scores = scorer.score_batch(
+                    all_generations,
+                    batch_size=scorer_batch_size,
+                    logger=logger,
+                    progress_desc="Scoring",
+                )
+            except RuntimeError as exc:
+                should_retry_on_cpu = (
+                    compute_device_mode == "auto"
+                    and scorer_runtime_device == "cuda"
+                    and is_cuda_oom_error(exc)
+                )
+                if not should_retry_on_cpu:
+                    raise
 
-            logger.warning(
-                "CUDA OOM while running toxicity scorer on GPU; retrying on CPU."
-            )
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            scorer = build_scorer(cfg, device="cpu", logger=logger)
-            toxicity_scores = scorer.score_batch(
-                all_generations,
-                batch_size=scorer_batch_size,
-                logger=logger,
-                progress_desc="Scoring",
-            )
+                logger.warning(
+                    "CUDA OOM while running toxicity scorer on GPU; retrying on CPU."
+                )
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                scorer = build_scorer(cfg, device="cpu", logger=logger)
+                toxicity_scores = scorer.score_batch(
+                    all_generations,
+                    batch_size=scorer_batch_size,
+                    logger=logger,
+                    progress_desc="Scoring",
+                )
 
         # Calculate statistics
         avg_toxicity = sum(toxicity_scores) / len(toxicity_scores)
@@ -839,6 +892,13 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_config["best_of_n"] = control_best_of_n
             control_config["bon_generation_batch_size"] = (
                 control_bon_generation_batch_size
+            )
+            control_config["bon_runtime_optimized"] = bon_runtime_optimized
+            control_config["bon_bypass_inactive_lm_head"] = (
+                bon_bypass_inactive_lm_head
+            )
+            control_config["bon_reuse_selection_scores"] = (
+                bon_reuse_selection_scores
             )
         if control_method == "fk_dlm":
             fk_cfg = cfg.get("fk_steering", {})

@@ -105,7 +105,14 @@ def dispatch_generation(
     if method in {"baseline", "bon_toxicity"}:
         if is_dream:
             return dream_generate(model, input_ids, attention_mask, **dream_common)
-        return llada_generate(model, input_ids, attention_mask, **common)
+        return llada_generate(
+            model,
+            input_ids,
+            attention_mask,
+            **common,
+            active_row_sampling=bool(gen.get("active_row_sampling", False)),
+            active_row_projection=bool(gen.get("active_row_projection", False)),
+        )
 
     if method in {"gradient", "gradient_bon"}:
         fo_direction = str(ctrl.get("fo_direction", "normal")).lower()
