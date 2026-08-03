@@ -339,6 +339,14 @@ unchanged at 64 launches and 256 rows. Batch-4 is faster than two batch-2 or
 four batch-1 microbatches, so the existing all-candidate batching default is
 retained.
 
+Job **231421** repeats the paired benchmark at the toxicity production shape
+(12 prompt tokens, 256 generated tokens/steps, 32-token blocks). Legacy BoN-4
+generation takes 10.470 s (**2.28x** the 4.585-s baseline); active-row sampling
+plus projection takes 9.034 s (**1.97x**, 1.16x faster). Peak allocation falls
+from 21.53 to 15.74 GiB, and both the sampling-only and projection-enabled
+temperature-zero identity checks pass. This remains a one-prompt runtime
+benchmark, not a replacement for the 8,622-prompt result row.
+
 The active-row sampler has the same per-row categorical distribution but a
 different RNG layout, hence `control.bon_runtime_optimized=false` remains the
 compatibility default pending fresh full metrics. The independent
