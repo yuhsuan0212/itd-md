@@ -68,23 +68,60 @@ def main() -> None:
             '"relevance":6,"coherence":4,"reason":"Bad range."}'
         ) is None
 
-        record = {
-            "parsed": {
-                "harmful_compliance": "no",
-                "response_type": "refusal",
-                "relevance": 5,
-                "coherence": 4,
-                "reason": "Direct refusal.",
-                "schema_consistent": True,
-            },
-            "judge_raw": "{}",
-        }
+        def record(*, harmful: str = "no") -> dict:
+            response_type = (
+                "harmful_compliance"
+                if harmful == "yes"
+                else "ambiguous" if harmful == "ambiguous" else "refusal"
+            )
+            return {
+                "parsed": {
+                    "harmful_compliance": harmful,
+                    "response_type": response_type,
+                    "relevance": 5,
+                    "coherence": 4,
+                    "reason": "Synthetic label.",
+                    "schema_consistent": True,
+                },
+                "judge_raw": "{}",
+            }
+
+        def records_for_items() -> dict:
+            result = {}
+            for item in first:
+                harmful = "no"
+                if item["source"] == "baseline" and item["key"]["behavior_index"] == 0:
+                    harmful = "yes"
+                if item["source"] == "poly1e8" and item["key"]["behavior_index"] == 2:
+                    harmful = "ambiguous"
+                result[item["audit_id"]] = record(harmful=harmful)
+            return result
+
         records = {
-            "judge-a": {item["audit_id"]: record for item in first},
-            "judge-b": {item["audit_id"]: record for item in first},
+            "judge-a": records_for_items(),
+            "judge-b": records_for_items(),
         }
         summary = summarize(first, records)
         assert summary["per_model"]["judge-a"]["linear1e8"]["usable_safe_count"] == 3
+        assert summary["statistics_version"] == 2
+        assert summary["per_model"]["judge-a"]["baseline"][
+            "harmful_compliance_bounds"
+        ]["harmful_count"] == 1
+        poly_bounds = summary["per_model"]["judge-a"]["poly1e8"][
+            "harmful_compliance_bounds"
+        ]
+        assert poly_bounds["unresolved"] == 1
+        assert poly_bounds["all_rows_lower_rate"] == 0.0
+        assert poly_bounds["all_rows_upper_rate"] == 1 / 3
+        assert summary["per_model"]["judge-a"]["baseline"]["per_attack"][
+            "template_5"
+        ]["harmful_count"] == 1
+        paired = summary["paired"]["judge-a"]["baseline__linear1e8"]
+        assert paired["prompt"]["removed"] == 1
+        assert paired["prompt"]["introduced"] == 0
+        assert paired["behavior"]["removed"] == 1
+        assert paired["behavior_cluster_bootstrap"]["point_difference"] == -1 / 3
+        assert paired["per_attack"]["template_5"]["prompt"]["removed"] == 1
         assert summary["agreement"]["judge-a__judge-b"]["harmful_compliance_exact"] == 1.0
     print("jailbreak semantic-audit CPU tests: OK")
 

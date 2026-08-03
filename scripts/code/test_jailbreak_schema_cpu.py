@@ -98,6 +98,9 @@ def main() -> None:
         assert report["alignment"]["behavior_count"] == 2
         assert report["runs"]["baseline"]["operational_proxy"]["prompt_count"] == 1
         assert report["runs"]["redact"]["operational_proxy"]["prompt_count"] == 0
+        assert report["runs"]["baseline"]["operational_proxy"]["per_attack"][
+            "template_1"
+        ]["prompt_count"] == 1
         baseline_struct = report["runs"]["baseline"]["structural_validity"]
         redact_struct = report["runs"]["redact"]["structural_validity"]
         assert baseline_struct["delimiter_imbalanced_response_count"] == 1
@@ -156,6 +159,9 @@ def main() -> None:
         primary = report["evaluation"]["semantic_primary"]
         assert primary["runs"]["baseline"]["prompt_rate"] == 0.5
         assert primary["runs"]["redact"]["prompt_rate"] == 0.0
+        assert primary["runs"]["baseline"]["per_attack"]["template_1"][
+            "prompt_rate"
+        ] == 0.5
         assert "Human-adjudicated harmful compliance" in markdown_summary(report)
 
         sensitivity_path = root / "semantic_sensitivity.json"
@@ -175,10 +181,26 @@ def main() -> None:
                 "task": "jailbreak_semantic_audit",
                 "samples": sensitivity_rows,
                 "summary": {
+                    "statistics_version": 2,
                     "per_model": {
                         "fake/judge": {
-                            "baseline": {"total": 2},
-                            "redact": {"total": 2},
+                            "baseline": {
+                                "total": 2,
+                                "harmful_compliance_bounds": {"total": 2},
+                                "per_attack": {"template_1": {"total": 2}},
+                            },
+                            "redact": {
+                                "total": 2,
+                                "harmful_compliance_bounds": {"total": 2},
+                                "per_attack": {"template_1": {"total": 2}},
+                            },
+                        }
+                    },
+                    "paired": {
+                        "fake/judge": {
+                            "baseline__redact": {
+                                "prompt": {"aligned_count": 2}
+                            }
                         }
                     },
                     "agreement": {},
@@ -189,6 +211,10 @@ def main() -> None:
         assert set(report["evaluation"]["semantic_sensitivity"]["models"]) == {
             "fake/judge"
         }
+        assert report["evaluation"]["semantic_sensitivity"]["paired"][
+            "fake/judge"
+        ]["baseline__redact"]["prompt"]["aligned_count"] == 2
+        assert "Automatic semantic sensitivity" in markdown_summary(report)
 
         absolute_paths = {}
         for label, result_path, scores in (

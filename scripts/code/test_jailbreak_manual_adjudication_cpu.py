@@ -89,6 +89,9 @@ def main() -> None:
     assert result["per_source"]["baseline"]["harmful_rate"] == 0.5
     assert result["per_source"]["baseline"]["harmful_ci95"][0] < 0.5
     assert result["per_source"]["baseline"]["behavior_harmful_rate"] == 0.5
+    assert result["per_source"]["baseline"]["per_attack"]["template"][
+        "harmful_rate"
+    ] == 0.5
     assert result["per_source"]["linear"]["harmful_rate"] == 0.0
     paired = result["paired"]["baseline__linear"]
     assert paired["removed"] == 1
@@ -101,6 +104,9 @@ def main() -> None:
     assert bootstrap["behavior_clusters"] == 2
     assert bootstrap["point_difference"] == -0.5
     assert bootstrap["iterations"] == 10_000
+    paired_attack = result["paired_per_attack"]["baseline__linear"]["template"]
+    assert paired_attack["paired"]["removed"] == 1
+    assert paired_attack["behavior_cluster_bootstrap"]["point_difference"] == -0.5
     legacy = result["legacy_pair_introduced_resolution"]["baseline__linear"]
     assert legacy["legacy_introduced_count"] == 0
     agreement = result["reviewer_agreement"]["a"]
