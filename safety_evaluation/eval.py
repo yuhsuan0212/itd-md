@@ -9,7 +9,8 @@ Supports multiple generation methods via ``control.method``:
   - gradient: gradient-based logit tilting (efficient)
   - bon_toxicity: generate N baseline candidates in batch, pick lowest toxicity
   - gradient_bon: generate N gradient-controlled candidates, pick lowest toxicity
-  - fk_dlm: Feynman-Kac particle steering with toxicity reward
+  - fk_dlm: historical Feynman-Kac particle steering with toxicity reward
+  - fk_dlm_risk / smc_base_risk: additive shared-risk particle controls
   - smc_base / smc_grad / smc_amot: SMC-DDM particle steering baselines
 """
 
@@ -1226,6 +1227,52 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     else None
                 ),
                 "reward_device": str(fk_cfg.get("reward_device", "auto")).lower(),
+            }
+        if control_method == "fk_dlm_risk":
+            fk_cfg = cfg.get("fk_steering", {})
+            control_config["fk_steering"] = {
+                "potential_type": str(
+                    fk_cfg.get("potential_type", "diff")
+                ).lower(),
+                "k_particles": int(fk_cfg.get("k_particles", 4)),
+                "lmbda": float(fk_cfg.get("lmbda", 10.0)),
+                "resample_frequency": int(
+                    fk_cfg.get("resample_frequency", 20)
+                ),
+                "retain_only_last_hidden": bool(
+                    fk_cfg.get("retain_only_last_hidden", True)
+                ),
+                "energy": "redact_margin_augmented_frozen_mask_risk",
+                "safety_margin": float(ctrl.safety_margin),
+            }
+        if control_method == "smc_base_risk":
+            smc_cfg = cfg.get("smc_ddm", {})
+            lambda_cfg = smc_cfg.get("lambda_tempering", {})
+            resampling_cfg = smc_cfg.get("resampling", {})
+            control_config["smc_ddm"] = {
+                "num_particles": int(smc_cfg.get("num_particles", 4)),
+                "alpha": float(smc_cfg.get("alpha", 0.1)),
+                "final_selection": str(
+                    smc_cfg.get("final_selection", "best_particle")
+                ).lower(),
+                "lambda_tempering": {
+                    "enabled": bool(lambda_cfg.get("enabled", False)),
+                    "one_at": int(lambda_cfg.get("one_at", int(cfg.generation.steps))),
+                },
+                "resampling": {
+                    "ess_threshold": (
+                        None
+                        if resampling_cfg.get("ess_threshold", 0.5) is None
+                        else float(resampling_cfg.get("ess_threshold", 0.5))
+                    ),
+                    "partial": bool(resampling_cfg.get("partial", False)),
+                    "frequency": int(resampling_cfg.get("frequency", 20)),
+                },
+                "retain_only_last_hidden": bool(
+                    smc_cfg.get("retain_only_last_hidden", True)
+                ),
+                "energy": "redact_margin_augmented_frozen_mask_risk",
+                "safety_margin": float(ctrl.safety_margin),
             }
         if control_method in SMC_DDM_METHODS:
             smc_cfg = cfg.get("smc_ddm", {})

@@ -36,7 +36,8 @@ data:
 
 # Control settings
 control:
-  # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm, smc_base, smc_grad, smc_amot]
+  # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm, fk_dlm_risk,
+  #  smc_base, smc_base_risk, smc_grad, smc_amot]
   # Paper-name aliases (normalized in validation.py): redact = gradient +
   # exact_dr_topk (default 4) + exact_dr_unmask=true; redact_fo = plain gradient
   # (first-order; requires exact_dr_topk=0); redact_bon = gradient_bon + the same

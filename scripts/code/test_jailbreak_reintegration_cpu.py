@@ -101,6 +101,57 @@ def test_hydra_configs() -> None:
         else:
             raise AssertionError("Unknown scorer type was accepted.")
 
+        for method in ("fk_dlm_risk", "smc_base_risk"):
+            risk_base = compose(
+                config_name="config",
+                overrides=[f"control.method={method}"],
+            )
+            validate_config(risk_base)
+            risk_instruct = compose(
+                config_name="jailbreak",
+                overrides=[
+                    f"control.method={method}",
+                    "generation.temperature=0.2",
+                ],
+            )
+            validate_config(risk_instruct)
+            assert str(risk_instruct.model.mode) == "instruct"
+
+            deterministic_particles = compose(
+                config_name="jailbreak",
+                overrides=[f"control.method={method}"],
+            )
+            try:
+                validate_config(deterministic_particles)
+            except ValueError as exc:
+                assert "temperature > 0" in str(exc)
+            else:
+                raise AssertionError(
+                    f"{method} accepted duplicate temperature-zero particles."
+                )
+
+        legacy_fk_instruct = compose(
+            config_name="jailbreak",
+            overrides=["control.method=fk_dlm", "generation.temperature=0.2"],
+        )
+        try:
+            validate_config(legacy_fk_instruct)
+        except ValueError as exc:
+            assert "model.mode='base' only" in str(exc)
+        else:
+            raise AssertionError("Legacy FK unexpectedly changed instruct semantics.")
+
+        dream_risk = compose(
+            config_name="dream",
+            overrides=["control.method=smc_base_risk"],
+        )
+        try:
+            validate_config(dream_risk)
+        except ValueError as exc:
+            assert "Dream uses a different decode kernel" in str(exc)
+        else:
+            raise AssertionError("SMC-risk unexpectedly accepted Dream.")
+
     polytope_config_dir = str(REPO_ROOT / "polytope" / "configs")
     with initialize_config_dir(
         version_base=None,

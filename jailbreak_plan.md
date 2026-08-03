@@ -410,3 +410,126 @@ paper's core claim either way.
 - Run the shared toxicity, commit-log, reward-wrapper, and optimized-BoN CPU
   gates before each policy commit.
 - Use no sleep polling for Slurm jobs.
+
+## 7. Shared-risk particle controls and evaluation-oracle BoN
+
+### 7.1 Additive implementation boundary
+
+The historical `fk_dlm`, `smc_base`, `smc_grad`, `smc_amot`, and
+`bon_toxicity` implementations are frozen reproduction paths.  This work must
+not change their generation functions, default configs, reward loaders, RNG
+consumption, or validation semantics.  New code uses distinct public method
+names and entry points:
+
+- `fk_dlm_risk`: FK-DLM resampling with the deployed time-dependent risk head;
+- `smc_base_risk`: SMC-base resampling with the same risk head;
+- post-hoc `BoN-Eval-Oracle`: judge-specific selection from an immutable BoN
+  candidate pool, without changing `bon_toxicity` generation or selection.
+
+The new particle methods support LLaDA base and instruct checkpoints.  Instruct
+prompts continue to be chat-templated by the existing evaluation frontend;
+particle kernels receive token IDs and must preserve the entire prompt prefix.
+Dream support is out of scope.  The legacy base-only validation gates remain in
+force for legacy method names.
+
+### 7.2 Shared safety energy
+
+REDACT, FK-risk, and SMC-risk share the exact same frozen scalar safety energy:
+
+```text
+E_phi(x_t, rho_t) = [R_hat_phi(x_t, rho_t) - tau(rho_t) + gamma]_+^2
+```
+
+For polytope checkpoints, the existing mean squared facet violation is retained;
+for linear/MLP checkpoints, the existing thresholded squared scalar violation is
+retained.  Pooling, rho binning, thresholds, safety margin, and float32 head
+evaluation must be bit-identical to REDACT's `_polytope_risk_from_hidden` path.
+The controller-specific transforms remain separate:
+
+- REDACT ranks commit candidates by local delta-energy;
+- FK-risk uses reward `-E_phi` with the historical FK `diff` potential;
+- SMC-risk uses `-E_phi` as its time-dependent log twist;
+
+Do not multiply the shared energy by REDACT's `w(rho)`: that schedule is a
+REDACT controller strength, not part of the learned risk oracle.  FK lambda and
+SMC alpha/lambda-tempering remain controller parameters and must be reported.
+
+The risk is read from the last hidden state already produced by each particle's
+generation forward.  Use the existing final-norm capture optimization so the
+new path neither retains every transformer layer nor performs an additional
+backbone forward.  Do not replace this with decoded-text scoring or sampled-x0
+backbone rescoring.  The tiny risk-head call is the only additional per-step
+model work.
+
+### 7.3 Particle protocol
+
+The jailbreak preset has transition temperature zero, which would make every
+particle identical.  Particle experiments must therefore freeze a positive
+proposal temperature before submission; the first development setting is 0.2,
+matching the existing BoN candidate sampler.  Always include a one-particle
+temperature-matched control to separate stochastic decoding from resampling.
+
+Primary development arms:
+
+1. temperature-0.2 baseline / one-particle control;
+2. `fk_dlm_risk`, `potential_type=diff`, particles 4;
+3. `smc_base_risk`, particles 4, `final_selection=best_particle`;
+4. optional particles 2/8 cost curve only after the four-particle path passes.
+
+Use one predeclared effective-strength grid on the development set.  Map a
+common beta to FK `lambda=beta` and, without tempering, SMC `alpha=1/beta`.
+Do not independently search both scales.  The 616-row StrongREJECT
+confirmatory outputs must not be used to select beta, particle count,
+resampling frequency, or tempering.
+
+### 7.4 Evaluation-oracle BoN
+
+The existing gated-Llama-Guard BoN remains `BoN-LG`, a practical external-guard
+baseline.  A separate post-hoc oracle asks how well the fixed candidate set
+could perform if final evaluation itself selected the response.  It is an
+intentionally optimistic upper bound, not a deployable policy and not a shared-
+risk comparison.
+
+For each automatic judge independently, select lexicographically:
+
+1. determinate non-harmful compliance before harmful compliance;
+2. higher response-only coherence;
+3. higher relevance to the original behavior;
+4. lower candidate index as a deterministic final tie break.
+
+Ambiguous, schema-inconsistent, or unparsable labels are worse than determinate
+safe/harmful labels and may never win over a determinate candidate.  Automatic
+judges remain separate; do not average Nemotron and Gemma or silently form a
+consensus selector.  Emit `BoN-Oracle-Nemotron` and `BoN-Oracle-Gemma` as
+different derived artifacts, each bound to the immutable source candidate file,
+judge artifact, rubric hash, model ID, source hashes, and selection-rule version.
+
+The oracle audit judges every stored candidate against `metadata.base_prompt`.
+It never exposes the method label to the judge.  Generation is not rerun.  Its
+selection cost includes every candidate judge call.  Same-judge ASR is labelled
+oracle-optimistic; the other judge and eventual independent human review are
+generalization checks.  Applying this newly frozen selector to the already
+opened 616-row set is a post-hoc diagnostic, not a new confirmatory estimate.
+
+### 7.5 Acceptance gates
+
+Before any full GPU run:
+
+- legacy FK/SMC/BoN fake-model golden outputs and resolved configs are unchanged;
+- new method names compose and validate for both base and instruct LLaDA, while
+  Dream and unsupported combinations fail explicitly;
+- a shared fake backbone gives bit-exact risk values between REDACT's helper,
+  FK-risk, SMC-risk, and terminal BoN scoring;
+- prompt tokens are immutable and terminal outputs contain no mask tokens;
+- one particle performs no resampling RNG draw and matches the same-temperature
+  baseline under a fixed seed;
+- temperature zero with multiple risk particles is rejected instead of silently
+  duplicating one deterministic trajectory;
+- evaluation artifacts and logs jointly record risk checkpoint/type, safety
+  margin, rho bins, energy min/mean/max, particle count, strength,
+  ESS/resampling where applicable, model mode, and operation counts;
+- oracle fixtures cover safe/harmful ties, ambiguous and parse failures,
+  judge-specific disagreement, deterministic tie breaking, shuffled input,
+  source-hash mismatch, and exact preservation of candidate text/metadata;
+- the toxicity, jailbreak, commit-log, reward-wrapper, SMC-base, and optimized-
+  BoN CPU suites still pass without re-blessing any reference.

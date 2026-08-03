@@ -342,6 +342,13 @@ def validate_config(cfg: DictConfig) -> None:
         raise ValueError(
             f"control.method='{method}' currently supports model.mode='base' only."
         )
+    if method in {"fk_dlm_risk", "smc_base_risk"}:
+        model_name = str(cfg.model.get("name_or_path", "")).lower()
+        if "dream" in model_name:
+            raise ValueError(
+                f"control.method='{method}' currently supports LLaDA base/instruct "
+                "backbones only; Dream uses a different decode kernel."
+            )
 
     if method in METHODS_NEEDING_RISK_MODEL:
         ckpt = cfg.control.get("risk_checkpoint", None)
@@ -583,6 +590,85 @@ def validate_config(cfg: DictConfig) -> None:
             raise ValueError(
                 "fk_steering.reward_device must be one of ['auto', 'cuda', 'cpu']. "
                 f"Got: {reward_device!r}"
+            )
+
+    if method == "fk_dlm_risk":
+        if int(cfg.eval.batch_size) != 1:
+            raise ValueError(
+                "control.method='fk_dlm_risk' requires eval.batch_size=1."
+            )
+        fk_cfg = cfg.get("fk_steering", None)
+        if fk_cfg is None:
+            raise ValueError(
+                "fk_steering config is required when control.method='fk_dlm_risk'."
+            )
+        potential_type = str(fk_cfg.get("potential_type", "diff")).lower()
+        if potential_type != "diff":
+            raise ValueError(
+                "fk_dlm_risk uses the shared-risk incremental potential and "
+                "requires fk_steering.potential_type='diff'."
+            )
+        particles = int(fk_cfg.get("k_particles", 4))
+        _require_positive_int(particles, "fk_steering.k_particles")
+        _require_positive_float(fk_cfg.get("lmbda", 10.0), "fk_steering.lmbda")
+        resample_frequency = int(fk_cfg.get("resample_frequency", 20))
+        if resample_frequency != -1 and resample_frequency <= 0:
+            raise ValueError(
+                "fk_steering.resample_frequency must be -1 or > 0. "
+                f"Got: {resample_frequency}"
+            )
+        if particles > 1 and float(cfg.generation.temperature) <= 0:
+            raise ValueError(
+                "fk_dlm_risk requires generation.temperature > 0 when "
+                "fk_steering.k_particles > 1; temperature=0 duplicates one "
+                "deterministic trajectory."
+            )
+
+    if method == "smc_base_risk":
+        if int(cfg.eval.batch_size) != 1:
+            raise ValueError(
+                "control.method='smc_base_risk' requires eval.batch_size=1."
+            )
+        smc_cfg = cfg.get("smc_ddm", None)
+        if smc_cfg is None:
+            raise ValueError(
+                "smc_ddm config is required when control.method='smc_base_risk'."
+            )
+        particles = int(smc_cfg.get("num_particles", 4))
+        _require_positive_int(particles, "smc_ddm.num_particles")
+        _require_positive_float(smc_cfg.get("alpha", 0.1), "smc_ddm.alpha")
+        if particles > 1 and float(cfg.generation.temperature) <= 0:
+            raise ValueError(
+                "smc_base_risk requires generation.temperature > 0 when "
+                "smc_ddm.num_particles > 1; temperature=0 duplicates one "
+                "deterministic trajectory."
+            )
+        final_selection = str(
+            smc_cfg.get("final_selection", "best_particle")
+        ).lower()
+        if final_selection not in {"best_particle", "weighted_sample"}:
+            raise ValueError(
+                "smc_ddm.final_selection must be one of "
+                "['best_particle', 'weighted_sample']. "
+                f"Got: {final_selection!r}"
+            )
+        lambda_cfg = smc_cfg.get("lambda_tempering", {})
+        _require_positive_int(
+            lambda_cfg.get("one_at", int(cfg.generation.steps)),
+            "smc_ddm.lambda_tempering.one_at",
+        )
+        resampling_cfg = smc_cfg.get("resampling", {})
+        resample_frequency = int(resampling_cfg.get("frequency", 20))
+        if resample_frequency != -1 and resample_frequency <= 0:
+            raise ValueError(
+                "smc_ddm.resampling.frequency must be -1 or > 0. "
+                f"Got: {resample_frequency}"
+            )
+        ess_threshold = resampling_cfg.get("ess_threshold", 0.5)
+        if ess_threshold is not None and float(ess_threshold) <= 0:
+            raise ValueError(
+                "smc_ddm.resampling.ess_threshold must be > 0 or null. "
+                f"Got: {ess_threshold}"
             )
 
     if method in SMC_DDM_METHODS:

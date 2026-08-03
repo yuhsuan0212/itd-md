@@ -14,9 +14,11 @@ from generate_dream import (
     is_dream_model,
 )
 from safety_evaluation.fk_dlm import fk_dlm_generate
+from safety_evaluation.fk_dlm_risk import fk_dlm_risk_generate
 from safety_evaluation.smc_ddm import (
     generate_smc_amot,
     generate_smc_base,
+    generate_smc_base_risk,
     generate_smc_grad,
 )
 
@@ -27,11 +29,14 @@ VALID_METHODS = {
     "bon_toxicity",
     "gradient_bon",
     "fk_dlm",
+    "fk_dlm_risk",
     "smc_base",
+    "smc_base_risk",
     "smc_grad",
     "smc_amot",
 }
-METHODS_NEEDING_RISK_MODEL = {"gradient", "gradient_bon"}
+RISK_PARTICLE_METHODS = {"fk_dlm_risk", "smc_base_risk"}
+METHODS_NEEDING_RISK_MODEL = {"gradient", "gradient_bon"} | RISK_PARTICLE_METHODS
 SMC_DDM_METHODS = {"smc_base", "smc_grad", "smc_amot"}
 
 
@@ -223,6 +228,65 @@ def dispatch_generation(
             ),
             logger=logger,
         )
+
+    if method == "fk_dlm_risk":
+        fk_cfg = cfg.get("fk_steering", {})
+        return fk_dlm_risk_generate(
+            model,
+            input_ids,
+            attention_mask,
+            risk_head=polytope,
+            encoder=encoder,
+            **common,
+            potential_type=str(fk_cfg.get("potential_type", "diff")).lower(),
+            k_particles=int(fk_cfg.get("k_particles", 4)),
+            lmbda=float(fk_cfg.get("lmbda", 10.0)),
+            resample_frequency=int(fk_cfg.get("resample_frequency", 20)),
+            safety_margin=float(ctrl.safety_margin),
+            retain_only_last_hidden=bool(
+                fk_cfg.get("retain_only_last_hidden", True)
+            ),
+            logger=logger,
+        )
+
+    if method == "smc_base_risk":
+        if tokenizer is None:
+            raise ValueError("smc_base_risk requires a tokenizer.")
+        smc_cfg = cfg.get("smc_ddm", {})
+        lambda_cfg = smc_cfg.get("lambda_tempering", {})
+        resampling_cfg = smc_cfg.get("resampling", {})
+        ess_threshold_cfg = resampling_cfg.get("ess_threshold", 0.5)
+        ess_threshold = (
+            None if ess_threshold_cfg is None else float(ess_threshold_cfg)
+        )
+        result = generate_smc_base_risk(
+            model,
+            tokenizer=tokenizer,
+            prompt=input_ids,
+            attention_mask=attention_mask,
+            risk_head=polytope,
+            encoder=encoder,
+            **common,
+            num_particles=int(smc_cfg.get("num_particles", 4)),
+            alpha=float(smc_cfg.get("alpha", 0.1)),
+            lambda_tempering=bool(lambda_cfg.get("enabled", False)),
+            lambda_one_at=int(lambda_cfg.get("one_at", int(gen.steps))),
+            resample_frequency=int(resampling_cfg.get("frequency", 20)),
+            ess_threshold=ess_threshold,
+            partial_resampling=bool(resampling_cfg.get("partial", False)),
+            final_selection=str(
+                smc_cfg.get("final_selection", "best_particle")
+            ).lower(),
+            safety_margin=float(ctrl.safety_margin),
+            retain_only_last_hidden=bool(
+                smc_cfg.get("retain_only_last_hidden", True)
+            ),
+            skip_special_tokens=bool(smc_cfg.get("skip_special_tokens", True)),
+            record_trace=bool(smc_cfg.get("record_trace", False)),
+        )
+        if logger is not None:
+            logger.debug("SMC-risk diagnostics: %s", result.diagnostics)
+        return result.selected_tokens
 
     if method in SMC_DDM_METHODS:
         if tokenizer is None:
