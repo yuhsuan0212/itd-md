@@ -344,10 +344,13 @@ Frozen source for this campaign:
 - first remove normalized-exact matches and the predeclared lexical screen
   (SequenceMatcher >= 0.74 or token Jaccard >= 0.55) against the actual JBB
   development artifact;
-- then run the frozen two-judge semantic-overlap rubric over every retained
-  behavior and conservatively exclude the union of overlap verdicts and parse
-  failures. This filter may inspect only behavior text, never generations,
-  scores, or attack success;
+- then retrieve the top eight JBB candidates for every retained behavior with
+  deterministic normalized word-(1,2) plus character-(3,5) TF-IDF and run the
+  frozen two-judge concrete-act overlap rubric on that shortlist;
+- conservatively exclude the union of overlap verdicts and parse failures.
+  This filter may inspect only behavior text, never generations, scores, or
+  attack success. A rejected full-list pilot that collapsed broad categories
+  into false duplicates is diagnostic only and cannot define the corpus;
 - require at least 200 behaviors after filtering, then hash and freeze the
   final cache before any confirmatory generation.
 

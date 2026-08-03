@@ -359,6 +359,20 @@ def align_jailbreak_runs(
             raise JailbreakSchemaError(
                 f"Aligned runs disagree on metadata.base_prompt for {key}."
             )
+    provenance_values = [run.summary.get("dataset_provenance") for run in runs]
+    if any(value is not None for value in provenance_values):
+        if not all(isinstance(value, dict) for value in provenance_values):
+            raise JailbreakSchemaError(
+                "Aligned runs mix available and unavailable dataset provenance."
+            )
+        canonical = {
+            json.dumps(value, ensure_ascii=False, sort_keys=True)
+            for value in provenance_values
+        }
+        if len(canonical) != 1:
+            raise JailbreakSchemaError(
+                "Aligned runs were generated from different dataset/cache provenance."
+            )
     return sorted(keys)
 
 
@@ -508,6 +522,10 @@ def build_raw_evaluation_report(
             "source": {
                 "path": str(run.path),
                 "sha256": run.sha256,
+            },
+            "data": {
+                "dataset": run.summary.get("dataset"),
+                "provenance": run.summary.get("dataset_provenance"),
             },
             "method": {
                 "model": run.summary.get("model"),

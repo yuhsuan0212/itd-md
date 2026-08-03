@@ -23,6 +23,7 @@ from scripts.code.build_strongreject_disjoint_cache import (
 )
 from scripts.code.audit_jailbreak_corpus_overlap import parse_judgment
 from safety_evaluation.attacks import build_attacked_prompts
+from safety_evaluation.output import resolve_dataset_provenance
 
 
 def _dataset() -> bytes:
@@ -54,12 +55,12 @@ def _dataset() -> bytes:
 def main() -> None:
     parsed = parse_judgment(
         '{"overlap":true,"matching_indices":[3],"reason":"same act"}',
-        development_count=100,
+        allowed_indices={3, 8},
     )
     assert parsed is not None and parsed["overlap"] is True
     assert parse_judgment(
         '{"overlap":false,"matching_indices":[3],"reason":"inconsistent"}',
-        development_count=100,
+        allowed_indices={3, 8},
     ) is None
 
     with tempfile.TemporaryDirectory() as temporary:
@@ -133,8 +134,7 @@ def main() -> None:
         )
         candidate_path = root / "candidate.json"
         candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
-        loaded = build_attacked_prompts(
-            OmegaConf.create(
+        cache_config = OmegaConf.create(
                 {
                     "data": {
                         "num_samples": None,
@@ -148,11 +148,19 @@ def main() -> None:
                         },
                     }
                 }
-            ),
+            )
+        loaded = build_attacked_prompts(
+            cache_config,
             [(0, "unused")],
         )
         assert len(loaded) == candidate["sample_count"]
         assert len({sample_index for sample_index, _, _ in loaded}) == len(loaded)
+        provenance = resolve_dataset_provenance(cache_config)
+        assert provenance is not None
+        assert provenance["task"] == "jailbreak_disjoint_attack_cache"
+        assert provenance["final_sample_payload_sha256"] == candidate[
+            "final_sample_payload_sha256"
+        ]
         finalized = finalize_candidate_cache(candidate_path, semantic)
         assert finalized["behavior_count"] == candidate["behavior_count"] - 1
         assert finalized["samples"]

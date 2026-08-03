@@ -68,6 +68,7 @@ from .prompts import (
 )
 from .output import (
     get_eval_output_dir,
+    resolve_dataset_provenance,
     resolve_dataset_source,
     write_toxicity_results,
 )
@@ -1298,6 +1299,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             }
 
         dataset_source = resolve_dataset_source(cfg)
+        dataset_provenance = resolve_dataset_provenance(cfg)
         generation_config = {
             "steps": int(gen.steps),
             "gen_length": int(gen.gen_length),
@@ -1412,6 +1414,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             model_mode=model_mode,
             control_method=control_method,
             dataset_source=dataset_source,
+            dataset_provenance=dataset_provenance,
             split=str(cfg.data.split),
             generation_config=generation_config,
             control_config=control_config,

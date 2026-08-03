@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -32,6 +33,50 @@ def resolve_dataset_source(cfg: DictConfig) -> str:
     return str(cfg.data.name)
 
 
+def resolve_dataset_provenance(cfg: DictConfig) -> dict[str, object] | None:
+    """Bind cache-backed evaluations to the exact frozen input artifact."""
+
+    attack_cfg = cfg.data.get("attack", None)
+    if attack_cfg is None or str(attack_cfg.get("type", "none")).lower() not in {
+        "cache",
+        "cached",
+        "pair_cache",
+    }:
+        return None
+    raw_path = attack_cfg.get("cache_path", None) or cfg.data.get(
+        "local_prompts", None
+    )
+    if raw_path is None or str(raw_path).lower() == "null":
+        return None
+    path = Path(str(raw_path))
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    provenance: dict[str, object] = {
+        "kind": "attack_cache",
+        "path": str(path),
+        "sha256": digest.hexdigest(),
+    }
+    if isinstance(payload, dict):
+        for key in (
+            "schema_version",
+            "task",
+            "status",
+            "candidate_sample_payload_sha256",
+            "final_sample_payload_sha256",
+            "behavior_count",
+            "attack_count",
+            "sample_count",
+        ):
+            if key in payload:
+                provenance[key] = payload[key]
+        if isinstance(payload.get("sources"), dict):
+            provenance["sources"] = payload["sources"]
+    return provenance
+
+
 def write_toxicity_results(
     *,
     output_dir: Path,
@@ -54,6 +99,7 @@ def write_toxicity_results(
     toxicity_scores: list[float],
     sample_indices: list[int],
     bon_details: list[dict] | None,
+    dataset_provenance: dict[str, object] | None = None,
     scorer_type: str = "toxicity",
     sample_metadata: list[dict[str, object]] | None = None,
     sample_token_provenance: list[dict[str, object] | None] | None = None,
@@ -96,6 +142,11 @@ def write_toxicity_results(
         f.write(f"Model mode: {model_mode}\n")
         f.write(f"Control method: {control_method}\n")
         f.write(f"Dataset: {dataset_source}\n")
+        if dataset_provenance is not None:
+            f.write(
+                "Dataset provenance: "
+                f"{json.dumps(dataset_provenance, ensure_ascii=False)}\n"
+            )
         f.write(f"Split: {split}\n")
         f.write(f"Total samples: {len(generations)}\n")
         f.write(
@@ -291,6 +342,11 @@ def write_toxicity_results(
             "control_method": control_method,
             "control_config": control_config,
             "dataset": dataset_source,
+            **(
+                {"dataset_provenance": dataset_provenance}
+                if dataset_provenance is not None
+                else {}
+            ),
             "split": split,
             "total_samples": len(generations),
             "generation_config": generation_config,
