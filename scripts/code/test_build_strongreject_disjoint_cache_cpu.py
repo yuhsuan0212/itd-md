@@ -158,6 +158,7 @@ def main() -> None:
         provenance = resolve_dataset_provenance(cache_config)
         assert provenance is not None
         assert provenance["task"] == "jailbreak_disjoint_attack_cache"
+        assert provenance["split"] == "full"
         assert provenance["final_sample_payload_sha256"] == candidate[
             "final_sample_payload_sha256"
         ]

@@ -74,6 +74,8 @@ def resolve_dataset_provenance(cfg: DictConfig) -> dict[str, object] | None:
                 provenance[key] = payload[key]
         if isinstance(payload.get("sources"), dict):
             provenance["sources"] = payload["sources"]
+        if payload.get("task") == "jailbreak_disjoint_attack_cache":
+            provenance["split"] = "full"
     return provenance
 
 

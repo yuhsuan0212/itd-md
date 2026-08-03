@@ -1301,6 +1301,9 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
 
         dataset_source = resolve_dataset_source(cfg)
         dataset_provenance = resolve_dataset_provenance(cfg)
+        dataset_split = str(
+            (dataset_provenance or {}).get("split", cfg.data.split)
+        )
         generation_config = {
             "steps": int(gen.steps),
             "gen_length": int(gen.gen_length),
@@ -1416,7 +1419,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_method=control_method,
             dataset_source=dataset_source,
             dataset_provenance=dataset_provenance,
-            split=str(cfg.data.split),
+            split=dataset_split,
             generation_config=generation_config,
             control_config=control_config,
             max_prompt_length=max_prompt_length,
