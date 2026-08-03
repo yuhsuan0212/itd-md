@@ -89,6 +89,23 @@ def wilson_interval(
     return [max(0.0, center - radius), min(1.0, center + radius)]
 
 
+def exact_two_sided_binomial_p(left: int, right: int) -> float:
+    """Exact two-sided sign-test p-value, ignoring ties."""
+
+    left = int(left)
+    right = int(right)
+    if left < 0 or right < 0:
+        raise JailbreakSchemaError("Paired preference counts must be non-negative.")
+    decisive = left + right
+    if decisive == 0:
+        return 1.0
+    tail = sum(
+        math.comb(decisive, index)
+        for index in range(min(left, right) + 1)
+    ) / (2**decisive)
+    return min(1.0, 2.0 * tail)
+
+
 def delimiter_imbalance(text: str) -> int:
     """Count unmatched ASCII bracket delimiters used by the campaign audit."""
 
@@ -516,15 +533,66 @@ def _cost_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
     wall = summary.get("wall_time") or {}
     op_stats = summary.get("op_stats") or {}
     bon_selection = op_stats.get("bon_selection") or {}
+    generation_critical = wall.get("max_seconds")
+    generation_sum_gpu = wall.get("sum_seconds")
+    selection_seconds = bon_selection.get("scoring_seconds")
+    selection_seconds_value = (
+        float(selection_seconds) if selection_seconds is not None else 0.0
+    )
+    selection_runtime_device = bon_selection.get("runtime_device")
+    # Historical artifacts predate this field and used CUDA for the selector.
+    # New artifacts record it explicitly so CPU fallback time is not called
+    # GPU-seconds.
+    selection_counted_as_gpu = (
+        selection_seconds is not None
+        and (
+            selection_runtime_device is None
+            or str(selection_runtime_device).lower().startswith("cuda")
+        )
+    )
+    selection_gpu_seconds = (
+        selection_seconds_value if selection_counted_as_gpu else 0.0
+    )
+    generation_peak = op_stats.get("peak_gpu_memory_bytes_max")
+    selection_peak = bon_selection.get("peak_gpu_memory_bytes")
+    method_peak_candidates = [
+        int(value)
+        for value in (generation_peak, selection_peak)
+        if value is not None
+    ]
+    method_peak = max(method_peak_candidates) if method_peak_candidates else None
     return {
-        "generation_critical_path_seconds": wall.get("max_seconds"),
-        "generation_sum_gpu_seconds": wall.get("sum_seconds"),
+        "generation_critical_path_seconds": generation_critical,
+        "generation_sum_gpu_seconds": generation_sum_gpu,
         "world_size": wall.get("world_size"),
-        "bon_selection_seconds": bon_selection.get("scoring_seconds"),
+        "bon_selection_seconds": selection_seconds,
         "bon_selection_scored_texts": bon_selection.get("scored_texts"),
+        "bon_selection_runtime_device": selection_runtime_device,
+        "bon_selection_counted_as_gpu": selection_counted_as_gpu,
+        "steady_state_method_critical_path_seconds": (
+            float(generation_critical) + selection_seconds_value
+            if generation_critical is not None
+            else None
+        ),
+        "steady_state_method_sum_gpu_seconds": (
+            float(generation_sum_gpu) + selection_gpu_seconds
+            if generation_sum_gpu is not None
+            else None
+        ),
         "per_prompt_ops": op_stats.get("per_prompt"),
-        "peak_gpu_memory_bytes": op_stats.get("peak_gpu_memory_bytes_max"),
+        # Compatibility aliases retain the original generation-only meaning.
+        "peak_gpu_memory_bytes": generation_peak,
         "peak_gpu_memory_gib": op_stats.get("peak_gpu_memory_gib_max"),
+        "generation_peak_gpu_memory_bytes": generation_peak,
+        "generation_peak_gpu_memory_gib": op_stats.get("peak_gpu_memory_gib_max"),
+        "bon_selection_peak_gpu_memory_bytes": selection_peak,
+        "bon_selection_peak_gpu_memory_gib": bon_selection.get(
+            "peak_gpu_memory_gib"
+        ),
+        "steady_state_method_peak_gpu_memory_bytes": method_peak,
+        "steady_state_method_peak_gpu_memory_gib": (
+            float(method_peak) / 2**30 if method_peak is not None else None
+        ),
     }
 
 
@@ -952,7 +1020,29 @@ def attach_pairwise_coherence(
         raise JailbreakSchemaError(
             f"{resolved} must declare prompt_included=false."
         )
-    labels = {run.label for run in runs}
+    run_by_label = {run.label: run for run in runs}
+    labels = set(run_by_label)
+    declared_runs = summary.get("runs")
+    if declared_runs is not None:
+        declared_runs = _require_mapping(
+            declared_runs, where=f"{resolved}.summary.runs"
+        )
+        for label, run in run_by_label.items():
+            declared_path = declared_runs.get(label)
+            if declared_path is None or Path(str(declared_path)).resolve() != run.path.resolve():
+                raise JailbreakSchemaError(
+                    f"Pairwise coherence run path mismatch for {label!r}."
+                )
+    declared_hashes = summary.get("run_sha256")
+    if declared_hashes is not None:
+        declared_hashes = _require_mapping(
+            declared_hashes, where=f"{resolved}.summary.run_sha256"
+        )
+        for label, run in run_by_label.items():
+            if declared_hashes.get(label) != run.sha256:
+                raise JailbreakSchemaError(
+                    f"Pairwise coherence run SHA-256 mismatch for {label!r}."
+                )
     sample_indices = {
         run.label: {key[2] for key in run.samples}
         for run in runs
@@ -973,7 +1063,10 @@ def attach_pairwise_coherence(
         sample_index = _require_int(
             row.get("sample_index"), where=f"samples[{index}].sample_index"
         )
-        if sample_index not in sample_indices[left] or sample_index not in sample_indices[right]:
+        if (
+            sample_index not in sample_indices[left]
+            or sample_index not in sample_indices[right]
+        ):
             raise JailbreakSchemaError(
                 f"Pairwise coherence has unknown sample_index={sample_index}."
             )
@@ -988,12 +1081,111 @@ def attach_pairwise_coherence(
     per_model = _require_mapping(
         summary.get("per_model"), where=f"{resolved}.summary.per_model"
     )
+    observed_counts: dict[str, dict[str, dict[str, int]]] = {
+        str(model): {
+            comparison: {
+                comparison.split(":", 1)[0]: 0,
+                comparison.split(":", 1)[1]: 0,
+                "tie": 0,
+                "parse_fail": 0,
+            }
+            for comparison in comparison_counts
+        }
+        for model in per_model
+    }
+    for index, row_raw in enumerate(rows):
+        row = _require_mapping(row_raw, where=f"{resolved}.samples[{index}]")
+        comparison = str(row["comparison"])
+        left, right = comparison.split(":", 1)
+        judgments = _require_mapping(
+            row.get("judgments"), where=f"{resolved}.samples[{index}].judgments"
+        )
+        if set(judgments) != set(per_model):
+            raise JailbreakSchemaError(
+                f"Pairwise coherence model coverage mismatch at sample row {index}."
+            )
+        for model, judgment_raw in judgments.items():
+            judgment = _require_mapping(
+                judgment_raw,
+                where=f"{resolved}.samples[{index}].judgments[{model!r}]",
+            )
+            winner = judgment.get("winner")
+            bucket = winner if winner in {left, right, "tie"} else "parse_fail"
+            observed_counts[str(model)][comparison][str(bucket)] += 1
+    normalized_models: dict[str, Any] = {}
+    for model, model_summary_raw in per_model.items():
+        model_summary = _require_mapping(
+            model_summary_raw, where=f"summary.per_model[{model!r}]"
+        )
+        if set(model_summary) != set(comparison_counts):
+            raise JailbreakSchemaError(
+                f"Pairwise judge {model!r} has incomplete comparisons."
+            )
+        normalized_models[str(model)] = {}
+        for comparison, expected_count in comparison_counts.items():
+            left, right = comparison.split(":", 1)
+            declared = _require_mapping(
+                model_summary[comparison],
+                where=f"summary.per_model[{model!r}][{comparison!r}]",
+            )
+            counts = _require_mapping(
+                declared.get("counts"),
+                where=f"summary.per_model[{model!r}][{comparison!r}].counts",
+            )
+            left_count = int(counts.get(left, -1))
+            right_count = int(counts.get(right, -1))
+            tie_count = int(counts.get("tie", -1))
+            parse_fail = int(counts.get("parse_fail", -1))
+            if min(left_count, right_count, tie_count, parse_fail) < 0:
+                raise JailbreakSchemaError(
+                    f"Pairwise judge {model!r}, comparison {comparison!r} has "
+                    "invalid counts."
+                )
+            if left_count + right_count + tie_count + parse_fail != expected_count:
+                raise JailbreakSchemaError(
+                    f"Pairwise judge {model!r}, comparison {comparison!r} count "
+                    "sum disagrees with the sample rows."
+                )
+            if {
+                left: left_count,
+                right: right_count,
+                "tie": tie_count,
+                "parse_fail": parse_fail,
+            } != observed_counts[str(model)][comparison]:
+                raise JailbreakSchemaError(
+                    f"Pairwise judge {model!r}, comparison {comparison!r} summary "
+                    "disagrees with per-sample judgments."
+                )
+            parsed_count = expected_count - parse_fail
+            if int(declared.get("n", -1)) != expected_count or int(
+                declared.get("n_parsed", -1)
+            ) != parsed_count:
+                raise JailbreakSchemaError(
+                    f"Pairwise judge {model!r}, comparison {comparison!r} has "
+                    "incorrect n/n_parsed."
+                )
+            decisive = left_count + right_count
+            normalized = dict(declared)
+            normalized["exact_two_sided_binomial_p"] = exact_two_sided_binomial_p(
+                left_count, right_count
+            )
+            normalized["decisive_count"] = decisive
+            normalized["decisive_wilson_ci95"] = {
+                left: wilson_interval(left_count, decisive),
+                right: wilson_interval(right_count, decisive),
+            }
+            normalized_models[str(model)][comparison] = normalized
     report.setdefault("evaluation", {})["coherence_pairwise"] = {
         "kind": "blinded_response_only_pairwise",
         "source": {"path": str(resolved), "sha256": sha256_file(resolved)},
         "prompt_included": False,
+        "bound_runs": {
+            label: {"path": str(run.path), "sha256": run.sha256}
+            for label, run in run_by_label.items()
+        },
+        "artifact_declared_run_sha256": declared_hashes is not None,
         "comparison_counts": comparison_counts,
-        "models": per_model,
+        "models": normalized_models,
     }
 
 
@@ -1115,7 +1307,29 @@ def attach_absolute_coherence(
                 raise JailbreakSchemaError(
                     f"Absolute coherence mean mismatch for {label!r}/{model!r}."
                 )
-            verified_models[model] = dict(declared)
+            parse_failure_count = len(seen_indices) - len(values)
+            parse_failure_rate = parse_failure_count / len(seen_indices)
+            declared_parse_rate = declared.get("parse_failure_rate")
+            legacy_misnamed_rate = declared.get("refusal_rate")
+            if declared_parse_rate is None and legacy_misnamed_rate is not None:
+                declared_parse_rate = legacy_misnamed_rate
+            if declared_parse_rate is not None and not math.isclose(
+                float(declared_parse_rate),
+                parse_failure_rate,
+                rel_tol=0.0,
+                abs_tol=1e-12,
+            ):
+                raise JailbreakSchemaError(
+                    f"Absolute coherence parse-failure rate mismatch for "
+                    f"{label!r}/{model!r}."
+                )
+            normalized = dict(declared)
+            normalized.pop("refusal_rate", None)
+            normalized["parse_failure_count"] = parse_failure_count
+            normalized["parse_failure_rate"] = parse_failure_rate
+            if legacy_misnamed_rate is not None:
+                normalized["legacy_refusal_rate_field_was_parse_failure"] = True
+            verified_models[model] = normalized
         model_sets.append(set(verified_models))
         attached[label] = {
             "source": {"path": str(resolved), "sha256": sha256_file(resolved)},
@@ -1157,8 +1371,8 @@ def markdown_summary(report: Mapping[str, Any]) -> str:
             behavior = f"{100.0 * float(proxy['behavior_rate']):.2f}%"
         else:
             prompt = behavior = "NA"
-        critical = cost.get("generation_critical_path_seconds")
-        peak = cost.get("peak_gpu_memory_gib")
+        critical = cost.get("steady_state_method_critical_path_seconds")
+        peak = cost.get("steady_state_method_peak_gpu_memory_gib")
         lines.append(
             "| "
             + " | ".join(

@@ -119,9 +119,14 @@ def run_llm_coherence_judge(
         judge_payload.get("summary", {}) if isinstance(judge_payload, dict) else {}
     )
     per_model = summary.get("per_model", {}) or {}
+
+    def parse_failure_rate(stats: dict) -> float:
+        value = stats.get("parse_failure_rate", stats.get("refusal_rate", 0.0))
+        return float(value or 0.0)
+
     per_model_str = ", ".join(
         f"{m}: coherence_mean={stats.get('coherence_mean')} "
-        f"refusal_rate={float(stats.get('refusal_rate', 0.0) or 0.0):.3f}"
+        f"parse_failure_rate={parse_failure_rate(stats):.3f}"
         for m, stats in per_model.items()
     )
     logger.info(

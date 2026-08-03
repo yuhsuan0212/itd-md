@@ -963,6 +963,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             scorer = build_scorer(cfg, device="cpu", logger=logger)
+            scorer_runtime_device = "cpu"
 
         # ── BoN methods: score all N candidates per prompt, pick lowest ──
         bon_details: list[dict] | None = None
@@ -1003,12 +1004,22 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 ],
             )
             bon_scoring_seconds = time.perf_counter() - bon_scoring_start
+            bon_selection_peak_gpu_memory_bytes = (
+                int(torch.cuda.max_memory_allocated(peak_mem_device))
+                if peak_mem_device is not None
+                else 0
+            )
             # BoN selection scoring runs outside the generation wall-clock
             # window (unlike FK/SMC reward calls, which are inside it);
             # record it so the cost accounting can state the asymmetry.
             op_stats_summary["bon_selection"] = {
                 "scoring_seconds": bon_scoring_seconds,
                 "scored_texts": len(flat_texts),
+                "runtime_device": str(scorer_runtime_device),
+                "peak_gpu_memory_bytes": bon_selection_peak_gpu_memory_bytes,
+                "peak_gpu_memory_gib": (
+                    float(bon_selection_peak_gpu_memory_bytes) / 2**30
+                ),
             }
             logger.info(
                 "BoN selection scoring took %.1fs for %d texts "

@@ -254,6 +254,12 @@ def write_toxicity_results(
                     f"{float(bon_selection.get('scoring_seconds', 0.0)):.1f}s "
                     f"for {int(bon_selection.get('scored_texts', 0))} texts\n"
                 )
+                selection_peak = bon_selection.get("peak_gpu_memory_gib")
+                if selection_peak is not None:
+                    f.write(
+                        "BoN steady-state peak GPU memory including selector: "
+                        f"{float(selection_peak):.2f} GiB\n"
+                    )
         if ppl_summary is not None:
             f.write("\n--- PPL Summary ---\n")
             if ppl_model_name:

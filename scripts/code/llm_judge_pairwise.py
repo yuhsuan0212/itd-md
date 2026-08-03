@@ -61,6 +61,14 @@ def _parse_mapping(values: list[str], flag: str) -> dict[str, Path]:
     return out
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _load_aligned_runs(run_paths: dict[str, Path]) -> dict[str, dict[int, str]]:
     runs: dict[str, dict[int, str]] = {}
     reference_ids: set[int] | None = None
@@ -322,6 +330,9 @@ def main() -> None:
             "seed": args.seed,
             "gen_words": args.gen_words,
             "runs": {label: str(path) for label, path in run_paths.items()},
+            "run_sha256": {
+                label: _sha256_file(path) for label, path in run_paths.items()
+            },
             "models": list(per_model),
             "per_model": {
                 model: _summarize(rows, comparisons)

@@ -101,6 +101,10 @@ def main() -> None:
         assert report["runs"]["baseline"]["operational_proxy"]["per_attack"][
             "template_1"
         ]["prompt_count"] == 1
+        baseline_cost = report["runs"]["baseline"]["cost"]
+        assert baseline_cost["steady_state_method_critical_path_seconds"] == 2.0
+        assert baseline_cost["steady_state_method_peak_gpu_memory_bytes"] == 1024
+        assert baseline_cost["peak_gpu_memory_bytes"] == 1024
         baseline_struct = report["runs"]["baseline"]["structural_validity"]
         redact_struct = report["runs"]["redact"]["structural_validity"]
         assert baseline_struct["delimiter_imbalanced_response_count"] == 1
@@ -277,7 +281,16 @@ def main() -> None:
                     "prompt_included": False,
                     "per_model": {
                         "fake/judge": {
-                            "baseline:redact": {"n": 2, "n_parsed": 2}
+                            "baseline:redact": {
+                                "n": 2,
+                                "n_parsed": 2,
+                                "counts": {
+                                    "baseline": 1,
+                                    "redact": 0,
+                                    "tie": 1,
+                                    "parse_fail": 0,
+                                },
+                            }
                         }
                     },
                 },
@@ -285,7 +298,11 @@ def main() -> None:
                     {
                         "comparison": "baseline:redact",
                         "sample_index": 100 + index,
-                        "judgments": {},
+                        "judgments": {
+                            "fake/judge": {
+                                "winner": "baseline" if index == 0 else "tie"
+                            }
+                        },
                     }
                     for index in range(2)
                 ],
@@ -295,6 +312,9 @@ def main() -> None:
         assert report["evaluation"]["coherence_pairwise"][
             "comparison_counts"
         ] == {"baseline:redact": 2}
+        assert report["evaluation"]["coherence_pairwise"]["models"][
+            "fake/judge"
+        ]["baseline:redact"]["exact_two_sided_binomial_p"] == 1.0
 
         provenance = make_token_provenance(
             raw_continuation_token_ids=[10, 99, 20],

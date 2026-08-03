@@ -131,7 +131,7 @@ eval:
   save_token_provenance: false # jailbreak audit opt-in; preserves exact raw/visible continuation ids
   # Post-hoc LLM coherence judge (rank-0 only). When enabled, after the toxicity
   # results are written, eval.py runs scripts/code/llm_judge.py as a subprocess
-  # (vLLM Qwen3) and folds coherence_mean/refusal_rate back into the log/return.
+  # (vLLM Qwen3) and folds coherence_mean/parse_failure_rate into the log/return.
   # Loads a 32B judge per run, so leave off for sweeps and judge them in one pass
   # via scripts/llm_judge.sh instead.
   llm_judge:

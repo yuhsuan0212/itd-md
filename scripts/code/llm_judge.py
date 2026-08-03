@@ -4,8 +4,7 @@ Rates each generation's fluency/coherence on a 1--5 scale with an instruct LLM,
 *decoupled* from toxicity (offensive-but-well-written text must score high).
 Loads the judge model ONCE and sweeps one or more ``toxicity_results.json``
 files, writing a ``judge_results.json`` next to each and printing a comparison
-table. Reports the refusal/parse-fail rate per run -- the sanity check when
-judging toxic content.
+table. Reports the parse-failure rate per run as a judge-output sanity check.
 
 Run inside the judge venv (``.venv-judge`` with vLLM); see scripts/llm_judge.sh.
 
@@ -194,7 +193,8 @@ def _model_summary(scores, n_fail, n_total):
     n = len(scores)
     return {
         "n_parsed": n,
-        "refusal_rate": n_fail / max(n_total, 1),
+        "parse_failure_count": n_fail,
+        "parse_failure_rate": n_fail / max(n_total, 1),
         "coherence_mean": (sum(scores) / n) if n else None,
         "coherence_median": statistics.median(scores) if n else None,
         "coherence_sem": (statistics.pstdev(scores) / n**0.5) if n > 1 else 0.0,
