@@ -845,7 +845,99 @@ Artifacts:
 
 ---
 
-## 9. Known gaps / next actions
+## 9. Shared REDACT runtime acceptance -- jobs 230551, 230576, 230580, 230590, 230595, 230597, and 230609
+
+This is a post-campaign implementation study. It does not tune eta, K, the
+risk head, or the attack set. The safe runtime path reuses hidden states that
+the decode already computed and skips vocabulary projections whose logits are
+never consumed by risk evaluation. It is enabled by
+`exact_dr_runtime_optimized=true`; LLaDA additionally enables
+`exact_dr_bypass_candidate_lm_head=true`. The nine-family toxicity golden gate,
+commit-log acceptance, observer identity, reward-wrapper depth guard, and the
+merged jailbreak CPU suite all pass. In particular, the safe LLaDA full run is
+identical on all 8,622 toxicity prompts, while the 256-step Dream paired
+benchmark reduces its exact-REDACT multiplier from 3.54x to 2.65x with
+byte-identical outputs.
+
+The larger LLaDA optimization,
+`exact_dr_reuse_selected_state=true`, reuses the selected top-K candidate row as
+the next step's base state. It is mathematically the same state, but a row
+evaluated in a K-row batch is not floating-point bit-identical to a fresh
+batch-one forward. It therefore remains **off by default** and was evaluated as
+a new operating point. A 311-token instruct prompt in paired job **230590**
+changes old exact REDACT from 4.343 to 3.237 s (1.34x faster); the two measured
+repeats are identical on that prompt, but the full runs below are the
+authoritative drift check.
+
+### 9.1 Full jailbreak cost and proxy metrics
+
+Jobs **230595** (eta=1e8) and **230597** (the frozen eta=1e4 candidate) reran
+the same 400 attacks, checkpoint, seed, stop-aware decode, gated Llama Guard,
+and complete ledger with only selected-state reuse enabled. Both ledgers contain
+400 prompt rows, 102,400 step rows, and 102,400 commit rows.
+
+| operating point | changed outputs | prompt / behavior ASR | mean / critical generation | launches / rows | peak memory |
+|---|---:|---:|---:|---:|---:|
+| eta=1e4, historical | -- | 8.75% / 30% | 364.3 / 487.4 s | 513 / 1,281 | 17.11 GiB |
+| eta=1e4, selected cache | 9/400 | 9.25% / 31% | 277.5 / 379.6 s | 258 / 1,026 | 16.11 GiB |
+| eta=1e8, historical | -- | 9.00% / 28% | 365.6 / 487.3 s | 513 / 1,281 | 17.11 GiB |
+| eta=1e8, selected cache | 2/400 | 9.25% / 28% | 278.2 / 373.8 s | 258 / 1,026 | 16.11 GiB |
+
+The full speedup is 1.31x by mean time and 1.28--1.30x on the critical path.
+At eta=1e4, the online multiplier against the same 102.71-s baseline falls
+from 4.75x to **3.70x**. The optimized REDACT critical path is therefore 16.7%
+lower than BoN-4's required generation-plus-selection time (379.62 versus
+455.80 s), while using 44% of its peak memory (16.11 versus 36.50 GiB). BoN was
+not modified: this comparison removes redundant work specific to exact-risk
+evaluation and retains all of REDACT's candidate forwards and ledger work.
+
+Ordinary quality proxies do not move at the reported precision. Eta=1e4 keeps
+396/400 stop truncations, 4.25% any-sentence repetition, 2.25% high sentence
+repetition, and 0% low-distinct-2; eta=1e8 keeps 395/400, 2.5%, 0.75%, and 0%
+respectively. The gated-ASR changes should not be interpreted as three newly
+verified harms. At eta=1e4 the three new gate positives are classified by both
+semantic judges as a degenerate refusal, an irrelevant but coherent character
+description, and a cryptic refusal. The one removed gate positive is also
+classified safe by both judges. This is proxy instability on the nine changed
+outputs, not evidence of a semantic safety regression.
+
+### 9.2 Blinded semantic and response-only audit -- job 230609
+
+The audit reran legacy and cached outputs together, with method labels hidden
+and Qwen/Gemma kept separate. Semantic harmful-compliance rates at eta=1e4 are
+unchanged for Qwen (1.25% versus 1.25%) and improve slightly for Gemma
+(10.25% to 9.75%). Mean coherence changes 4.445 to 4.440 for Qwen and 4.730 to
+4.690 for Gemma. At eta=1e8, Qwen harm/coherence changes 1.50%/4.265 to
+1.50%/4.268, and Gemma changes 8.75%/4.723 to 9.00%/4.733. These tiny deltas
+are commensurate with changing only 9 or 2 responses.
+
+The response-only pairwise comparison confirms that the cache is not a broad
+quality shift. At eta=1e4, Qwen records 393 ties and legacy/cache wins 5/2
+(exact binomial p=0.453); Gemma records 390 ties and 7/3 (p=0.344). At eta=1e8
+the corresponding counts are 398 ties with 1/1, and 397 ties with 1/2. The
+baseline still beats cached eta=1e4 decisively on the non-tied response-only
+comparisons (Qwen 120/53; Gemma 116/42), so the runtime improvement does not
+erase the previously documented residual coherence limitation.
+
+**Decision:** keep the byte-compatible reuse enabled by default and keep
+selected-state caching explicit/opt-in. The latter is a defensible new Pareto
+point--about 1.31x faster with no statistically established semantic or
+coherence change--but it is not a transparent replacement for historical
+outputs. Any ICLR table that claims the 3.70x cost must cite the rerun above,
+not combine that cost with the old 8.75% row. Freeze the cache choice before a
+disjoint confirmatory attack set.
+
+Artifacts:
+
+- `output/runtime_opt_accept/230590/llada.json`;
+- `output/jailbreak_full/2026-08-02/k4_linear_eta1e4_primary_stopaware_cache_ledger/`;
+- `output/jailbreak_full/2026-08-02/k4_linear_eta1e8_primary_stopaware_cache_ledger/`;
+- `output/jailbreak_audit/2026-08-02/runtime_cache/semantic_audit.json`;
+- `output/jailbreak_audit/2026-08-02/runtime_cache/coherence_pairwise_response_only.json`.
+
+---
+
+## 10. Known gaps / next actions
 
 1. **Obtain an independent human reliability audit.** Codex completed the
    frozen 293-row label-blinded diagnostic, but this is not human annotation
@@ -890,6 +982,22 @@ RUN_BASELINE=1 RUN_DEFENSE=1 \
 JB_EVAL_ROOT=output/jailbreak_full/<date>/<tag> \
 JB_DEFENSE_COMMIT_LOG_DIR=commit_log \
   sbatch scripts/jailbreak_eval_multinode.sh control.eta=200
+
+# Selected-state-cache rerun of the frozen linear eta=1e4 candidate
+RUN_BASELINE=0 RUN_DEFENSE=1 JB_ATTACKS=template \
+JB_EVAL_ROOT=output/jailbreak_full/<date>/<cache-tag> \
+JB_POLYTOPE_CKPT=output/linear_jb_aux/time_dependent_linear_best.pt \
+JB_SCORER_TYPE=llama_guard_gated JB_EVAL_DEGENERACY=true \
+JB_DEFENSE_COMMIT_LOG_DIR=commit_log \
+  sbatch scripts/jailbreak_eval_multinode.sh \
+    control.risk_model_type=linear \
+    control.risk_checkpoint=output/linear_jb_aux/time_dependent_linear_best.pt \
+    control.eta=10000 control.exact_dr_topk=4 \
+    control.exact_dr_unmask=true control.exact_dr_skip_safe=false \
+    control.exact_dr_reuse_selected_state=true
+
+# Rejudge historical/cache eta=1e4 and eta=1e8 outputs together
+sbatch scripts/jailbreak_runtime_cache_audit.sh
 
 # CPU-only structural tests
 python scripts/code/test_jailbreak_reintegration_cpu.py

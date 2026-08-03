@@ -290,6 +290,42 @@ supp/main_exp sentence "the LLaDA-vocabulary rescore does not transfer" should
 be reworded (what does not transfer is only decode-time token-id reward use,
 e.g. SMC-Grad's differentiable path).
 
+## Post-campaign runtime acceptance (2026-08-02--03)
+
+This is an implementation migration, not part of the pre-registered head
+campaign. The compatibility-preserving runtime now retains only the final
+LLaDA hidden state, bypasses the unused candidate-row vocabulary projection,
+and, on Dream, reuses the native decode hidden state and bypasses candidate
+vocabulary logits. These paths are enabled by
+`control.exact_dr_runtime_optimized=true`; the nine-family golden gate and the
+commit-ledger acceptance suite pass against their existing references.
+
+Full LLaDA job **230576** reran the deployed linear K=4, eta=1e8 row over all
+8,622 prompts with the selected-state cache disabled. It is exactly compatible:
+**0/8,622 generations differ**, and every toxicity, PPL, and degeneracy value
+is identical. Mean/critical-path generation time changes from
+1,892.1/1,942.0 s to 1,847.2/1,884.4 s across ranks, changing the registered
+4.6209-s/prompt cost multiple from **3.04x to 2.97x**. Backbone accounting
+remains 511 launches and 1,276 rows per prompt; the gain comes from work removed
+inside those forwards. Peak memory is unchanged within run noise
+(16.85 versus 16.86 GiB).
+
+The more aggressive LLaDA selected-state cache is exposed separately as
+`control.exact_dr_reuse_selected_state=true` and remains off by default. Full
+job **230551** reduces mean/critical-path time to 1,312.3/1,337.1 s
+(**2.11x** the same baseline), 257 launches, and 1,022 rows. It changes
+16/8,622 generations (0.186%): two toxicity-threshold flips cancel, leaving
+500/8,622 toxic exactly as before; PPL median changes 3.571 to 3.573 and the
+degeneracy means move by at most 0.00026. This is a newly evaluated operating
+point, not a byte-transparent replacement for the registered rows.
+
+Dream paired production-shape job **230580** gives the larger safe-path win:
+for 256 steps, the old exact runtime takes 16.227 s versus 12.136 s after reuse,
+while the paired baseline takes 4.580 s. Thus the measured multiplier falls
+from 3.54x to 2.65x with byte-identical outputs in both repeats. This is a
+paired runtime benchmark, not a replacement for the full 8,622-prompt Dream
+table until that table's timing is rerun.
+
 ## Registered deviations & open items
 
 1. bon_n3/n4 (Tier 1.3) and Dream finite-eta pair + Dream skip_safe (Tier 2)

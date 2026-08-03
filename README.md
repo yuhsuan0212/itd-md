@@ -197,3 +197,8 @@ that reuses the chosen candidate state as the next base state. It substantially
 reduces backbone work, but changes floating-point batching and can therefore
 change later token decisions. It is intentionally off by default and requires a
 fresh end-to-end result run whenever enabled.
+
+The full jailbreak cache acceptance and safety/coherence audit are recorded in
+`jailbreak_exp.md` Section 9. After producing aligned legacy/cache result files,
+`scripts/jailbreak_runtime_cache_audit.sh` reruns the blinded semantic and
+response-only pairwise checks used by that acceptance.
