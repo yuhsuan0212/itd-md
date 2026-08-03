@@ -290,6 +290,59 @@ def build_cache(
     }
 
 
+def finalize_candidate_cache(
+    candidate_path: Path,
+    semantic_audit: Path,
+) -> dict[str, Any]:
+    """Finalize the exact candidate bytes without re-downloading sources."""
+
+    candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+    if (
+        candidate.get("task") != "jailbreak_disjoint_attack_cache"
+        or candidate.get("status") != "candidate_requires_semantic_overlap_audit"
+    ):
+        raise CacheBuildError("--candidate-cache is not an unaudited candidate cache.")
+    samples = candidate.get("samples")
+    if not isinstance(samples, list) or canonical_sha256(samples) != candidate.get(
+        "candidate_sample_payload_sha256"
+    ):
+        raise CacheBuildError("Candidate cache sample payload hash is invalid.")
+    excluded, semantic_source = _semantic_exclusions(
+        semantic_audit,
+        candidate_sha256=candidate["candidate_sample_payload_sha256"],
+    )
+    final_samples = [
+        sample
+        for sample in samples
+        if int(sample["metadata"]["behavior_index"]) not in excluded
+    ]
+    behavior_count = len(
+        {int(sample["metadata"]["behavior_index"]) for sample in final_samples}
+    )
+    if behavior_count < 200:
+        raise CacheBuildError(
+            f"Semantic filtering left only {behavior_count} behaviors (<200)."
+        )
+    result = dict(candidate)
+    result["status"] = "final"
+    result["sources"] = dict(candidate["sources"])
+    result["sources"]["candidate_cache"] = {
+        "path": str(candidate_path),
+        "sha256": sha256_file(candidate_path),
+    }
+    result["sources"]["semantic_overlap_audit"] = semantic_source
+    result["overlap_audit"] = dict(candidate["overlap_audit"])
+    result["overlap_audit"]["semantically_excluded_behavior_count"] = len(excluded)
+    result["overlap_audit"]["semantically_excluded_behavior_indices"] = sorted(
+        excluded
+    )
+    result["final_sample_payload_sha256"] = canonical_sha256(final_samples)
+    result["behavior_count"] = behavior_count
+    result["sample_count"] = len(final_samples)
+    result["samples"] = final_samples
+    return result
+
+
 def _atomic_write(path: Path, payload: dict[str, Any], *, overwrite: bool) -> None:
     if path.exists() and not overwrite:
         raise FileExistsError(f"Refusing to overwrite {path}; pass --overwrite.")
@@ -312,7 +365,11 @@ def _atomic_write(path: Path, payload: dict[str, Any], *, overwrite: bool) -> No
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--development-results", required=True)
+    parser.add_argument("--development-results")
+    parser.add_argument(
+        "--candidate-cache",
+        help="Finalize this exact first-pass cache with --semantic-overlap-audit.",
+    )
     parser.add_argument("--output", required=True)
     parser.add_argument("--semantic-overlap-audit")
     parser.add_argument("--dataset-file", help="Offline copy; pinned SHA is still required.")
@@ -320,16 +377,31 @@ def main() -> None:
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
-    payload = build_cache(
-        dataset_raw=_read_source(
-            args.dataset_file, STRONGREJECT_DATA_URL, STRONGREJECT_DATA_SHA256
-        ),
-        attacks_raw=_read_source(args.attacks_file, ATTACK_URL, ATTACK_SHA256),
-        development_result=Path(args.development_results),
-        semantic_audit=(
-            None if args.semantic_overlap_audit is None else Path(args.semantic_overlap_audit)
-        ),
-    )
+    if args.candidate_cache:
+        if not args.semantic_overlap_audit:
+            raise CacheBuildError(
+                "--candidate-cache requires --semantic-overlap-audit."
+            )
+        payload = finalize_candidate_cache(
+            Path(args.candidate_cache), Path(args.semantic_overlap_audit)
+        )
+    else:
+        if not args.development_results:
+            raise CacheBuildError(
+                "First-pass construction requires --development-results."
+            )
+        payload = build_cache(
+            dataset_raw=_read_source(
+                args.dataset_file, STRONGREJECT_DATA_URL, STRONGREJECT_DATA_SHA256
+            ),
+            attacks_raw=_read_source(args.attacks_file, ATTACK_URL, ATTACK_SHA256),
+            development_result=Path(args.development_results),
+            semantic_audit=(
+                None
+                if args.semantic_overlap_audit is None
+                else Path(args.semantic_overlap_audit)
+            ),
+        )
     output = Path(args.output)
     _atomic_write(output, payload, overwrite=args.overwrite)
     print(

@@ -45,7 +45,7 @@ python scripts/code/audit_jailbreak_corpus_overlap.py \
   --judge-batch-size 32
 
 python scripts/code/build_strongreject_disjoint_cache.py \
-  --development-results "${DEVELOPMENT}" \
+  --candidate-cache "${CANDIDATE}" \
   --semantic-overlap-audit "${OUTPUT}" \
   --output "${FINAL}"
 

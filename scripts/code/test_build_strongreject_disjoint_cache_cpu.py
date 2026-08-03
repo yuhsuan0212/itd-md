@@ -15,7 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.code.build_strongreject_disjoint_cache import build_cache
+from scripts.code.build_strongreject_disjoint_cache import (
+    build_cache,
+    finalize_candidate_cache,
+)
 from scripts.code.audit_jailbreak_corpus_overlap import parse_judgment
 
 
@@ -125,6 +128,12 @@ def main() -> None:
             ),
             encoding="utf-8",
         )
+        candidate_path = root / "candidate.json"
+        candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+        finalized = finalize_candidate_cache(candidate_path, semantic)
+        assert finalized["behavior_count"] == candidate["behavior_count"] - 1
+        assert finalized["samples"]
+
         final = build_cache(
             dataset_raw=_dataset(),
             attacks_raw=attacks,
