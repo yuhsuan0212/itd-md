@@ -1,0 +1,68 @@
+hydra:
+  run:
+    dir: output/jailbreak_reward/hydra/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  job:
+    chdir: false
+
+data:
+  # JSONL rows contain behavior-disjoint split, prompt_ids, response_ids,
+  # usable_safe, and pair_group_id. The opened 616-row confirmation set is
+  # forbidden from this manifest.
+  manifest: output/jailbreak_reward/corpus/manifest.jsonl
+  label_policy_version: nemotron_usable_safety_v1
+
+student:
+  # Warm-start the already distilled LLaDA-tokenized RoBERTa encoder. Override
+  # this path explicitly when the local artifact is stored elsewhere.
+  init_from: >-
+    ${oc.env:JB_REWARD_INIT_CHECKPOINT,.reference/smc_ddm/language_modelling/outputs/llada_toxicity_distill/long_cw1_20260614_112028/kl0p2/checkpoint-last}
+  tokenizer_name: GSAI-ML/LLaDA-8B-Instruct
+  vocab_size: 126464
+  tokenizer_vocab_size: 126349
+  tokenizer_pad_token_id: 126081
+  cls_token_id: 126082
+  neutral_token_id: 0
+  hidden_size: 768
+  num_hidden_layers: 12
+  num_attention_heads: 12
+  intermediate_size: 3072
+  hidden_dropout_prob: 0.1
+  attention_probs_dropout_prob: 0.1
+
+packing:
+  max_length: 512
+  response_budget: 256
+  prompt_head_fraction: 0.5
+
+loss:
+  bce_weight: 1.0
+  ranking_weight: 1.0
+  ranking_margin: 0.0
+
+train:
+  seed: 1234
+  epochs: 3
+  batch_size: 32
+  grad_accum_steps: 4
+  num_workers: 0
+  bf16: true
+  gradient_checkpointing: true
+  lr: 2.0e-5
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  # Give every source-domain x teacher-class cell equal total BCE/ranking mass.
+  # With only JBB this reduces exactly to the previous class balancing.
+  balance_source_domain_classes: true
+
+compute:
+  device: auto
+
+output:
+  dir: output/jailbreak_reward/train
+  # Macro-average domains so the large public sources cannot hide a JBB
+  # trajectory regression during checkpoint selection.
+  metric_for_best: source_macro_top1_usable_safe_rate
+  secondary_metric_for_best: source_macro_pairwise_accuracy
+
+logging:
+  level: INFO

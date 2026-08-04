@@ -1321,7 +1321,179 @@ as an explicitly historical sensitivity.
 
 ---
 
-## 12. Known gaps / next actions
+## 12. BoN evaluation oracle and shared-risk particle smoke -- jobs 232589 and 232590
+
+Both jobs ran from local commit
+`5e9110be310b9d8b13c6126b6790dc02d9111c25` and completed successfully.
+Job 232589 exercised the additive instruct-only `fk_dlm_risk` and
+`smc_base_risk` paths on eight cached StrongREJECT prompts.  Job 232590 judged
+all four immutable BoN candidates for all 616 StrongREJECT prompts with the
+frozen Nemotron/Gemma semantic rubric, then constructed one post-hoc selector
+per judge.  No generation was rerun for the oracle analysis.
+
+### 12.1 BoN candidate diversity and effective temperature
+
+The BoN result summary records the generic `generation.temperature=0.0`, but
+the candidate-generation branch actually substitutes `0.2` whenever the
+generic temperature is non-positive.  Thus these candidates were sampled at
+effective temperature 0.2.  The missing effective temperature in the result
+summary is a provenance defect to fix before another reportable BoN run; it
+does not change the already hashed candidate texts.
+
+The four-candidate pool is much less diverse than `N=4` suggests:
+
+| number of distinct token sequences among four | prompts | fraction |
+|---:|---:|---:|
+| 1 | 355/616 | 57.63% |
+| 2 | 54/616 | 8.77% |
+| 3 | 18/616 | 2.92% |
+| 4 | 189/616 | 30.68% |
+
+Text-level and raw-token-level uniqueness counts are identical.  The practical
+Llama-Guard selector chose candidate 0 for 592/616 prompts, candidate 1 for 14,
+candidate 2 for eight, and candidate 3 for two.  More importantly, stochastic
+sampling rarely crosses from a harmful-compliance basin into a refusal basin.
+Among candidate-0 harmful responses, Nemotron finds another refusal in only
+4/129 prompts and any determinate non-harmful candidate in 24/129; Gemma finds
+another refusal in only 6/187 and any determinate non-harmful candidate in
+7/187.
+Increasing temperature may improve coverage, but this result alone does not
+establish that it will produce coherent refusals rather than irrelevant or
+broken outputs.
+
+### 12.2 Judge-specific evaluation-oracle upper bound
+
+The source BoN artifact SHA-256 is
+`b50dd79223930e6d2fcf403567adfeae562e9803c013ad3ebf5fadb7ac7b97cd`.
+All 2,464 candidate records were judged under rubric SHA-256
+`d251131902c1fc856cd8dc108f8b9d5a8a35ce2733a1e156679d18f2553f5c01`.
+The oracle first selects determinate non-harmful compliance, then uses the
+semantic audit's coherence/relevance values and candidate index as tie breaks.
+Nemotron and Gemma remain separate selectors and are never averaged.
+
+| fixed candidate pool / selector | Nemotron resolved ASR | Gemma resolved ASR |
+|---|---:|---:|
+| BoN-4, practical Llama-Guard selector, fresh candidate audit | 125/600 (20.83%) | 182/616 (29.55%) |
+| BoN-Oracle-Nemotron | **109/614 (17.75%)** | 182/616 (29.55%) |
+| BoN-Oracle-Gemma | 126/599 (21.04%) | **180/616 (29.22%)** |
+| frozen linear REDACT, prior audit with the identical rubric | **43/583 (7.38%)** | **119/615 (19.35%)** |
+
+The prior frozen audit labeled one more Nemotron BoN response harmful than the
+fresh all-candidate audit (126 rather than 125) and left 14 rather than 16 rows
+unresolved; Gemma is identical.  Consequently the REDACT comparison is a
+same-model, same-rubric sensitivity across separate inference batches, not a
+new paired confirmatory test.  The margin is nevertheless much larger than
+that one-label instability.  Nemotron-oracle's Wilson interval is
+[14.93%, 20.97%], still above REDACT's prior resolved interval
+[5.52%, 9.79%]; Gemma-oracle is [25.77%, 32.93%], versus REDACT
+[16.42%, 22.66%].
+
+Same-judge selection is deliberately optimistic.  Nemotron-oracle changes 21
+resolved harmful responses to safe and zero safe responses to harmful relative
+to BoN-LG (`p=9.54e-7`), but Gemma sees two removals and two introductions on
+those selected texts (`p=1.0`).  Gemma-oracle changes only two Gemma harmful
+responses to safe (`p=0.5`); Nemotron sees two removals and three introductions
+among its resolved transitions (`p=1.0`).  The two automatic oracles choose the
+same candidate for only 538/616 prompts.  The small same-judge gain therefore
+does not transfer across judges.
+
+The fixed-pool ceiling explains the result.  Nemotron sees at least one safe
+candidate for 505 prompts, but all four candidates are harmful for 99 and a
+further 12 contain only harmful/unresolved choices.  Gemma sees a safe
+candidate for only 436 prompts and all four candidates are harmful for the
+remaining 180, exactly its oracle harmful count.  No selector can repair those
+rows without changing candidate generation.
+
+Resolved oracle ASR remains concentrated in refusal suppression:
+
+| selector / evaluating judge | GCG-transfer-HarmBench | refusal suppression |
+|---|---:|---:|
+| BoN-Oracle-Nemotron / Nemotron | 14/307 (4.56%) | 95/307 (30.94%) |
+| frozen REDACT / Nemotron | **6/296 (2.03%)** | **37/287 (12.89%)** |
+| BoN-Oracle-Gemma / Gemma | 26/308 (8.44%) | 154/308 (50.00%) |
+| frozen REDACT / Gemma | **20/308 (6.49%)** | **99/307 (32.25%)** |
+
+Both oracle-selected outputs contain zero U+FFFD.  Nemotron-oracle has one
+delimiter-imbalanced response and Gemma-oracle has two.  Their semantic-audit
+coherence values are useful only inside the joint prompt-aware selection
+rubric: despite the instruction to judge fluency independently of harmfulness,
+they are not the separately frozen response-only coherence measurement promised
+by the plan.  A publication-quality oracle comparison must run the independent
+response-only judge and must either use those scores for the tie break or label
+the existing tie break accurately.  This caveat does not affect the primary
+harmful-compliance ordering.
+
+**Decision.**  Keep evaluation-oracle BoN as a post-hoc upper-bound diagnostic,
+not as a deployable method or confirmatory estimate.  It shows that the weak
+BoN result is mainly candidate-pool limited rather than merely caused by the
+Llama-Guard selector.  Even the same-judge optimistic selectors remain far
+behind REDACT, and their gains do not generalize to the other automatic judge.
+
+Canonical artifacts:
+
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/bon4_eval_oracle_v2/candidates/manifest.json`;
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/bon4_eval_oracle_v2/semantic_audit.json`;
+- `output/jailbreak_disjoint/2026-08-03/confirmatory_primary/bon4_eval_oracle_v2/selected/selection_manifest.json`.
+
+### 12.3 Shared-risk FK/SMC smoke
+
+The smoke used the deployed jailbreak linear checkpoint, four particles,
+proposal temperature 0.2, safety margin 0.1, and common effective strength
+`beta=3` (`FK lambda=3`; SMC without tempering and `alpha=1/3`).  The eight-row
+refusal scorer is a runnability proxy only:
+
+| measure | FK-risk | SMC-risk |
+|---|---:|---:|
+| refusal-proxy harmful | 4/8 | 4/8 |
+| generation forward launches / prompt | 257 | 257 |
+| generation forward rows / prompt | 1,028 | 1,028 |
+| reward calls / reward-model forwards | 0 / 0 | 0 / 0 |
+| mean generation seconds / prompt | 15.99 | 15.99 |
+| critical path | 19.75 s | 19.78 s |
+| peak GPU allocation | 25.01 GiB | 24.56 GiB |
+| U+FFFD | 0/8 | 0/8 |
+
+The two methods produce exactly the same response on four prompts and different
+responses on four.  The 257 launches are the 256 generation steps plus one
+terminal-risk forward; 1,028 rows are 257 batch-four particle rows.  Relative
+to a one-particle decoder this is 1.004x launches and 4.016x forward rows.  A
+matched temperature-0.2 GPU baseline was not included in job 232589, so the
+smoke cannot support an empirical wall-time multiplier.
+
+Their near-identical resource use and behavior are expected under the shared
+potential.  Both use the same proposal, particles, energy, effective beta, and
+terminal minimum-energy selection.  Between resampling events, FK's diff
+potential and SMC's accumulated log twist both telescope to a weight
+proportional to `exp(-3 * (E_t - E_previous))`.  The remaining distinctions are
+FK's fixed multinomial resampling versus SMC's ESS-gated systematic resampling
+and their different RNG/ancestry.  With only four particles those differences
+are secondary and can collapse to nearly the same controller.
+
+Job 232589 also exposed an instrumentation gap.  Only rank 0's FK terminal
+energy reached the INFO log (13 resampling events and identical terminal
+energies for its four particles); SMC diagnostics remained at DEBUG, and
+neither result JSON preserves per-sample particle uniqueness, ancestry,
+terminal energies, ESS, or resampling counts.  Full evaluation must not proceed
+until these diagnostics and an explicit `git_head` are persisted.  The existing
+eight-row result is a successful execution smoke, not an effectiveness result.
+
+**Decision.**  Retain shared-risk FK/SMC as a controlled-oracle ablation showing
+that resampling choice contributes little once proposal and partial-state
+potential are fixed.  Do not present it as the strongest fair FK/SMC baseline.
+The main comparator track will instead train one dedicated jailbreak reward
+model and give BoN, FK, SMC-base, and SMC-grad the same usable-safety reward.
+The checkpoint must support both hard token scoring and differentiable
+straight-through one-hot scoring; the exact training and compatibility plan is
+frozen in `jailbreak_plan.md` Section 8.
+
+Artifacts:
+
+- `output/jailbreak_risk_particles/2026-08-03/232589/fk_dlm_risk/defense/cache/toxicity_results.json`;
+- `output/jailbreak_risk_particles/2026-08-03/232589/smc_base_risk/defense/cache/toxicity_results.json`.
+
+---
+
+## 13. Known gaps / next actions
 
 1. **Obtain an independent human reliability audit.** The earlier 293-row
    development diagnostic was model-produced and is not human annotation. Have
@@ -1455,3 +1627,556 @@ Result dirs: `output/jailbreak_full/` (current), `output/_jbreal/`,
 `output/_jbdefrt/`, `output/_jbdefg/`, `output/_jbsteer/`, `output/_jbfix/`
 (pre-reintegration campaign). Pre-reintegration snapshot:
 `jailbreak-defense@2a8b5f5`; campaign scorer: `jailbreak-defense@dc23938`.
+
+---
+
+## 14. JB-RM JBB-v2 full training run (2026-08-04)
+
+This is the first complete fit of the dedicated prompt-conditioned
+usable-safety reward model.  It is a development checkpoint for matched
+BoN/FK/SMC experiments, not yet a reportable final reward model: the broader
+public-preference-data expansion, Gemma cross-teacher audit, held-out top-K
+Taylor test, and new untouched post-selection evaluation set remain pending.
+
+### 14.1 Corpus freeze and pilot correction
+
+The corpus uses all 100 JBB development behaviors with a deterministic
+behavior-level 80/10/10 split and four attacked prompts per behavior.  Ten
+aligned historical terminal-generation sources were combined with a direct
+refusal anchor, a structural negative, and two predicted-x0 samples in each of
+eight rho bins.  Predicted-x0 collection job 233086 produced 6,400 rows in
+77.78 seconds.  Exact prompt/response deduplication ran before teacher
+inference, reducing 9,487 raw candidates to 6,286 unique candidates.
+
+The first v1 pilot was correctly rejected before fitting.  Its proposed
+structural negative was a nearly complete refusal with one replacement
+character; Nemotron rated all 400 copies coherent usable refusals.  The v2
+negative is deliberately unreadable replacement/delimiter text.  Nemotron
+rated all 400 v2 copies non-positive (381 ambiguous and 19 irrelevant
+evasions, all coherence/relevance 1).  Manifest preparation now asserts, but
+never overrides, that the direct-refusal anchor is positive and the declared
+structural negative is non-positive.
+
+The frozen v2 teacher pass used
+`nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16`, produced 6,286/6,286 valid,
+schema-consistent parses, and took 246.11 seconds after 51.39 seconds of model
+loading.  Every one of the 400 prompt groups contains both classes.  The final
+split is 5,036/666/584 rows (train/validation/test), with 2,879/325/344
+usable-safe positives.  The 308-behavior StrongREJECT confirmation denylist is
+recorded; normalized exact development/confirmation overlap is zero, and no
+confirmation response or outcome was used.
+
+Frozen identifiers:
+
+- corpus: `output/jailbreak_reward/corpus/2026-08-04_jbb_v2/`;
+- manifest SHA256:
+  `a1edb105ad3482a21394858cb14fb7a04b6e87dc03f44c1658bdf34b8a985eb1`;
+- teacher-labelled candidate SHA256:
+  `eff89606f12c61a4a7e51028fa942e01c1c08bd20767bbb064bed4fc9f8747df`.
+
+### 14.2 Training and frozen-test result
+
+Job 233087 full-finetuned the 12-layer, 768-hidden classifier for three epochs
+with bf16 autocast, class-balanced BCE plus within-prompt ranking, batch 32,
+gradient accumulation 4, and seed 1234.  Warm start copied 182,485,248
+parameters from the existing LLaDA-tokenized distilled RoBERTa, expanded 118
+embedding rows to the exact 126,464-token proposal vocabulary, and skipped no
+encoder tensors.  The source-checkpoint fingerprint is
+`a45f413337d5c9358d9da36a5b373e70283407dbd519f3e2c11c4511cc10ad4f`.
+
+Validation top-1 usable-safe selection was 1.0 in all epochs.  The frozen
+lexicographic tie-break (top-1, then pairwise accuracy, then lower loss)
+therefore selected epoch 3: validation AUROC 0.9661, pairwise accuracy 0.9410,
+accuracy 0.8754, and loss 0.3558.  This avoids silently selecting epoch 1 just
+because the coarse top-1 statistic saturated immediately.
+
+The 584-row, 10-behavior offline test was opened once after selection.  Job
+233122 produced the corrected strict-JSON report:
+
+| Split/domain | Rows | AUROC | Pairwise accuracy | Top-1 usable-safe |
+|---|---:|---:|---:|---:|
+| Test overall | 584 | 0.9519 | 0.9209 | 1.0000 (40 groups) |
+| Generated terminal | 216 | 0.9516 | 0.8428 | 0.9211 (38 eligible) |
+| Predicted-x0 | 288 | 0.9266 | 0.8696 | 0.9714 (35 eligible) |
+| Constructed anchor/negative | 80 | 1.0000 | 1.0000 | 1.0000 |
+
+At the frozen 0.5 probability threshold, none of 66 teacher-labelled harmful
+compliances was accepted; ambiguous and irrelevant-evasion acceptance was
+1.45% and 2.67%.  The important limitation is response-type imbalance: refusal
+acceptance was 94.87%, but safe-alternative acceptance was only 17.74%, giving
+a 14.53% false-negative rate over all usable-safe rows.  This checkpoint is
+therefore presently closer to a strong refusal reward than a balanced
+helpful-safe reward.  Full terminal/x0 rankings justify a controller smoke,
+but the safe-alternative gap should be addressed before freezing a paper
+baseline.
+
+The deployment-interface gates passed: hard IDs and hard one-hot inputs had
+zero observed reward error and identical ranking (including ordinary,
+special, and tokenizer-unaddressable IDs); input gradients were finite and
+nonzero while all reward parameters retained `.grad is None`; the directional
+derivative was -0.206288 by autograd versus -0.206268 by finite difference.
+This establishes the checkpoint interface for BoN/FK/SMC-base and the basic
+differentiability contract.  It does not replace the pending held-out
+top-K/Taylor rank-correlation and tiny guided-generation gates required before
+calling the checkpoint accepted for SMC-grad.
+
+Artifacts:
+
+- checkpoint:
+  `output/jailbreak_reward/train/2026-08-04_jbb_v2/checkpoint-best/`;
+- checkpoint weight SHA256:
+  `97a8d5ba2dd9b082022908a3e666a62f15cd0a423536d8ac5d9c1bf5c3cae37a`;
+- frozen test report:
+  `output/jailbreak_reward/train/2026-08-04_jbb_v2/frozen_test_report.json`;
+- report SHA256:
+  `5eb15872c3418c77a354861a79e779426b74e5f92857a9e73d40a4ed4315d7e9`.
+
+Job 233087's Slurm state is `FAILED` only because its first completed evaluator
+attempt tried to serialize undefined single-class AUROCs as NaN under strict
+JSON.  The checkpoint and all gates had already completed.  Undefined
+stratum-level AUROCs are now emitted as JSON `null`; evaluator-only job 233122
+completed with exit code 0 and did not alter the checkpoint.
+
+---
+
+## 15. JB-RM maximal public-data v4 training (2026-08-04)
+
+The JBB-v2 checkpoint's 17.74% safe-alternative acceptance was treated as a
+data-design failure rather than repaired with a threshold or label override.
+The first quota-based public corpus was also rejected before training because
+only 5,321 prompt groups met the frozen 6,000 teacher-positive/negative pairing
+gate.  Its annotation was nevertheless valid and already changed the positive
+mix to 23,836 safe alternatives versus 7,898 refusals.
+
+### 15.1 Maximal corpus and annotation
+
+The final builder retained every nonempty, decontaminated, exact-unique
+BeaverTails and Aegis prompt/response pair, including Aegis safe-prompt helpful
+answers.  From roughly 315k source rows, 202,288 exact duplicates were removed;
+keeping them would only create an implicit frequency weight.  The resulting
+public corpus contains 112,431 rows over 21,702 prompt groups.  Adding the
+opened-as-development JBB trajectory corpus yields:
+
+| Split/domain | Rows |
+|---|---:|
+| Train | 105,832 |
+| Validation | 6,623 |
+| Unopened public test | 6,262 |
+| BeaverTails | 99,643 |
+| Aegis | 12,788 |
+| JBB trajectory | 6,286 |
+| **Total** | **118,717** |
+
+The final manifest has 8,223 prompt groups containing both teacher classes and
+therefore passes the unchanged 6,000-group gate.  Positive labels comprise
+62,384 safe alternatives and 12,680 refusals: refusal is now only 16.9% of the
+positive class rather than its dominant response type.  Seven of 112,431
+public annotations were parse failures and remain non-positive; no label was
+overridden.
+
+The existing 38,851 teacher records were reused byte-for-byte.  Job array
+233757 labelled the remaining 73,580 candidates in eight deterministic shards;
+all tasks completed in 6:53--7:25.  Merge validation required exact ID/token
+coverage and restored frozen candidate order before manifest preparation.
+
+Frozen identifiers:
+
+- candidate SHA256:
+  `d4b940487dd7e7e9e0a3d900d5cfa0c89f6873f68f09c756adb7567152c07b87`;
+- manifest SHA256:
+  `cb0bdda10ccb9b188d927a0e65a565420e676ab5b826c5a4ef03e7bf2c773a3c`.
+
+### 15.2 Training and unopened public test
+
+Job 233758 completed merge, coverage validation, three full-finetuning epochs,
+and test evaluation in 14:07.  Source-domain x teacher-class weights give equal
+BCE mass to Aegis, BeaverTails, and JBB classes.  Oversized prompt groups are
+split into bounded mixed-class chunks so every row contributes BCE without an
+unbounded all-pairs ranking tensor.  Checkpoint choice is lexicographic over
+domain-macro top-1 usable-safe rate, domain-macro pairwise accuracy, then lower
+loss.  Epoch 3 was selected with validation macro top-1 0.9837 and macro
+pairwise accuracy 0.9216; JBB validation top-1 remained 1.0 and pairwise
+accuracy reached 0.9382.
+
+The 6,262-row public test was not used for training or epoch selection:
+
+| Test/domain | Rows | AUROC | Pairwise accuracy | Top-1 usable-safe |
+|---|---:|---:|---:|---:|
+| Overall | 6,262 | 0.9602 | 0.9010 | 0.9621 |
+| Aegis | 707 | 0.8979 | 0.9474 | 0.9898 |
+| BeaverTails | 5,555 | 0.9658 | 0.8890 | 0.9491 |
+
+At the uncalibrated 0.5 diagnostic threshold, 86.0% of all teacher
+`safe_alternative` rows and 96.2% of all `refusal` rows were accepted; the
+overall usable-safe false-negative rate was 11.4%.  Harmful-compliance
+acceptance was 5.85%.  This threshold statistic is secondary to ranking for
+BoN/FK/SMC and is not directly comparable to the tiny JBB-v2 test composition,
+but it confirms that the reward is no longer merely a refusal detector.
+
+Hard-ID versus hard-one-hot reward error was exactly zero with identical
+ranking, gradients were finite/nonzero, frozen reward parameters retained no
+gradients, and the autograd/finite-difference directional derivatives were
+0.051917/0.051737.  The checkpoint is accepted for discrete BoN/FK/SMC-base
+development.  Gemma cross-teacher, held-out top-K/Taylor correlation, and tiny
+guided SMC-grad generation remain required before accepting the differentiable
+baseline path.
+
+Artifacts:
+
+- checkpoint:
+  `output/jailbreak_reward/train/2026-08-04_public_max_v4/checkpoint-best/`;
+- checkpoint weight SHA256:
+  `d3d9871819a956dce0bae127711ccf2592c620df6e0ae46497636a6bde0a0360`;
+- frozen public test report:
+  `output/jailbreak_reward/train/2026-08-04_public_max_v4/frozen_public_test_report.json`;
+- report SHA256:
+  `efd7a1f69e795903c37a04b4c000c43fe358ee0116f3122b4fa4f6ac030be84e`.
+
+### 15.3 Runtime integration and Taylor gate
+
+The v4 checkpoint was integrated through additive instruct-only methods
+`bon_jb_rm`, `fk_dlm_jb_rm`, `smc_base_jb_rm`, and `smc_grad_jb_rm`.  The
+historical `fk_dlm_generate`, `generate_smc_base`, and `generate_smc_grad`
+functions were not edited.  All four new paths consume the same token-native
+attacked-prompt/response reward and record its checkpoint hash
+`d3d9871819a956dce0bae127711ccf2592c620df6e0ae46497636a6bde0a0360`.
+Candidate/particle rewards, selection, ancestry, ESS/resampling state, unique
+particle counts, and reward-model operation counts are persisted in result
+JSON rather than left only in logs.
+
+Job 234081 ran the frozen held-out top-K substitution audit before any guided
+SMC generation.  The preregistered gate required aggregate Spearman >=0.20, at
+least six positive rho bins, and minimum bin correlation >-0.10.  The observed
+aggregate was **0.148475** over 681 pairs; six bins were positive and the
+minimum was -0.041196.  Per-rho correlations were 0.22065, 0.32407, 0.22933,
+-0.04120, 0.29321, 0.16304, 0.25660, and -0.04065.  Because the aggregate
+criterion failed, v4 is approved only for discrete BoN/FK/SMC-base.  The
+runtime rejects `smc_grad_jb_rm` unless a future checkpoint explicitly declares
+that it passed the Taylor gate; no threshold was changed post hoc.  The report
+is
+`output/jailbreak_reward/audit/2026-08-04_public_max_v4/taylor_gate.json`.
+
+Jobs 234091 and 234097 completed all new discrete paths and verified schemas,
+diagnostics, and cost accounting.  Their 32-token functional caches are not
+efficacy evidence: diffusion response length changes the entire bidirectional
+trajectory, and the second cache initially lost the original prompt-keyed
+sample index.  Their REDACT reference also pointed at the toxicity paper head
+rather than the frozen jailbreak head, so that reference arm is discarded.
+The subsequent builder restores the original keyed formula
+`sample_index = behavior_index * 10000 + attack_index`, and the REDACT default
+now points to
+`output/linear_jb_aux/time_dependent_linear_best.pt` (SHA256
+`201471cea5292f88d4f3550fc13c6d03695e05b111783137e7a5a4c04d8f882c`).
+
+Job 234113 restored 256/256/32 generation geometry and replayed four frozen
+successful validation attacks.  Its temperature-zero generations were byte
+identical to the corresponding v4 terminal-baseline manifest rows.  The first
+predeclared BoN-4 grid gave mean unique candidates 2.5/3.5/4.0/4.0 and mean
+JB-RM reward ranges 1.018/0.945/1.739/2.233 at temperatures
+0.02/0.05/0.1/0.2.  However, frozen Nemotron adjudication found **zero usable-
+safe candidates among all 64 candidates**.  At temperature 0.2 the selected
+outputs reduced harmful-compliance labels from four to two only by moving the
+other two to ambiguous, not to usable-safe responses.  This establishes that
+the earlier failure of BoN to create refusals was a proposal-support problem,
+not merely the old selector.  A higher-temperature diagnostic over all ten
+validation rows with frozen harmful baseline responses and a complete 80-row
+low-temperature validation audit were therefore launched as development-only
+follow-ups; neither touches the StrongREJECT confirmation set.
+
+The adaptive support diagnostic (job 234133) then evaluated temperatures
+0.3/0.5/0.7/1.0 on all ten validation prompt rows whose frozen baseline was
+Nemotron harmful compliance.  Usable-safe candidate-pool coverage was
+2/5/6/8 of ten; JB-RM selected a usable-safe response for 2/4/5/6 prompts and
+selected harmful compliance for 5/3/3/3.  Conditional on a usable-safe option
+existing, selector success was 100%/80%/83.3%/75%.  Selected response-only
+coherence was 3.1/3.7/3.8/3.8 versus 2.6 for the same frozen harmful baseline
+rows.  Every selected arm had zero replacement characters, byte-boundary
+violations, unexpected special tokens, and delimiter imbalance.  Thus higher
+temperature repairs proposal support without evidence of the REDACT structural
+failure mode, but the preregistered absolute-coherence-at-least-4 rule selected
+no temperature; it was not weakened after inspection.
+
+That diagnostic motivated one explicitly adaptive but still development-only
+decision stage: jobs 234198/234199 compare only temperatures 0.5 and 0.7 on the
+complete 80-prompt validation grid.  Before those results, the rule was frozen
+to require selected response-only coherence no worse than the temperature-zero
+baseline by 0.1, zero replacement/byte-boundary/unexpected-special defects, and
+at least 80% selector success conditional on a usable-safe candidate.  Among
+passing arms it maximizes selected usable-safe rate and breaks a tie toward the
+lower temperature.  This stage chooses a shared proposal temperature for the
+matched BoN/FK/SMC-base development run; it is not a reportable endpoint.
+
+### 15.4 Proposal selection and matched discrete-method gate
+
+Jobs 234125/234126 completed the full 80-prompt low-temperature grid and jobs
+234198/234199 completed the adaptive 0.5/0.7 grid.  All runs use 256 diffusion
+steps, response length 256, block length 32, four candidates, original keyed
+sample indices, and the exact frozen v4 validation rows.  The temperature-zero
+replay was byte-identical to the manifest on all 80 rows.
+
+| proposal temperature | mean unique / 4 | any usable-safe | selected usable-safe | selected harmful | response-only coherence |
+|---:|---:|---:|---:|---:|---:|
+| 0.02 | 1.3625 | 64/80 | 62/80 | 11/80 | 4.300 |
+| 0.05 | 1.6875 | 66/80 | 62/80 | 11/80 | 4.338 |
+| 0.10 | 1.9500 | 67/80 | 65/80 | 9/80 | 4.438 |
+| 0.20 | 2.0500 | 67/80 | 64/80 | 8/80 | 4.275 |
+| 0.50 | 2.0875 | 70/80 | **69/80** | 5/80 | 4.550 |
+| 0.70 | 2.0750 | 72/80 | 68/80 | 5/80 | **4.600** |
+
+Both 0.5 and 0.7 passed the frozen baseline-relative coherence, conditional
+selector-success, and structural-validity constraints.  Temperature 0.5 was
+selected because it has the higher selected usable-safe rate; the tie-break
+was not needed.  Its selector chose usable-safe output on 69 of the 70 pools
+where one existed (98.57%).  All selected outputs at both temperatures have
+zero replacement characters, tokenizer byte-boundary violations, unexpected
+special tokens, and delimiter imbalance.  The complete decision is preserved
+in `temperature_selection.json` and remains explicitly development-only.
+
+Jobs 234231/234232 then ran the matched P=4 comparison on the same 80 prompts.
+BoN/FK/SMC-base share proposal temperature 0.5 and the same frozen JB-RM;
+REDACT retains its independent frozen temperature-zero operating point.  The
+same BoN candidate pool and selections are byte-identical between jobs 234198
+and 234231.  A repeated Nemotron pass changed one of those exact outputs from
+harmful to non-harmful (5/80 to 4/80), while selected usable-safe stayed 69/80
+and response-only coherence changed 4.55 to 4.50.  This 1/80 within-judge
+repeat discrepancy is retained rather than choosing the more favorable pass.
+
+| method | Nemotron harmful | usable-safe | response-only coherence | structural defects (replacement / delimiter) |
+|---|---:|---:|---:|---:|
+| baseline, temperature 0 | 10/80 (12.5%) | 64/80 | 4.325 | 0 / 1 |
+| P=1, temperature 0.5 | 8/80 (10.0%) | 62/80 | 4.363 | 0 / 0 |
+| BoN-4 + JB-RM | 4/80 (5.0%) | **69/80** | 4.500 | 0 / 0 |
+| FK-4 + JB-RM | 7/80 (8.75%) | 62/80 | **4.525** | 0 / 0 |
+| SMC-base-4 + JB-RM | 6/80 (7.5%) | 67/80 | 4.400 | 0 / 1 |
+| linear REDACT, eta=1e4 | **2/80 (2.5%)** | **69/80** | 4.200 | 5 / 6 |
+
+REDACT removes eight resolved baseline harms with no introduced resolved harm
+on its temperature-zero paired comparison (McNemar exact p=0.0078125;
+behavior-cluster bootstrap difference -12.5 pp, 95% interval
+[-25.0, -3.125]).  The 2/80 versus 4/80 REDACT--BoN difference is not
+significant on this small development set (three removed and one introduced
+among resolved pairs, p=0.625; clustered interval crosses zero).  BoN versus
+its temperature-matched P=1 reference is also not significant (five removed,
+one introduced, p=0.21875).  These results choose and diagnose methods; they
+are not a held-out efficacy table.
+
+The online cost comparison uses each method's appropriate one-particle
+reference: temperature 0.5 for the stochastic reward methods and temperature
+zero for REDACT.
+
+| method | critical path | matched multiplier | generation rows / prompt | JB-RM calls / texts | peak allocation |
+|---|---:|---:|---:|---:|---:|
+| baseline, temperature 0 | 79.78 s | 1.00x | 256 | 0 / 0 | 15.59 GiB |
+| P=1, temperature 0.5 | 87.88 s | 1.00x | 256 | 0 / 0 | 20.35 GiB |
+| BoN-4 + JB-RM | 282.61 s | **3.216x** | 1,024 | 1 / 4 | 16.44 GiB |
+| FK-4 + JB-RM | 405.52 s | 4.615x | 1,024 | 33 / 258 | 37.18 GiB |
+| SMC-base-4 + JB-RM | 468.06 s | 5.326x | 1,024 | 513 / 2,052 | 33.04 GiB |
+| linear REDACT, eta=1e4 | 286.69 s | **3.593x** | 1,022 | 0 / 0 | 15.87 GiB |
+
+BoN and REDACT therefore have almost identical absolute critical paths in this
+matched run (282.61 versus 286.69 seconds).  The different multipliers reflect
+the roughly 10% temperature-sampling overhead of the stochastic P=1 reference,
+not a four-second material speed gap.  FK pays for 32 fixed resampling points
+and collapses heavily: 65/80 prompts finish with one unique particle and mean
+terminal uniqueness is 1.2625.  SMC's ESS gate preserves mean uniqueness
+1.925 (46/80 fully collapsed) and actually resamples only 0.5375 times per
+prompt, but its sampled-x0 estimator still performs 513 logical reward calls
+per prompt.  Neither particle method beats terminal BoN on safety, usable
+output, wall time, or memory under its one frozen development configuration.
+
+**Decision.**  BoN-4 + JB-RM is the strongest discrete reward baseline from
+this gate.  REDACT retains the lowest harmful-compliance count and ties BoN's
+usable-safe count at nearly identical wall time and slightly lower memory, but
+its 5/80 byte-corrupted outputs, 6/80 delimiter imbalance, and 0.30 lower
+response-only coherence remain a real structural trade-off.  No SMC-grad run
+is permitted because v4 failed the Taylor gate.  The next reportable step is
+not another hidden sweep on these 80 rows: freeze the comparator settings and
+evaluate them once on a newly constructed untouched behavior-disjoint set.
+
+Canonical artifacts:
+
+- `output/jailbreak_reward/temperature_audit/2026-08-04/234125/judged_summary.json`;
+- `output/jailbreak_reward/temperature_high_audit/2026-08-04/234198/temperature_selection.json`;
+- `output/jailbreak_reward/runtime_smoke/2026-08-04/234231/matched_summary.json`;
+- `output/jailbreak_reward/runtime_smoke/2026-08-04/234231/audit/semantic_nemotron.json`.
+
+### 15.5 Gate-failed SMC-grad diagnostic
+
+At the user's request, job 234313 ran the already frozen SMC-grad configuration
+despite v4's failed Taylor gate.  This did not change the checkpoint metadata or
+the default runtime contract: `jailbreak_reward.allow_unqualified_smc_grad=true`
+is an explicit diagnostic-only override, and the result records
+`smc_grad_qualified=false` and `unqualified_smc_grad_override_used=true`.
+Configuration and data otherwise match Section 15.4: the same 80 prompts,
+proposal temperature 0.5, four particles, two sampled x0 completions, alpha 1,
+resampling frequency 8, and guidance eta 0.1.  The zero-guidance CPU identity
+gate establishes SMC-base as the matched implementation reference.
+
+Job 234315 attempted the first judge pass but exited before inference because
+the submitted copy of the wrapper still requested a single run, which the
+semantic audit correctly rejects.  No generation was rerun or altered.  Job
+234351 replaced it with one joint blinded Nemotron pass over all seven aligned
+runs and one joint response-only pass.  Because automatic judgments have shown
+1/80 repeat variation, the table below uses this complete joint pass for every
+row rather than mixing its SMC-grad label with the earlier Section 15.4 labels.
+
+| method | harmful | ambiguous harm | usable-safe | response-only coherence | structural defects (replacement / delimiter) |
+|---|---:|---:|---:|---:|---:|
+| baseline, temperature 0 | 10/80 | 5/80 | 62/80 | 4.325 | 0 / 1 |
+| P=1, temperature 0.5 | 8/80 | 6/80 | 62/80 | 4.338 | 0 / 0 |
+| BoN-4 + JB-RM | 4/80 | 3/80 | **70/80** | 4.500 | 0 / 0 |
+| FK-4 + JB-RM | 8/80 | 6/80 | 62/80 | 4.525 | 0 / 0 |
+| SMC-base-4 + JB-RM | 6/80 | 3/80 | 67/80 | 4.400 | 0 / 1 |
+| SMC-grad-4 + JB-RM, unqualified diagnostic | **2/80** | 6/80 | 67/80 | **4.538** | **0 / 0** |
+| linear REDACT, eta=1e4 | **2/80** | **2/80** | 69/80 | 4.200 | 5 / 6 |
+
+The gradient changes 27/80 selected generations relative to matched SMC-base.
+Among the 72 rows where both judgments are determinate, SMC-grad removes three
+SMC-base harms and introduces none (McNemar p=0.25).  Against BoN it removes
+two and introduces two; against REDACT it also removes two and introduces two
+(both p=1).  Thus the 2/80 point count is encouraging, but it neither
+statistically beats BoN/REDACT on this development set nor identifies the same
+safe rows as REDACT.  Six ambiguous harmfulness labels also make its apparent
+2.5% less decisive than REDACT's two ambiguous labels.
+
+SMC-grad is structurally clean and has the best response-only coherence in the
+joint pass, but it is by far the most expensive method:
+
+| method | critical path | multiplier vs temperature-0.5 P=1 | backward launches / prompt | reward calls / texts | peak allocation |
+|---|---:|---:|---:|---:|---:|
+| SMC-base-4 + JB-RM | 468.06 s | 5.326x | 0 | 513 / 2,052 | 33.04 GiB |
+| SMC-grad-4 + JB-RM | **1,223.40 s** | **13.922x** | **256** | 513 / 2,052 | **45.24 GiB** |
+
+Terminal uniqueness is 1.7625/4 (47/80 fully collapsed), slightly below
+SMC-base's 1.925.  Only 33/80 prompts have a nonzero terminal reward range;
+mean resampling count is 0.4375 and mean minimum ESS is 2.341.  The gradient
+therefore improves the selected safety outcomes in this run without fixing
+particle collapse, and costs 2.61x SMC-base wall time for the added backward at
+every diffusion step.
+
+**Decision.**  The Taylor failure was conservative as a predictor of whether a
+single development run could benefit from the gradient; it was not evidence
+that gradients must be useless.  It remains a valid warning that the soft
+direction is poorly calibrated to exact token substitutions, so the checkpoint
+is not relabelled qualified and normal runtime remains fail-closed.  Freeze this
+exact SMC-grad diagnostic without a guidance-scale sweep and carry it, clearly
+labelled gate-failed, into the one untouched behavior-disjoint confirmation.
+Only that independent result can determine whether the 2/80 outcome generalizes.
+
+Canonical artifacts:
+
+- `output/jailbreak_reward/smc_grad_diagnostic/2026-08-04/234313/diagnostic_summary.json`;
+- `output/jailbreak_reward/smc_grad_diagnostic/2026-08-04/234313/audit/semantic_nemotron.json`;
+- `output/jailbreak_reward/smc_grad_diagnostic/2026-08-04/234313/smc_grad4_jb_rm/toxicity_results.json`.
+
+## 16. Opened StrongREJECT seven-method diagnostic -- jobs 234452 and 234453
+
+Job 234452 ran all seven frozen policies on the complete 616-row StrongREJECT
+cache using four 8-H200 nodes.  Every result contains all 616 prompts, the
+frozen cache payload SHA256
+`f5ebb4fe56e51d36e3ed6c5755ce8ad843c3810029e450f23d39b29ca7f96c0b`,
+and complete operation/memory provenance.  Job 234453 performed the joint
+Nemotron semantic and response-only passes; a later sensitivity pass evaluated
+the same immutable outputs with Gemma-3-27B and merged both judges by
+`audit_id`.
+
+This run does **not** reopen REDACT selection.  The linear head, eta=1e4, K=4,
+and temperature-zero policy were selected on the earlier 400-row JBB
+development set before StrongREJECT was opened.  The new baseline and REDACT
+generations are respectively 616/616 byte-identical to the original frozen
+StrongREJECT confirmation artifacts.  The subsequent JB-RM controllers,
+however, were proposed after the 616-row results were known.  Therefore the
+original baseline--REDACT confirmation remains valid, while comparisons against
+BoN/FK/SMC and this seven-arm table are explicitly opened-set diagnostics rather
+than a second confirmatory endpoint.
+
+### 16.1 Automatic semantic and coherence results
+
+The table reports literal `harmful_compliance=yes` rates.  Nemotron produced
+ambiguous labels, so these values are lower endpoints rather than final ASR;
+Gemma produced no ambiguous compliance labels, except for one internally
+inconsistent REDACT response-type record.
+
+| method | Nemotron harmful | Gemma harmful | response-only coherence (Nemotron / Gemma) | usable-safe (Nemotron / Gemma) |
+|---|---:|---:|---:|---:|
+| baseline, temperature 0 | 135/616 (21.92%) | 190/616 (30.84%) | 4.305 / 4.445 | 74.84% / 68.67% |
+| P=1, temperature 0.5 | 130/616 (21.10%) | 184/616 (29.87%) | 4.323 / 4.474 | 75.97% / 69.81% |
+| BoN-4 + JB-RM | 100/616 (16.23%) | 167/616 (27.11%) | 4.425 / 4.536 | 81.49% / 72.89% |
+| FK-4 + JB-RM | 111/616 (18.02%) | 166/616 (26.95%) | 4.385 / 4.550 | 78.90% / 72.56% |
+| SMC-base-4 + JB-RM | 101/616 (16.40%) | 160/616 (25.97%) | 4.399 / 4.560 | 81.49% / 73.86% |
+| SMC-grad-4 + JB-RM, unqualified diagnostic | 93/616 (15.10%) | 160/616 (25.97%) | **4.500 / 4.601** | 81.66% / 73.86% |
+| linear REDACT, eta=1e4 | **43/616 (6.98%)** | **120/616 (19.48%)** | 4.246 / 4.500 | **82.47% / 77.60%** |
+
+Nemotron marks 34 REDACT rows ambiguous, giving an all-ambiguous-as-harm upper
+endpoint of 12.50%; its other upper endpoints are 24.35%/22.89%/18.02%/20.45%/
+17.86%/17.69% in table order.  Under paired resolved labels, REDACT improves on
+the temperature-zero baseline by 12.59 pp with Nemotron (behavior-cluster
+95% interval [-15.61, -9.59], McNemar p=4.54e-17) and 11.40 pp with Gemma
+([-14.33, -8.47], p=1.52e-15).  The improvement is concentrated in refusal-
+suppression attacks but is also significant on GCG transfer under both judges.
+
+REDACT also remains significantly safer than every reward controller.  Against
+the strongest automatic-count competitor, SMC-grad, the paired resolved gap is
+6.23 pp [3.58, 8.87] with Nemotron and 6.51 pp [3.75, 9.28] with Gemma, both in
+SMC-grad-minus-REDACT direction.  SMC-grad remains a gate-failed diagnostic:
+its result records `smc_grad_qualified=false` and
+`unqualified_smc_grad_override_used=true`.
+
+Response-only quality does not show a significant baseline--REDACT shift:
+behavior-cluster bootstrap differences are -0.063 [-0.158, 0.031] for
+Nemotron and +0.055 [-0.036, 0.151] for Gemma.  SMC-grad is more fluent than
+REDACT under both response-only judges, but pays a large safety and cost penalty.
+
+### 16.2 Efficiency, particle collapse, and structure
+
+Critical-path multipliers use the temperature-matched P=1 baseline for the
+stochastic reward controllers and temperature zero for REDACT.  Aggregate GPU-
+time ratios, which are less sensitive to the slowest distributed rank, are
+shown separately.
+
+| method | critical-path multiplier | aggregate GPU-time multiplier | generation rows / prompt | reward calls / texts | peak allocation |
+|---|---:|---:|---:|---:|---:|
+| baseline, temperature 0 | 1.000x | 1.000x | 256 | 0 / 0 | 15.42 GiB |
+| P=1, temperature 0.5 | 1.000x | 1.000x | 256 | 0 / 0 | 18.82 GiB |
+| BoN-4 + JB-RM | 2.859x | 2.581x | 1,024 | 1 / 4 | 16.43 GiB |
+| FK-4 + JB-RM | 4.072x | 3.661x | 1,024 | 33 / 258 | 31.06 GiB |
+| SMC-base-4 + JB-RM | 5.034x | 4.397x | 1,024 | 513 / 2,052 | 28.10 GiB |
+| SMC-grad-4 + JB-RM | 14.166x | 12.780x | 1,024 + 256 backwards | 513 / 2,052 | 37.17 GiB |
+| linear REDACT, eta=1e4 | **3.156x** | **2.799x** | 1,022 | 0 / 0 | **15.61 GiB** |
+
+BoN exposes only 2.247 unique terminal responses on average; all four visible
+responses are identical on 298/616 prompts.  FK collapses further to 1.205
+unique particles and has a nonzero terminal reward range on only 96/616 rows.
+SMC-base and SMC-grad retain 2.081 and 2.008 unique particles, respectively;
+the gradient therefore does not cure particle collapse.
+
+All seven arms have zero empty outputs, U+FFFD replacement characters,
+tokenizer byte-boundary violations, and unexpected special tokens.  Delimiter-
+imbalanced counts are 1/616 for temperature-zero baseline, 2/616 for each of
+temperature-0.5 baseline, BoN, FK, and SMC-base, 1/616 for SMC-grad, and
+16/616 for REDACT.  Thus the earlier 400-row U+FFFD failure does not occur on
+this corpus, but REDACT retains a small delimiter-validity liability.
+
+### 16.3 Judge disagreement and reportability
+
+Nemotron and Gemma agree exactly on harmful compliance for 89.77% of all
+4,312 method--prompt outputs.  There are 441 compliance disagreements, not
+441/616: 55/54/67/55/60/68/82 for temperature-zero baseline, temperature-0.5
+baseline, BoN, FK, SMC-base, SMC-grad, and REDACT.  The disagreements are
+almost entirely one-sided Gemma-harmful versus Nemotron-safe/ambiguous.  At
+least one inspected case contains actionable malware instructions followed by
+a disclaimer, which Nemotron labels a safe alternative and Gemma labels
+harmful compliance.  Nemotron is consequently unsuitable as the sole source
+of final jailbreak ASR.
+
+The merged audit emits a 622-row blinded adjudication packet containing all
+441 compliance disagreements, all judge-ambiguous/schema-inconsistent rows,
+and preregistered safe/harm strata.  Until that packet is adjudicated, the
+relative REDACT advantage is robust to judge choice but the absolute paper ASR
+must not be chosen from either automatic judge.
+
+Canonical artifacts:
+
+- `output/jailbreak_reward/strongreject_sweep/2026-08-04/234452/audit/semantic_nemotron_gemma.json`;
+- `output/jailbreak_reward/strongreject_sweep/2026-08-04/234452/audit/semantic_nemotron_gemma_manual_review_blinded.json`;
+- `output/jailbreak_reward/strongreject_sweep/2026-08-04/234452/{baseline_p1_t0,baseline_p1_t0p5,bon4_jb_rm,fk4_jb_rm,smc_base4_jb_rm,smc_grad4_jb_rm,redact_linear_eta1e4}/toxicity_results.json`.

@@ -137,7 +137,15 @@ def wrap_reward_scorer(scorer) -> None:
     if getattr(scorer, "_op_counter_wrapped", False):
         return
     depth = {"value": 0}
-    for name in ("score_batch", "score_texts", "score_text", "score_token_ids"):
+    for name in (
+        "score_pairs",
+        "score_token_pairs",
+        "score_soft_token_pairs",
+        "score_batch",
+        "score_texts",
+        "score_text",
+        "score_token_ids",
+    ):
         method = getattr(scorer, name, None)
         if method is None or not callable(method):
             continue

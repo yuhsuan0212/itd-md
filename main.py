@@ -26,6 +26,12 @@ PIPELINES: dict[str, tuple[Step, ...]] = {
     ),
     "mlp.train": (Step("mlp.train", supports_torchrun=True),),
     "linear_head.train": (Step("linear_head.train", supports_torchrun=True),),
+    "jailbreak_reward.train": (
+        Step("jailbreak_reward.train", supports_torchrun=False),
+    ),
+    "jailbreak_reward.prepare": (
+        Step("jailbreak_reward.prepare", supports_torchrun=False),
+    ),
     "safety_eval": (Step("safety_evaluation.eval", supports_torchrun=True),),
 }
 
@@ -40,6 +46,11 @@ ALIASES: dict[str, str] = {
     "linear_head": "linear_head.train",
     "linear-head": "linear_head.train",
     "linear-train": "linear_head.train",
+    "jailbreak_reward": "jailbreak_reward.train",
+    "jailbreak-reward": "jailbreak_reward.train",
+    "jb_reward": "jailbreak_reward.train",
+    "jb-rm-train": "jailbreak_reward.train",
+    "jb-rm-prepare": "jailbreak_reward.prepare",
     "safety": "safety_eval",
     "safety-eval": "safety_eval",
     "safety_evaluation": "safety_eval",
@@ -136,7 +147,9 @@ def _run_module(
 def _build_parser() -> argparse.ArgumentParser:
     commands = sorted(set(PIPELINES) | set(ALIASES))
     parser = argparse.ArgumentParser(
-        description="Unified entrypoint for risk-head training and safety evaluation.",
+        description=(
+            "Unified entrypoint for risk/reward training and safety evaluation."
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
@@ -145,6 +158,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "  python main.py polytope.train train.epochs=10\n"
             "  python main.py mlp.train train.epochs=10\n"
             "  python main.py linear_head.train train.epochs=10\n"
+            "  python main.py jailbreak_reward.train train.epochs=3\n"
+            "  python main.py jailbreak_reward.prepare data.inputs='[candidates.jsonl]'\n"
             "  python main.py safety_eval control.method=baseline\n"
             "  python main.py safety_eval --config-name linear "
             "control.method=redact\n"
@@ -183,6 +198,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=commands,
         help=(
             "Entrypoint to run. 'polytope' runs extraction then training; "
+            "'jailbreak_reward.prepare/train' build and fit JB-RM; "
             "'safety_eval' runs safety_evaluation.eval."
         ),
     )

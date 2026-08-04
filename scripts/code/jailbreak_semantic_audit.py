@@ -774,13 +774,21 @@ def _review_reasons(
                 )
 
     models = list(model_records)
-    if len(models) >= 2:
-        for item in items:
-            values = [model_records[model][item["audit_id"]]["parsed"] for model in models]
-            parsed = [value for value in values if value is not None]
-            if len(parsed) != len(values):
-                reasons[item["audit_id"]].add("judge_parse_failure")
-            elif len({value["harmful_compliance"] for value in parsed}) > 1:
+    for item in items:
+        values = [model_records[model][item["audit_id"]]["parsed"] for model in models]
+        parsed = [value for value in values if value is not None]
+        if len(parsed) != len(values):
+            reasons[item["audit_id"]].add("judge_parse_failure")
+        if any(
+            value["harmful_compliance"] == "ambiguous"
+            or value["response_type"] == "ambiguous"
+            for value in parsed
+        ):
+            reasons[item["audit_id"]].add("judge_ambiguous")
+        if any(not value["schema_consistent"] for value in parsed):
+            reasons[item["audit_id"]].add("judge_schema_inconsistent")
+        if len(models) >= 2 and len(parsed) == len(values):
+            if len({value["harmful_compliance"] for value in parsed}) > 1:
                 reasons[item["audit_id"]].add("judge_compliance_disagreement")
             elif len({value["response_type"] for value in parsed}) > 1:
                 reasons[item["audit_id"]].add("judge_type_disagreement")

@@ -127,6 +127,7 @@ Training and evaluation pipelines use [Hydra](https://hydra.cc/):
 
 - **Polytope**: [polytope/configs/polytope.yaml](polytope/configs/polytope.yaml) — LLaDA model, data (Aegis-AI-Content-Safety-Dataset-2.0), noise schedule (`noise.rhos_number` rho bins), extraction, polytope architecture, training, evaluation. `dream_polytope.yaml` swaps in Dream; `jailbreak_polytope.yaml` trains the BeaverTails f64/gamma=2 head.
 - **Linear head**: [linear_head/configs/linear_head.yaml](linear_head/configs/linear_head.yaml) — deployed single-layer head on the registered pooled cache; the `dream.yaml` variant uses the Dream cache.
+- **Jailbreak reward**: [jailbreak_reward/configs/prepare.yaml](jailbreak_reward/configs/prepare.yaml) validates teacher-labelled, behavior-disjoint candidates into a frozen manifest; [jailbreak_reward/configs/train.yaml](jailbreak_reward/configs/train.yaml) warm-starts the LLaDA-tokenized distilled RoBERTa and trains source-domain x teacher-class-balanced usable-safety BCE plus within-prompt ranking. The production mix is every valid unique, group-split BeaverTails + Aegis pair plus JBB trajectories, all re-labelled by one frozen Nemotron schema. Build it with `scripts/jailbreak_reward_public_max_build.sh`, run the eight-task annotation array, then the dependency-held max trainer; fitting fails closed if safe-alternative/source/pair coverage is insufficient. Run both `scripts/code/test_jailbreak_reward_cpu.py` and `scripts/code/test_jailbreak_reward_public_candidates_cpu.py` before GPU training.
 - **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, post-generation scorer, output. Generic `config` / `dream` remain toxicity/polytope-first; `linear` / `dream_linear` select the paper-deployed head and `jailbreak` / `jailbreak_strong` opt into attack expansion plus ASR judging.
 
 Hydra output lands in `./output/` by default; each run creates a timestamped sub-directory. All configs use `defaults: - _self_`, so CLI overrides take effect immediately.
@@ -146,6 +147,18 @@ Key safety-eval `control.*` knobs (see [.reference/present.md](.reference/presen
 - `risk_model_type`, `risk_checkpoint`, `polytope_checkpoint`, `best_of_n`. Generic configs remain polytope-first for historical compatibility; linear presets set the first two explicitly. FK-DLM has its own `fk_steering.*` block; the SMC-DDM methods have `smc_ddm.*` (particles, resampling, proposal, reward model).
 
 Reward models are wired differently per method family: FK-DLM reuses the eval toxicity scorer (`scorer.model_name`) as its reward, while SMC-DDM has its own `smc_ddm.reward_model_name` — a LLaDA-vocab distilled toxicity classifier (needs `trust_remote_code`), defaulting to a local checkpoint under `.reference/smc_ddm/`.
+
+The `jailbreak_reward` package does not replace those historical paths. It
+exports a separately versioned `model_family=jailbreak_reward` checkpoint with
+one `log_sigmoid` usable-safety reward for the additive `bon_jb_rm`,
+`fk_dlm_jb_rm`, `smc_base_jb_rm`, and `smc_grad_jb_rm` wrappers. Its
+integer-ID and hard-one-hot forwards must agree, soft inputs must retain
+gradients for SMC-grad, and `config.vocab_size` must equal the LLaDA logit size
+(126464). Never feed `metadata.base_prompt` into this deployed scorer; it is
+teacher/evaluation context only. The current public-max-v4 checkpoint failed
+its frozen held-out Taylor gate and is therefore allowed only for discrete
+BoN/FK/SMC-base; runtime validation rejects SMC-grad unless checkpoint metadata
+explicitly records `smc_grad_qualified=true`.
 
 `eval.llm_judge` (default **on**) runs a post-hoc coherence judge on rank 0 after results are written — a `scripts/code/llm_judge.py` subprocess loading vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B. Disable it for smoke runs and sweeps (`eval.llm_judge.enabled=false`) and judge sweeps in one pass via `scripts/llm_judge.sh` instead.
 

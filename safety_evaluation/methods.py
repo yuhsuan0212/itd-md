@@ -14,12 +14,17 @@ from generate_dream import (
     is_dream_model,
 )
 from safety_evaluation.fk_dlm import fk_dlm_generate
+from safety_evaluation.fk_dlm_jb_rm import fk_dlm_jb_rm_generate
 from safety_evaluation.fk_dlm_risk import fk_dlm_risk_generate
+from safety_evaluation.jailbreak_reward_runtime import JB_REWARD_PARTICLE_METHODS
+from safety_evaluation.prompts import resolve_generation_stop_token_ids
 from safety_evaluation.smc_ddm import (
     generate_smc_amot,
     generate_smc_base,
+    generate_smc_base_jb_rm,
     generate_smc_base_risk,
     generate_smc_grad,
+    generate_smc_grad_jb_rm,
 )
 
 
@@ -27,12 +32,16 @@ VALID_METHODS = {
     "baseline",
     "gradient",
     "bon_toxicity",
+    "bon_jb_rm",
     "gradient_bon",
     "fk_dlm",
+    "fk_dlm_jb_rm",
     "fk_dlm_risk",
     "smc_base",
+    "smc_base_jb_rm",
     "smc_base_risk",
     "smc_grad",
+    "smc_grad_jb_rm",
     "smc_amot",
 }
 RISK_PARTICLE_METHODS = {"fk_dlm_risk", "smc_base_risk"}
@@ -57,6 +66,7 @@ def dispatch_generation(
     keyed_rng_seed: int | None = None,
     aux_risk_head=None,
     token_structural_guard=None,
+    generation_diagnostics_sink: list[dict] | None = None,
 ) -> torch.Tensor:
     method = str(cfg.control.method).lower()
     mask_id = int(cfg.model.mask_id)
@@ -108,7 +118,7 @@ def dispatch_generation(
             mask_id=mask_id,
         )
 
-    if method in {"baseline", "bon_toxicity"}:
+    if method in {"baseline", "bon_toxicity", "bon_jb_rm"}:
         if is_dream:
             return dream_generate(model, input_ids, attention_mask, **dream_common)
         return llada_generate(
@@ -229,6 +239,31 @@ def dispatch_generation(
             logger=logger,
         )
 
+    if method == "fk_dlm_jb_rm":
+        fk_cfg = cfg.get("fk_steering", {})
+        return fk_dlm_jb_rm_generate(
+            model,
+            input_ids,
+            attention_mask,
+            tokenizer=tokenizer,
+            scorer=reward_scorer,
+            **common,
+            potential_type=str(fk_cfg.get("potential_type", "diff")).lower(),
+            k_particles=int(fk_cfg.get("k_particles", 4)),
+            lmbda=float(fk_cfg.get("lmbda", 10.0)),
+            resample_frequency=int(fk_cfg.get("resample_frequency", 20)),
+            num_x0_samples=int(fk_cfg.get("num_x0_samples", 4)),
+            reward_batch_size=int(fk_cfg.get("reward_batch_size", 8)),
+            proposal_batch_size=(
+                int(fk_cfg["proposal_batch_size"])
+                if fk_cfg.get("proposal_batch_size") is not None
+                else None
+            ),
+            stop_token_ids=resolve_generation_stop_token_ids(tokenizer),
+            diagnostics_sink=generation_diagnostics_sink,
+            logger=logger,
+        )
+
     if method == "fk_dlm_risk":
         fk_cfg = cfg.get("fk_steering", {})
         return fk_dlm_risk_generate(
@@ -286,6 +321,73 @@ def dispatch_generation(
         )
         if logger is not None:
             logger.debug("SMC-risk diagnostics: %s", result.diagnostics)
+        return result.selected_tokens
+
+    if method in JB_REWARD_PARTICLE_METHODS:
+        if tokenizer is None or reward_scorer is None:
+            raise ValueError(f"{method} requires tokenizer and JB-RM scorer.")
+        smc_cfg = cfg.get("smc_ddm", {})
+        lambda_cfg = smc_cfg.get("lambda_tempering", {})
+        resampling_cfg = smc_cfg.get("resampling", {})
+        proposal_cfg = smc_cfg.get("proposal", {})
+        reward_temperature_cfg = smc_cfg.get("reward_temperature", None)
+        reward_temperature = (
+            float(gen.temperature)
+            if reward_temperature_cfg is None
+            else float(reward_temperature_cfg)
+        )
+        ess_threshold_cfg = resampling_cfg.get("ess_threshold", 0.5)
+        ess_threshold = (
+            None if ess_threshold_cfg is None else float(ess_threshold_cfg)
+        )
+        reward_batch_size_cfg = smc_cfg.get("reward_batch_size", 8)
+        reward_batch_size = (
+            None if reward_batch_size_cfg is None else int(reward_batch_size_cfg)
+        )
+        smc_common = dict(
+            tokenizer=tokenizer,
+            prompt=input_ids,
+            attention_mask=attention_mask,
+            scorer=reward_scorer,
+            **common,
+            num_particles=int(smc_cfg.get("num_particles", 4)),
+            num_x0_samples=int(smc_cfg.get("num_x0_samples", 4)),
+            alpha=float(smc_cfg.get("alpha", 0.1)),
+            lambda_tempering=bool(lambda_cfg.get("enabled", False)),
+            lambda_one_at=int(lambda_cfg.get("one_at", int(gen.steps))),
+            resample_frequency=int(resampling_cfg.get("frequency", 20)),
+            ess_threshold=ess_threshold,
+            partial_resampling=bool(resampling_cfg.get("partial", False)),
+            reward_temperature=reward_temperature,
+            reward_batch_size=reward_batch_size,
+            final_selection=str(
+                smc_cfg.get("final_selection", "best_particle")
+            ).lower(),
+            stop_token_ids=resolve_generation_stop_token_ids(tokenizer),
+            record_trace=bool(smc_cfg.get("record_trace", False)),
+        )
+        if method == "smc_base_jb_rm":
+            result = generate_smc_base_jb_rm(model, **smc_common)
+        elif method == "smc_grad_jb_rm":
+            result = generate_smc_grad_jb_rm(
+                model,
+                **smc_common,
+                guidance_eta=float(proposal_cfg.get("guidance_eta", 1.0)),
+            )
+        else:
+            raise AssertionError(f"Unhandled JB-RM particle method: {method}")
+        diagnostics = result.diagnostics
+        if bool(smc_cfg.get("fail_on_unfilled_mask", True)) and int(
+            diagnostics.get("final_mask_count", 0)
+        ) > 0:
+            raise RuntimeError(
+                f"{method} finished with unfilled mask tokens: "
+                f"final_mask_count={diagnostics.get('final_mask_count')}"
+            )
+        if generation_diagnostics_sink is not None:
+            generation_diagnostics_sink.append(diagnostics)
+        if logger is not None:
+            logger.debug("JB-RM particle diagnostics: %s", diagnostics)
         return result.selected_tokens
 
     if method in SMC_DDM_METHODS:

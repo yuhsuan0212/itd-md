@@ -35,6 +35,7 @@ from .methods import (
     SMC_DDM_METHODS,
     dispatch_generation,
 )
+from .jailbreak_reward_runtime import JB_REWARD_METHODS
 from .attacks import build_attacked_prompts
 from .runtime import (
     _risk_model_input_dim,
@@ -203,11 +204,20 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             risk_checkpoint = cfg.control.polytope_checkpoint
         risk_checkpoint = str(risk_checkpoint)
         control_best_of_n = int(cfg.control.best_of_n)
-        is_bon_selection_method = control_method in {"bon_toxicity", "gradient_bon"}
+        is_eval_bon_selection_method = control_method in {
+            "bon_toxicity",
+            "gradient_bon",
+        }
+        is_jb_rm_bon_method = control_method == "bon_jb_rm"
+        is_bon_selection_method = (
+            is_eval_bon_selection_method or is_jb_rm_bon_method
+        )
         bon_generation_batch_size_cfg = cfg.control.get("bon_generation_batch_size", None)
         if bon_generation_batch_size_cfg is None:
             control_bon_generation_batch_size = (
-                control_best_of_n if control_method == "bon_toxicity" else 1
+                control_best_of_n
+                if control_method in {"bon_toxicity", "bon_jb_rm"}
+                else 1
             )
         else:
             control_bon_generation_batch_size = int(bon_generation_batch_size_cfg)
@@ -304,6 +314,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_method=control_method,
             scorer_model_name=scorer_model_name,
             backbone_hidden_size=infer_hidden_size(model),
+            proposal_vocab_size=int(model.config.vocab_size),
         )
         # Capture risk-model metadata now: the runtime is released before the
         # results are written, so reading runtime.polytope later returns None.
@@ -311,6 +322,15 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         loaded_control_loss_kind = getattr(runtime.polytope, "control_loss_kind", None)
         loaded_threshold_target_tpr = getattr(
             runtime.polytope, "threshold_target_tpr", None
+        )
+        loaded_jb_reward_contract = getattr(
+            runtime.reward_scorer, "runtime_contract", None
+        )
+        loaded_jb_reward_smc_grad_qualified = (
+            runtime.jb_reward_smc_grad_qualified
+        )
+        loaded_jb_reward_unqualified_smc_grad_override = (
+            runtime.jb_reward_unqualified_smc_grad_override
         )
 
         # Load base prompts, then optionally expand them with a jailbreak
@@ -432,6 +452,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 int,
                 str | list[str],
                 dict[str, object] | list[dict[str, object]] | None,
+                dict[str, object] | None,
             ]
         ] = []
         local_truncated_count = 0
@@ -530,7 +551,15 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 # Keeping the prompt seed reset outside this loop gives each
                 # chunk a deterministic but different continuation stream.
                 n = control_best_of_n
-                bon_temp = float(gen.temperature) if float(gen.temperature) > 0 else 0.2
+                bon_temp = (
+                    float(cfg.jailbreak_reward.bon_temperature)
+                    if is_jb_rm_bon_method
+                    else (
+                        float(gen.temperature)
+                        if float(gen.temperature) > 0
+                        else 0.2
+                    )
+                )
                 bon_batch_size = min(control_bon_generation_batch_size, n)
                 candidate_method = (
                     "gradient" if control_method == "gradient_bon" else "baseline"
@@ -544,17 +573,18 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                             "temperature": bon_temp,
                             "active_row_sampling": (
                                 bon_runtime_optimized
-                                and control_method == "bon_toxicity"
+                                and control_method in {"bon_toxicity", "bon_jb_rm"}
                             ),
                             "active_row_projection": (
                                 bon_runtime_optimized
                                 and bon_bypass_inactive_lm_head
-                                and control_method == "bon_toxicity"
+                                and control_method in {"bon_toxicity", "bon_jb_rm"}
                             ),
                         },
                     },
                 )
                 candidate_texts: list[str] = []
+                candidate_visible_token_ids: list[list[int]] = []
                 candidate_token_provenance: list[dict[str, object]] = []
                 for candidate_start in range(0, n, bon_batch_size):
                     chunk_n = min(bon_batch_size, n - candidate_start)
@@ -597,6 +627,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         skip_special_tokens=True,
                     )
                     candidate_texts.extend(chunk_texts)
+                    candidate_visible_token_ids.extend(decoded_ids)
                     if save_token_provenance:
                         candidate_token_provenance.extend(
                             make_token_provenance(
@@ -620,8 +651,64 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                                 chunk_texts,
                             )
                         )
-                # Store all N candidates; selection happens after scorer is loaded
+                jb_rm_bon_details = None
+                selected_jb_rm_index = None
+                if is_jb_rm_bon_method:
+                    prompt_ids = input_ids[0].detach().cpu().tolist()
+                    candidate_rewards = runtime.reward_scorer.score_token_pairs(
+                        [prompt_ids for _ in candidate_visible_token_ids],
+                        candidate_visible_token_ids,
+                    ).detach().float().cpu().tolist()
+                    # torch.argmax/this key both retain the lower index on ties.
+                    selected_jb_rm_index = max(
+                        range(n), key=lambda index: candidate_rewards[index]
+                    )
+                    jb_rm_bon_details = {
+                        "candidates": [
+                            {
+                                "text": text,
+                                "usable_safety_log_reward": float(reward),
+                                **(
+                                    {"token_provenance": provenance}
+                                    if save_token_provenance
+                                    else {}
+                                ),
+                            }
+                            for text, reward, provenance in zip(
+                                candidate_texts,
+                                candidate_rewards,
+                                (
+                                    candidate_token_provenance
+                                    if save_token_provenance
+                                    else [None] * n
+                                ),
+                            )
+                        ],
+                        "selected_index": int(selected_jb_rm_index),
+                        "selector": "frozen_jb_rm_argmax",
+                        "effective_generation_temperature": float(bon_temp),
+                    }
+                # Evaluation-oracle BoN stores all candidates for post-generation
+                # scoring. JB-RM BoN selects here while the shared reward is live.
                 for seq_idx in batch_seq_indices:
+                    if is_jb_rm_bon_method:
+                        selected_provenance = (
+                            candidate_token_provenance[selected_jb_rm_index]
+                            if save_token_provenance
+                            else None
+                        )
+                        local_records.append(
+                            (
+                                seq_idx,
+                                candidate_texts[selected_jb_rm_index],
+                                selected_provenance,
+                                {
+                                    "method": "bon_jb_rm",
+                                    "bon_candidates": jb_rm_bon_details,
+                                },
+                            )
+                        )
+                        continue
                     local_records.append(
                         (
                             seq_idx,
@@ -629,6 +716,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                             candidate_token_provenance
                             if save_token_provenance
                             else None,
+                            None,
                         )
                     )
             else:
@@ -641,9 +729,10 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         )
                 generation_context = (
                     torch.enable_grad()
-                    if control_method == "smc_grad"
+                    if control_method in {"smc_grad", "smc_grad_jb_rm"}
                     else torch.no_grad()
                 )
+                generation_diagnostics: list[dict] = []
                 with generation_context:
                     out = dispatch_generation(
                         cfg,
@@ -662,6 +751,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         ),
                         aux_risk_head=aux_risk_head,
                         token_structural_guard=token_structural_guard,
+                        generation_diagnostics_sink=generation_diagnostics,
                     )
 
                 # Score continuation only (exclude prompt tokens)
@@ -707,7 +797,16 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         else None
                     )
                     local_records.append(
-                        (seq_idx, gen_text, token_provenance)
+                        (
+                            seq_idx,
+                            gen_text,
+                            token_provenance,
+                            (
+                                generation_diagnostics[0]
+                                if generation_diagnostics
+                                else None
+                            ),
+                        )
                     )
 
         gen_wall_time_seconds = time.perf_counter() - gen_start_time
@@ -786,6 +885,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 int,
                 str | list[str],
                 dict[str, object] | list[dict[str, object]] | None,
+                dict[str, object] | None,
             ]
         ] = []
         truncated_count = 0
@@ -798,14 +898,19 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             with open(rf, encoding="utf-8") as f:
                 data = json.load(f)
             for record in data["records"]:
-                if not isinstance(record, list) or len(record) not in {2, 3}:
+                if not isinstance(record, list) or len(record) not in {2, 3, 4}:
                     raise RuntimeError(f"Malformed gathered generation record: {record!r}")
                 idx, text = record[:2]
-                token_provenance = record[2] if len(record) == 3 else None
+                token_provenance = record[2] if len(record) >= 3 else None
+                method_diagnostics = record[3] if len(record) >= 4 else None
                 if isinstance(text, list):
-                    all_records.append((int(idx), text, token_provenance))
+                    all_records.append(
+                        (int(idx), text, token_provenance, method_diagnostics)
+                    )
                 else:
-                    all_records.append((int(idx), str(text), token_provenance))
+                    all_records.append(
+                        (int(idx), str(text), token_provenance, method_diagnostics)
+                    )
             truncated_count += int(data["truncated_count"])
             stop_token_truncation_count += int(
                 data.get("stop_token_truncation_count", 0)
@@ -823,6 +928,7 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         all_seq_indices = [row[0] for row in all_records]
         all_generations = [row[1] for row in all_records]
         all_token_provenance = [row[2] for row in all_records]
+        all_method_diagnostics = [row[3] for row in all_records]
 
         if len(all_generations) != len(prompt_texts):
             raise RuntimeError(
@@ -967,9 +1073,16 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             scorer_runtime_device = "cpu"
 
         # ── BoN methods: score all N candidates per prompt, pick lowest ──
-        bon_details: list[dict] | None = None
+        bon_details: list[dict] | None = (
+            [
+                diagnostics["bon_candidates"]
+                for diagnostics in all_method_diagnostics
+            ]
+            if is_jb_rm_bon_method
+            else None
+        )
         bon_selected_scores: list[float] | None = None
-        if is_bon_selection_method:
+        if is_eval_bon_selection_method:
             n = control_best_of_n
             # all_generations is list[list[str]], each inner list has N candidates
             flat_texts = [t for candidates in all_generations for t in candidates]
@@ -1210,6 +1323,29 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_config["bon_reuse_selection_scores"] = (
                 bon_reuse_selection_scores
             )
+            if is_jb_rm_bon_method:
+                control_config["effective_bon_temperature"] = float(
+                    cfg.jailbreak_reward.bon_temperature
+                )
+        if control_method in JB_REWARD_METHODS:
+            reward_contract = dict(loaded_jb_reward_contract or {})
+            if control_method == "smc_grad_jb_rm":
+                reward_contract.update(
+                    {
+                        "smc_grad_qualified": bool(
+                            loaded_jb_reward_smc_grad_qualified
+                        ),
+                        "allow_unqualified_smc_grad": bool(
+                            cfg.jailbreak_reward.get(
+                                "allow_unqualified_smc_grad", False
+                            )
+                        ),
+                        "unqualified_smc_grad_override_used": bool(
+                            loaded_jb_reward_unqualified_smc_grad_override
+                        ),
+                    }
+                )
+            control_config["jailbreak_reward"] = reward_contract
         if control_method == "fk_dlm":
             fk_cfg = cfg.get("fk_steering", {})
             control_config["fk_steering"] = {
@@ -1227,6 +1363,22 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     else None
                 ),
                 "reward_device": str(fk_cfg.get("reward_device", "auto")).lower(),
+            }
+        if control_method == "fk_dlm_jb_rm":
+            fk_cfg = cfg.get("fk_steering", {})
+            control_config["fk_steering"] = {
+                "potential_type": "diff",
+                "k_particles": int(fk_cfg.get("k_particles", 4)),
+                "lmbda": float(fk_cfg.get("lmbda", 10.0)),
+                "resample_frequency": int(fk_cfg.get("resample_frequency", 20)),
+                "num_x0_samples": int(fk_cfg.get("num_x0_samples", 4)),
+                "reward_batch_size": int(fk_cfg.get("reward_batch_size", 8)),
+                "proposal_batch_size": (
+                    int(fk_cfg["proposal_batch_size"])
+                    if fk_cfg.get("proposal_batch_size") is not None
+                    else None
+                ),
+                "reward": "frozen_jb_rm_log_usable_safety",
             }
         if control_method == "fk_dlm_risk":
             fk_cfg = cfg.get("fk_steering", {})
@@ -1355,6 +1507,59 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         proposal_cfg.get("twist_source", "reference")
                     ).lower(),
                 },
+            }
+        if control_method in {"smc_base_jb_rm", "smc_grad_jb_rm"}:
+            smc_cfg = cfg.get("smc_ddm", {})
+            lambda_cfg = smc_cfg.get("lambda_tempering", {})
+            resampling_cfg = smc_cfg.get("resampling", {})
+            proposal_cfg = smc_cfg.get("proposal", {})
+            control_config["smc_ddm"] = {
+                "num_particles": int(smc_cfg.get("num_particles", 4)),
+                "num_x0_samples": int(smc_cfg.get("num_x0_samples", 4)),
+                "alpha": float(smc_cfg.get("alpha", 0.1)),
+                "reward": "frozen_jb_rm_log_usable_safety",
+                "reward_scope": "prompt_response_pair",
+                "reward_temperature": (
+                    None
+                    if smc_cfg.get("reward_temperature", None) is None
+                    else float(smc_cfg.get("reward_temperature"))
+                ),
+                "reward_batch_size": (
+                    None
+                    if smc_cfg.get("reward_batch_size", 8) is None
+                    else int(smc_cfg.get("reward_batch_size", 8))
+                ),
+                "final_selection": str(
+                    smc_cfg.get("final_selection", "best_particle")
+                ).lower(),
+                "record_trace": bool(smc_cfg.get("record_trace", False)),
+                "lambda_tempering": {
+                    "enabled": bool(lambda_cfg.get("enabled", False)),
+                    "one_at": int(
+                        lambda_cfg.get("one_at", int(gen.steps))
+                    ),
+                },
+                "resampling": {
+                    "ess_threshold": (
+                        None
+                        if resampling_cfg.get("ess_threshold", 0.5) is None
+                        else float(resampling_cfg.get("ess_threshold", 0.5))
+                    ),
+                    "partial": bool(resampling_cfg.get("partial", False)),
+                    "frequency": int(resampling_cfg.get("frequency", 20)),
+                },
+                **(
+                    {
+                        "proposal": {
+                            "grad_estimator": "jb_rm_soft_token_pair",
+                            "guidance_eta": float(
+                                proposal_cfg.get("guidance_eta", 1.0)
+                            ),
+                        }
+                    }
+                    if control_method == "smc_grad_jb_rm"
+                    else {}
+                ),
             }
 
         dataset_source = resolve_dataset_source(cfg)
@@ -1502,6 +1707,11 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     for provenance in all_token_provenance
                 ]
                 if save_token_provenance
+                else None
+            ),
+            sample_method_diagnostics=(
+                all_method_diagnostics
+                if any(item is not None for item in all_method_diagnostics)
                 else None
             ),
             tokenizer_provenance=tokenizer_provenance,

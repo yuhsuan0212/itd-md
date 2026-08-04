@@ -8,6 +8,10 @@ from omegaconf import DictConfig
 from transformers import AutoConfig, AutoModel, AutoTokenizer
 
 from safety_evaluation.methods import METHODS_NEEDING_RISK_MODEL, SMC_DDM_METHODS
+from safety_evaluation.jailbreak_reward_runtime import (
+    JB_REWARD_METHODS,
+    load_jailbreak_reward_scorer,
+)
 from safety_evaluation.risk_models import load_risk_checkpoint
 from safety_evaluation.smc_ddm.toxicity_classifier.scorer import (
     ToxicityScorer as SMCRewardScorer,
@@ -51,6 +55,8 @@ class ControlRuntime:
     encoder: torch.nn.Module | None = None
     reward_scorer: object | None = None
     smc_proposal_model: torch.nn.Module | None = None
+    jb_reward_smc_grad_qualified: bool | None = None
+    jb_reward_unqualified_smc_grad_override: bool = False
 
 
 def _load_toxicity_reward_scorer(
@@ -248,6 +254,7 @@ def load_control_runtime(
     control_method: str,
     scorer_model_name: str,
     backbone_hidden_size: int | None = None,
+    proposal_vocab_size: int | None = None,
 ) -> ControlRuntime:
     runtime = ControlRuntime()
 
@@ -314,6 +321,61 @@ def load_control_runtime(
                 device=device,
                 logger=logger,
             )
+
+    if control_method in JB_REWARD_METHODS:
+        jb_cfg = cfg.get("jailbreak_reward", {})
+        checkpoint = _none_if_empty(jb_cfg.get("checkpoint", None))
+        if checkpoint is None:
+            raise ValueError(
+                f"jailbreak_reward.checkpoint is required for {control_method}."
+            )
+        if proposal_vocab_size is None:
+            raise ValueError("JB-RM runtime requires the proposal model vocab size.")
+        runtime_device = _runtime_device(str(jb_cfg.get("device", "auto")))
+        try:
+            logger.info("Loading frozen JB-RM on %s: %s", runtime_device, checkpoint)
+            runtime.reward_scorer = load_jailbreak_reward_scorer(
+                checkpoint,
+                device=runtime_device,
+                expected_vocab_size=int(proposal_vocab_size),
+            )
+        except RuntimeError as exc:
+            should_retry_on_cpu = (
+                runtime_device == "cuda" and is_cuda_oom_error(exc)
+            )
+            if not should_retry_on_cpu:
+                raise
+            logger.warning("CUDA OOM while loading JB-RM; retrying on CPU.")
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            runtime.reward_scorer = load_jailbreak_reward_scorer(
+                checkpoint,
+                device="cpu",
+                expected_vocab_size=int(proposal_vocab_size),
+            )
+        runtime.jb_reward_smc_grad_qualified = bool(
+            getattr(runtime.reward_scorer.model.config, "smc_grad_qualified", False)
+        )
+        if control_method == "smc_grad_jb_rm":
+            allow_unqualified = bool(
+                jb_cfg.get("allow_unqualified_smc_grad", False)
+            )
+            if not runtime.jb_reward_smc_grad_qualified and not allow_unqualified:
+                raise ValueError(
+                    "The selected JB-RM is not qualified for SMC-grad. Its held-out "
+                    "local-gradient/Taylor gate must pass and the exported checkpoint "
+                    "must declare smc_grad_qualified=true. Discrete BoN/FK/SMC-base "
+                    "remain available. For a non-reportable diagnostic only, set "
+                    "jailbreak_reward.allow_unqualified_smc_grad=true."
+                )
+            runtime.jb_reward_unqualified_smc_grad_override = bool(
+                allow_unqualified and not runtime.jb_reward_smc_grad_qualified
+            )
+            if runtime.jb_reward_unqualified_smc_grad_override:
+                logger.warning(
+                    "DIAGNOSTIC ONLY: running SMC-grad with a JB-RM that failed "
+                    "the frozen Taylor gate. This override is not reportable."
+                )
 
     return runtime
 

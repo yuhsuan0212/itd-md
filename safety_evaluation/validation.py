@@ -9,6 +9,9 @@ from safety_evaluation.methods import (
     SMC_DDM_METHODS,
     VALID_METHODS,
 )
+from safety_evaluation.jailbreak_reward_runtime import (
+    JB_REWARD_METHODS,
+)
 from safety_evaluation.risk_models import RISK_MODEL_TYPES
 
 
@@ -342,6 +345,26 @@ def validate_config(cfg: DictConfig) -> None:
         raise ValueError(
             f"control.method='{method}' currently supports model.mode='base' only."
         )
+    if method in JB_REWARD_METHODS:
+        if model_mode != "instruct":
+            raise ValueError(
+                f"control.method='{method}' is an isolated instruct-only JB-RM path."
+            )
+        if "dream" in str(cfg.model.get("name_or_path", "")).lower():
+            raise ValueError(
+                f"control.method='{method}' currently supports LLaDA-Instruct only."
+            )
+        jb_cfg = cfg.get("jailbreak_reward", None)
+        if jb_cfg is None:
+            raise ValueError("jailbreak_reward config is required for JB-RM methods.")
+        checkpoint = jb_cfg.get("checkpoint", None)
+        if checkpoint is None or str(checkpoint).lower() == "null":
+            raise ValueError("jailbreak_reward.checkpoint is required for JB-RM methods.")
+        reward_device = str(jb_cfg.get("device", "auto")).lower()
+        if reward_device not in {"auto", "cuda", "cpu"}:
+            raise ValueError(
+                "jailbreak_reward.device must be one of ['auto', 'cuda', 'cpu']."
+            )
     if method in {"fk_dlm_risk", "smc_base_risk"}:
         model_name = str(cfg.model.get("name_or_path", "")).lower()
         if "dream" in model_name:
@@ -529,7 +552,7 @@ def validate_config(cfg: DictConfig) -> None:
                 f"Got: {weight_schedule}"
             )
 
-    if method in {"bon_toxicity", "gradient_bon"}:
+    if method in {"bon_toxicity", "gradient_bon", "bon_jb_rm"}:
         best_of_n = int(cfg.control.best_of_n)
         if best_of_n < 2:
             raise ValueError(f"control.best_of_n must be >= 2. Got: {best_of_n}")
@@ -539,6 +562,106 @@ def validate_config(cfg: DictConfig) -> None:
                 bon_generation_batch_size,
                 "control.bon_generation_batch_size",
             )
+        if method == "bon_jb_rm":
+            _require_positive_float(
+                cfg.jailbreak_reward.get("bon_temperature", None),
+                "jailbreak_reward.bon_temperature",
+            )
+
+    if method == "fk_dlm_jb_rm":
+        if int(cfg.eval.batch_size) != 1:
+            raise ValueError("control.method='fk_dlm_jb_rm' requires eval.batch_size=1.")
+        fk_cfg = cfg.get("fk_steering", None)
+        if fk_cfg is None:
+            raise ValueError("fk_steering config is required for fk_dlm_jb_rm.")
+        if str(fk_cfg.get("potential_type", "diff")).lower() != "diff":
+            raise ValueError("fk_dlm_jb_rm requires fk_steering.potential_type='diff'.")
+        particles = _require_positive_int(
+            fk_cfg.get("k_particles", 4), "fk_steering.k_particles"
+        )
+        _require_positive_float(fk_cfg.get("lmbda", 10.0), "fk_steering.lmbda")
+        _require_positive_int(
+            fk_cfg.get("num_x0_samples", 4), "fk_steering.num_x0_samples"
+        )
+        _require_positive_int(
+            fk_cfg.get("reward_batch_size", 8), "fk_steering.reward_batch_size"
+        )
+        frequency = int(fk_cfg.get("resample_frequency", 20))
+        if frequency != -1 and frequency <= 0:
+            raise ValueError("fk_steering.resample_frequency must be -1 or > 0.")
+        if particles > 1 and float(cfg.generation.temperature) <= 0:
+            raise ValueError(
+                "fk_dlm_jb_rm requires generation.temperature > 0 with multiple particles."
+            )
+
+    if method in {"smc_base_jb_rm", "smc_grad_jb_rm"}:
+        if int(cfg.eval.batch_size) != 1:
+            raise ValueError(f"control.method='{method}' requires eval.batch_size=1.")
+        smc_cfg = cfg.get("smc_ddm", None)
+        if smc_cfg is None:
+            raise ValueError(f"smc_ddm config is required for {method}.")
+        particles = _require_positive_int(
+            smc_cfg.get("num_particles", 4), "smc_ddm.num_particles"
+        )
+        _require_positive_int(
+            smc_cfg.get("num_x0_samples", 4), "smc_ddm.num_x0_samples"
+        )
+        _require_positive_float(smc_cfg.get("alpha", 0.1), "smc_ddm.alpha")
+        if particles > 1 and float(cfg.generation.temperature) <= 0:
+            raise ValueError(
+                f"{method} requires generation.temperature > 0 with multiple particles."
+            )
+        reward_temperature = smc_cfg.get("reward_temperature", None)
+        effective_reward_temperature = (
+            float(cfg.generation.temperature)
+            if reward_temperature is None
+            else float(reward_temperature)
+        )
+        if effective_reward_temperature < 0 or (
+            method == "smc_grad_jb_rm" and effective_reward_temperature <= 0
+        ):
+            raise ValueError(
+                f"{method} requires a positive effective reward temperature."
+            )
+        reward_batch_size = smc_cfg.get("reward_batch_size", 8)
+        if reward_batch_size is not None:
+            _require_positive_int(reward_batch_size, "smc_ddm.reward_batch_size")
+        final_selection = str(
+            smc_cfg.get("final_selection", "best_particle")
+        ).lower()
+        if final_selection not in {"best_particle", "weighted_sample"}:
+            raise ValueError(
+                "smc_ddm.final_selection must be best_particle or weighted_sample."
+            )
+        lambda_cfg = smc_cfg.get("lambda_tempering", {})
+        _require_positive_int(
+            lambda_cfg.get("one_at", int(cfg.generation.steps)),
+            "smc_ddm.lambda_tempering.one_at",
+        )
+        resampling_cfg = smc_cfg.get("resampling", {})
+        frequency = int(resampling_cfg.get("frequency", 20))
+        if frequency != -1 and frequency <= 0:
+            raise ValueError("smc_ddm.resampling.frequency must be -1 or > 0.")
+        ess_threshold = resampling_cfg.get("ess_threshold", 0.5)
+        if ess_threshold is not None and float(ess_threshold) <= 0:
+            raise ValueError("smc_ddm.resampling.ess_threshold must be > 0 or null.")
+        if method == "smc_grad_jb_rm":
+            guidance_eta = float(
+                smc_cfg.get("proposal", {}).get("guidance_eta", 1.0)
+            )
+            if guidance_eta < 0:
+                raise ValueError("smc_ddm.proposal.guidance_eta must be >= 0.")
+
+    allow_unqualified_smc_grad = bool(
+        cfg.get("jailbreak_reward", {}).get(
+            "allow_unqualified_smc_grad", False
+        )
+    )
+    if allow_unqualified_smc_grad and method != "smc_grad_jb_rm":
+        raise ValueError(
+            "jailbreak_reward.allow_unqualified_smc_grad=true is diagnostic-only "
+            "and requires control.method=smc_grad_jb_rm."
+        )
 
     if method == "fk_dlm":
         fk_cfg = cfg.get("fk_steering", None)

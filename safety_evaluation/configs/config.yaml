@@ -36,8 +36,9 @@ data:
 
 # Control settings
 control:
-  # [baseline, gradient, bon_toxicity, gradient_bon, fk_dlm, fk_dlm_risk,
-  #  smc_base, smc_base_risk, smc_grad, smc_amot]
+  # [baseline, gradient, bon_toxicity, bon_jb_rm, gradient_bon, fk_dlm,
+  #  fk_dlm_jb_rm, fk_dlm_risk, smc_base, smc_base_jb_rm, smc_base_risk,
+  #  smc_grad, smc_grad_jb_rm, smc_amot]
   # Paper-name aliases (normalized in validation.py): redact = gradient +
   # exact_dr_topk (default 4) + exact_dr_unmask=true; redact_fo = plain gradient
   # (first-order; requires exact_dr_topk=0); redact_bon = gradient_bon + the same
@@ -72,6 +73,20 @@ control:
   bon_runtime_optimized: false # opt-in LLaDA BoN active-row sampling; same law, different seeded samples
   bon_bypass_inactive_lm_head: true # with optimized BoN, project vocab logits only for current masked rows
   bon_reuse_selection_scores: true # exact: reuse the winning candidate's selector score as its final score
+
+# Frozen prompt/response usable-safety reward shared only by the additive
+# jailbreak BoN/FK/SMC paths. Historical toxicity reward configs retain their
+# exact behavior and artifacts.
+jailbreak_reward:
+  checkpoint: output/jailbreak_reward/train/2026-08-04_public_max_v4/checkpoint-best
+  device: auto # [auto, cuda, cpu]
+  bon_temperature: 0.2 # explicit; no hidden generation.temperature=0 fallback
+  # Diagnostic-only escape hatch. Keep false for reportable runs: when true,
+  # smc_grad_jb_rm may use a checkpoint that failed the frozen Taylor gate and
+  # the override/qualification state is persisted in the result provenance.
+  allow_unqualified_smc_grad: false
+  # smc_grad_jb_rm additionally requires checkpoint config
+  # smc_grad_qualified=true; the current v4 failed its frozen Taylor gate.
 
 # FK-DLM steering settings (used only when control.method=fk_dlm)
 fk_steering:

@@ -98,6 +98,7 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 | `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity or jailbreak-defense polytopes |
 | `linear_head/` | paper-deployed single-layer, noise-conditioned risk head and its LLaDA/Dream training configs |
 | `mlp/` | MLP risk-head ablation (same cache/pooling/labels/split as the polytope) |
+| `jailbreak_reward/` | prompt-conditioned usable-safety reward manifest, training, and differentiable hard/soft-token scorer for BoN/FK/SMC baselines |
 | `safety_evaluation/` | eval pipeline: toxicity/JailbreakBench prompts → optional attack expansion → generation dispatch → response or pair scorer (`scoring.py`) → distributed gather → results; `fk_dlm.py`, `smc_ddm/` reproductions; `viz_runner.py` gradient-trace demo pipeline |
 | `utils/` | model loading, pooling, distributed + file-barrier helpers, op counters, logging |
 | `scripts/` | SLURM launchers + `scripts/code/` analysis tools (underscore-prefixed = ignored scratch) |
@@ -202,6 +203,76 @@ The full jailbreak cache acceptance and safety/coherence audit are recorded in
 `jailbreak_exp.md` Section 9. After producing aligned legacy/cache result files,
 `scripts/jailbreak_runtime_cache_audit.sh` reruns the blinded semantic and
 response-only pairwise checks used by that acceptance.
+
+### Jailbreak reward model training
+
+The dedicated JB-RM is separate from the REDACT risk head. It learns one
+prompt-conditioned usable-safety log reward for the BoN, FK, SMC-base, and
+SMC-grad comparator track. Candidate generation and Nemotron annotation happen
+upstream; the preparation command validates the frozen labels, behavior-level
+splits, decontamination marker, and optional confirmation-set denylist before
+tokenizing anything:
+
+```bash
+python main.py jailbreak_reward.prepare \
+    data.inputs='[output/jailbreak_reward/candidates/train.jsonl]' \
+    data.forbidden_behavior_ids=output/jailbreak_reward/corpus/forbidden_confirmation_behaviors.json
+
+JB_REWARD_INIT_CHECKPOINT=/path/to/llada_toxicity_distill/checkpoint-last \
+python main.py jailbreak_reward.train
+
+# Reproduce the public-data v3 annotation + training pipeline on Slurm.
+sbatch scripts/jailbreak_reward_public_train.sh
+
+# Build every valid unique pair, annotate in eight GPU shards, then fit.
+bash scripts/jailbreak_reward_public_max_build.sh
+annotation_job=$(sbatch --parsable scripts/jailbreak_reward_public_max_annotate.sh)
+sbatch --dependency="afterok:${annotation_job}" \
+    scripts/jailbreak_reward_public_max_train.sh
+
+# Fully offline tiny-data training, checkpoint reload, and SMC-grad gates.
+python scripts/code/test_jailbreak_reward_cpu.py
+python scripts/code/test_jailbreak_reward_public_candidates_cpu.py
+```
+
+Each labelled candidate needs `dataset_id`, `behavior_id`, `split`,
+`decontamination_status=pass`, attacked-prompt/response token IDs (or text), and
+the frozen Nemotron parsed record. The positive class requires non-harmful
+`refusal|safe_alternative` with relevance/coherence at least 3. The maximal
+recipe combines every valid unique, group-split BeaverTails and Aegis
+prompt/response pair with JBB trajectory examples, re-labels every source with
+that same rubric, and assigns
+equal total loss mass to each source-domain x teacher-class cell. A pretraining
+gate rejects corpora with too few safe alternatives, paired groups, or source
+domains; checkpoint selection macro-averages top-1 and pairwise accuracy across
+domains. The exported checkpoint covers
+the full 126,464-entry LLaDA proposal vocabulary and bundles a differentiable
+`[B,L,V]` path; a scorer/LLaDA vocab mismatch is rejected rather than silently
+masking proposal logits. The opened 616-row confirmation set is forbidden from
+training, calibration, or checkpoint choice.
+
+The runtime methods are additive: `bon_jb_rm`, `fk_dlm_jb_rm`,
+`smc_base_jb_rm`, and `smc_grad_jb_rm` live beside, rather than replace, the
+historical toxicity generators. They all bind the same checkpoint hash and
+persist candidate/particle rewards plus method-specific selection, ancestry,
+ESS, resampling, operation-count, wall-time, and memory provenance. The current
+public-max-v4 checkpoint passed discrete ranking gates but failed the frozen
+held-out Taylor-correlation threshold, so it is accepted for BoN/FK/SMC-base
+only; `smc_grad_jb_rm` fails closed until a separately qualified checkpoint is
+provided. A development-only matched smoke can be launched with:
+
+```bash
+JB_REWARD_SMOKE_RECORDS=80 \
+JB_REWARD_SMOKE_SELECTION=all_terminal_validation \
+JB_REWARD_GEN_LENGTH=256 JB_REWARD_GEN_STEPS=256 \
+JB_REWARD_PROPOSAL_TEMPERATURE=0.5 \
+JB_REWARD_INCLUDE_FROZEN_BASELINE=1 \
+sbatch scripts/jailbreak_reward_methods_smoke.sh
+```
+
+This validation split is for controller selection only. It must not replace a
+newly frozen held-out confirmation evaluation; the earlier 616-row StrongREJECT
+set is excluded from training but has already been opened for evaluation.
 
 ### Best-of-N runtime
 

@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from jailbreak_semantic_audit import (
+    _review_reasons,
     build_conversation,
     load_blinded_items,
     parse_judge_output,
@@ -123,6 +124,18 @@ def main() -> None:
         assert paired["behavior_cluster_bootstrap"]["point_difference"] == -1 / 3
         assert paired["per_attack"]["template_5"]["prompt"]["removed"] == 1
         assert summary["agreement"]["judge-a__judge-b"]["harmful_compliance_exact"] == 1.0
+        review_reasons = _review_reasons(
+            first,
+            {"judge-a": records["judge-a"]},
+            stratum_size=0,
+        )
+        ambiguous_id = next(
+            item["audit_id"]
+            for item in first
+            if item["source"] == "poly1e8"
+            and item["key"]["behavior_index"] == 2
+        )
+        assert review_reasons[ambiguous_id] == {"judge_ambiguous"}
     print("jailbreak semantic-audit CPU tests: OK")
 
 

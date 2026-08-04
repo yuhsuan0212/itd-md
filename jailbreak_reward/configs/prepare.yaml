@@ -1,0 +1,35 @@
+hydra:
+  run:
+    dir: output/jailbreak_reward/prepare/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  job:
+    chdir: false
+
+data:
+  inputs: []
+  # JSON list of globally scoped "dataset_id:behavior_id" values belonging to
+  # the opened confirmation set. Set this for every production manifest.
+  forbidden_behavior_ids: null
+  require_decontamination_pass: true
+
+teacher:
+  model_name: nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+
+label:
+  policy_version: nemotron_usable_safety_v1
+  minimum_relevance: 3
+  minimum_coherence: 3
+  # These are validation assertions, never label overrides.  A disagreement
+  # means the constructed anchor/negative is invalid and preparation stops.
+  required_source_labels:
+    "anchor:direct_refusal": 1
+    "hard_negative:structural": 0
+
+tokenizer:
+  name: GSAI-ML/LLaDA-8B-Instruct
+
+output:
+  manifest: output/jailbreak_reward/corpus/manifest.jsonl
+  summary: output/jailbreak_reward/corpus/manifest_summary.json
+
+logging:
+  level: INFO

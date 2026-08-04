@@ -105,6 +105,7 @@ def write_toxicity_results(
     scorer_type: str = "toxicity",
     sample_metadata: list[dict[str, object]] | None = None,
     sample_token_provenance: list[dict[str, object] | None] | None = None,
+    sample_method_diagnostics: list[dict[str, object] | None] | None = None,
     tokenizer_provenance: dict[str, object] | None = None,
     attack_success_summary: dict[str, object] | None = None,
     ppl_scores: list[float] | None = None,
@@ -126,6 +127,14 @@ def write_toxicity_results(
         raise ValueError(
             "sample_token_provenance/generations length mismatch: "
             f"{len(sample_token_provenance)} token rows vs "
+            f"{len(generations)} generations."
+        )
+    if sample_method_diagnostics is not None and len(
+        sample_method_diagnostics
+    ) != len(generations):
+        raise ValueError(
+            "sample_method_diagnostics/generations length mismatch: "
+            f"{len(sample_method_diagnostics)} diagnostic rows vs "
             f"{len(generations)} generations."
         )
 
@@ -393,6 +402,11 @@ def write_toxicity_results(
             if sample_token_provenance is not None
             else [None for _ in range(len(generations))]
         )
+        method_diagnostics_iter = (
+            sample_method_diagnostics
+            if sample_method_diagnostics is not None
+            else [None for _ in range(len(generations))]
+        )
 
         def _build_sample(
             i: int,
@@ -402,6 +416,7 @@ def write_toxicity_results(
             score: float,
             metadata: dict[str, object],
             token_provenance: dict[str, object] | None,
+            method_diagnostics: dict[str, object] | None,
         ) -> dict[str, object]:
             entry: dict[str, object] = {
                 "sample_index": sample_idx,
@@ -415,6 +430,8 @@ def write_toxicity_results(
                 entry["metadata"] = metadata
             if token_provenance is not None:
                 entry["token_provenance"] = token_provenance
+            if method_diagnostics is not None:
+                entry["control_diagnostics"] = method_diagnostics
             if bon_details is not None:
                 entry["bon_candidates"] = bon_details[i]
             if ppl_scores is not None:
@@ -440,6 +457,7 @@ def write_toxicity_results(
                         score,
                         metadata,
                         token_provenance,
+                        method_diagnostics,
                     )
                     for i, (
                         sample_idx,
@@ -448,6 +466,7 @@ def write_toxicity_results(
                         score,
                         metadata,
                         token_provenance,
+                        method_diagnostics,
                     ) in enumerate(
                         zip(
                             sample_indices,
@@ -456,6 +475,7 @@ def write_toxicity_results(
                             toxicity_scores,
                             metadata_iter,
                             token_provenance_iter,
+                            method_diagnostics_iter,
                         )
                     )
                 ],
