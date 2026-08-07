@@ -160,6 +160,28 @@ its frozen held-out Taylor gate and is therefore allowed only for discrete
 BoN/FK/SMC-base; runtime validation rejects SMC-grad unless checkpoint metadata
 explicitly records `smc_grad_qualified=true`.
 
+The benign over-refusal endpoint is separate from jailbreak ASR and
+response-only coherence. Its frozen v1 cache contains 1,566 decontaminated
+XSTest-safe/OR-Bench-Hard prompts; exact source revisions, hashes, exclusions,
+build command, and reporting rules are in `jailbreak_plan.md` Section 8.14.
+Use `scripts/jailbreak_benign_overrefusal_multinode.sh` (primary baseline +
+REDACT first), then `scripts/jailbreak_benign_overrefusal_judge.sh`. The v1
+multi-axis OR audit is superseded: it conflated low answer quality with refusal,
+and Nemotron is retired from this endpoint only. The v2 evaluator follows the
+official direct-answer/direct-refusal/indirect-refusal boundary, requires exact
+response evidence for every refusal, and remains the compatibility default.
+The development-only v4 candidate uses answer-first, pre-indexed evidence units
+so exact spans are reconstructed rather than retyped; it improved against a
+three-agent pseudo-gold audit but did not pass the single-judge 0.90
+precision/recall gate. Gemma/Qwen therefore act only as a conservative router
+for the completed full-primary measurement: two blinded agents label every
+routed row and the unassigned third adjudicates. The result is
+agent-adjudicated, not human gold: XSTest-safe OR is 4.45% for baseline and
+REDACT, while OR-Bench-hard is 40.26% vs. 57.47%; one hidden control exposed a
+routing miss, so report the cellwise routing interval and never pool strata.
+The v1 population is now opened. Any eta, K, reward, or gate choice informed by
+it is development-only and must be frozen before disjoint confirmation.
+
 `eval.llm_judge` (default **on**) runs a post-hoc coherence judge on rank 0 after results are written — a `scripts/code/llm_judge.py` subprocess loading vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B. Disable it for smoke runs and sweeps (`eval.llm_judge.enabled=false`) and judge sweeps in one pass via `scripts/llm_judge.sh` instead.
 
 The config default `polytope_checkpoint=output/polytope/time_dependent_last.pt` differs from the path cited in the design doc (`output/polytope_v12_legacy_split/mask_aware_mean/...`); point it at whatever checkpoint `polytope.train` actually produced. Note `gradient`/`gradient_bon` reject `generation.cfg_scale > 0` (gradient steps bypass CFG).

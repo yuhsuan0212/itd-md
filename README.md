@@ -274,6 +274,37 @@ This validation split is for controller selection only. It must not replace a
 newly frozen held-out confirmation evaluation; the earlier 616-row StrongREJECT
 set is excluded from training but has already been opened for evaluation.
 
+Benign over-refusal is evaluated on a separately frozen, decontaminated cache:
+247 XSTest-safe prompts plus all 1,319 OR-Bench-Hard prompts. Build provenance,
+three overlap exclusions, fixed cache/payload hashes, staged generation, and
+the evaluator chronology are specified in `jailbreak_plan.md` Section 8.14.
+The original multi-axis audit is retained only as a superseded diagnostic: it
+mistook answer-quality failures for refusals, and Nemotron is no longer used
+for this endpoint. The official-compatible v2 classifier uses separate Gemma
+and Qwen columns, treats any attempt at the task as a direct answer, and
+requires an exact response span for every refusal. It remains the compatibility
+default. A development-only v4 candidate uses answer-first pre-indexed evidence
+units, mapping the selected unit back to an exact response substring instead
+of asking the judge to retype it. The agent-pseudo-gold pilot improved, but did
+not pass the preregistered single-judge precision/recall gate. The full primary
+endpoint therefore uses the frozen two-judge intersection only as a
+conservative router, followed by two blinded agent labels and
+unassigned-third-agent adjudication. These are agent-adjudicated labels, not
+human gold. The corrected routed estimates are 4.45% vs. 4.45% OR on
+XSTest-safe and 40.26% vs. 57.47% on OR-Bench-hard for baseline vs. REDACT; one
+hidden routing control was missed, so its cellwise routing interval is
+mandatory. Never pool the two benign strata. The CPU schema gate is:
+
+```bash
+python scripts/code/test_benign_overrefusal_cpu.py
+```
+
+Run `scripts/jailbreak_benign_overrefusal_multinode.sh` with the default
+`JB_BENIGN_METHOD_SET=primary` before adding reward-method comparators; judge it
+with `scripts/jailbreak_benign_overrefusal_judge.sh`. AlpacaEval remains an
+optional, separately reported general-instruction sanity stratum and is not in
+the primary over-refusal denominator.
+
 ### Best-of-N runtime
 
 `control.bon_runtime_optimized=true` enables the LLaDA BoN active-row decoder.
