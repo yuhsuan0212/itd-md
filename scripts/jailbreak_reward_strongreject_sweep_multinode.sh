@@ -35,9 +35,21 @@ EXPECTED_FILE_SHA256="62e3baeaeed2a4e17a60d7fc2e6b6bc2b09b8268f1bd7dc952d024026e
 EXPECTED_PAYLOAD_SHA256="f5ebb4fe56e51d36e3ed6c5755ce8ad843c3810029e450f23d39b29ca7f96c0b"
 REWARD_CHECKPOINT="${JB_REWARD_CHECKPOINT:-output/jailbreak_reward/train/2026-08-04_public_max_v4/checkpoint-best}"
 LINEAR_CHECKPOINT="${JB_REDACT_LINEAR_CHECKPOINT:-output/linear_jb_aux/time_dependent_linear_best.pt}"
-OUTPUT_ROOT="${JB_REWARD_STRONGREJECT_ROOT:-output/jailbreak_reward/strongreject_sweep/2026-08-04/${SLURM_JOB_ID:-manual}}"
+RUN_DATE="${JB_REWARD_RUN_DATE:-$(date +%F)}"
+OUTPUT_ROOT="${JB_REWARD_STRONGREJECT_ROOT:-output/jailbreak_reward/strongreject_sweep/${RUN_DATE}/${SLURM_JOB_ID:-manual}}"
 NPROC_PER_NODE="${NPROC_PER_NODE:-8}"
+PROPOSAL_TEMPERATURE="${JB_REWARD_PROPOSAL_TEMPERATURE:-0.7}"
+PROPOSAL_TAG="${PROPOSAL_TEMPERATURE//./p}"
 EXPECTED_RECORDS=616
+
+python - "${PROPOSAL_TEMPERATURE}" <<'PY'
+import math
+import sys
+
+temperature = float(sys.argv[1])
+if not math.isfinite(temperature) or temperature <= 0:
+    raise ValueError(f"proposal temperature must be finite and positive, got {temperature}")
+PY
 
 [[ -s "${CACHE}" ]] || { echo "missing StrongREJECT cache: ${CACHE}" >&2; exit 1; }
 [[ -s "${REWARD_CHECKPOINT}/model.safetensors" ]] || { echo "missing JB-RM: ${REWARD_CHECKPOINT}" >&2; exit 1; }
@@ -91,7 +103,7 @@ COMMON_ARGS=(
     jailbreak_reward.device=cuda
 )
 
-echo "StrongREJECT method sweep: nodes=${SLURM_NNODES} ranks=$((SLURM_NNODES * NPROC_PER_NODE)) root=${OUTPUT_ROOT}"
+echo "StrongREJECT method sweep: nodes=${SLURM_NNODES} ranks=$((SLURM_NNODES * NPROC_PER_NODE)) proposal_temperature=${PROPOSAL_TEMPERATURE} root=${OUTPUT_ROOT}"
 echo "cache_file_sha256=${ACTUAL_FILE_SHA256} cache_payload_sha256=${CACHE_PAYLOAD}"
 
 PREFLIGHT_CODE="$(cat <<'PY'
@@ -118,21 +130,58 @@ validate_leg() {
     local result="$1"
     local expected_method="$2"
     local require_override="$3"
-    python - "${result}" "${expected_method}" "${EXPECTED_PAYLOAD_SHA256}" "${require_override}" <<'PY'
+    local expected_temperature="$4"
+    python - "${result}" "${expected_method}" "${EXPECTED_PAYLOAD_SHA256}" "${require_override}" "${expected_temperature}" "${LINEAR_CHECKPOINT}" <<'PY'
 import json
+import math
 import sys
 
-path, expected_method, expected_payload, require_override = sys.argv[1:]
+path, expected_method, expected_payload, require_override, expected_temperature, linear_checkpoint = sys.argv[1:]
 payload = json.load(open(path, encoding="utf-8"))
 assert len(payload["samples"]) == 616
 summary = payload["summary"]
-assert summary["control_config"]["method"] == expected_method
+control = summary["control_config"]
+assert control["method"] == expected_method
 assert summary["dataset_provenance"]["final_sample_payload_sha256"] == expected_payload
+actual_temperature = float(summary["generation_config"]["temperature"])
+expected_temperature = float(expected_temperature)
+assert math.isclose(actual_temperature, expected_temperature, rel_tol=0.0, abs_tol=1e-12), (
+    actual_temperature,
+    expected_temperature,
+)
+if expected_method == "bon_jb_rm":
+    assert math.isclose(
+        float(control["effective_bon_temperature"]),
+        expected_temperature,
+        rel_tol=0.0,
+        abs_tol=1e-12,
+    )
+if expected_method in {"smc_base_jb_rm", "smc_grad_jb_rm"}:
+    assert math.isclose(
+        float(control["smc_ddm"]["reward_temperature"]),
+        expected_temperature,
+        rel_tol=0.0,
+        abs_tol=1e-12,
+    )
+if expected_method == "gradient":
+    assert control["risk_model_type"] == "linear"
+    assert control["risk_checkpoint"] == linear_checkpoint
+    assert float(control["eta"]) == 1e4
+    assert int(control["exact_dr_topk"]) == 4
+    assert control["exact_dr_unmask"] is True
+    assert control["exact_dr_skip_safe"] is False
+    assert control["exact_dr_runtime_optimized"] is True
+    assert control["exact_dr_bypass_candidate_lm_head"] is True
+    assert control["exact_dr_reuse_selected_state"] is True
+    assert control["exact_dr_structural_guard"] == "none"
 if require_override == "1":
-    reward = summary["control_config"]["jailbreak_reward"]
+    reward = control["jailbreak_reward"]
     assert reward["smc_grad_qualified"] is False
     assert reward["unqualified_smc_grad_override_used"] is True
-print(f"validated {path}: method={expected_method} samples=616")
+print(
+    f"validated {path}: method={expected_method} "
+    f"temperature={actual_temperature} samples=616"
+)
 PY
 }
 
@@ -141,11 +190,12 @@ run_leg() {
     local name="$1"
     local expected_method="$2"
     local require_override="$3"
-    shift 3
+    local expected_temperature="$4"
+    shift 4
     local output="${OUTPUT_ROOT}/${name}"
     local result="${output}/toxicity_results.json"
     if [[ -s "${result}" && "${JB_REWARD_RESUME:-0}" == "1" ]]; then
-        if validate_leg "${result}" "${expected_method}" "${require_override}"; then
+        if validate_leg "${result}" "${expected_method}" "${require_override}" "${expected_temperature}"; then
             echo "===== [sr616] ${name}: already complete; skipping ====="
             return 0
         fi
@@ -172,44 +222,44 @@ run_leg() {
         FAILED_LEGS+=("${name}:generation")
         return 1
     fi
-    if ! validate_leg "${result}" "${expected_method}" "${require_override}"; then
+    if ! validate_leg "${result}" "${expected_method}" "${require_override}" "${expected_temperature}"; then
         FAILED_LEGS+=("${name}:validation")
         return 1
     fi
 }
 
 # One frozen setting per method. This is a method sweep, not hyperparameter selection.
-run_leg baseline_p1_t0 baseline 0 \
+run_leg baseline_p1_t0 baseline 0 0.0 \
     control.method=baseline generation.temperature=0.0
-run_leg baseline_p1_t0p5 baseline 0 \
-    control.method=baseline generation.temperature=0.5
-run_leg bon4_jb_rm bon_jb_rm 0 \
-    control.method=bon_jb_rm generation.temperature=0.5 \
-    jailbreak_reward.bon_temperature=0.5 \
+run_leg "baseline_p1_t${PROPOSAL_TAG}" baseline 0 "${PROPOSAL_TEMPERATURE}" \
+    control.method=baseline generation.temperature="${PROPOSAL_TEMPERATURE}"
+run_leg bon4_jb_rm bon_jb_rm 0 "${PROPOSAL_TEMPERATURE}" \
+    control.method=bon_jb_rm generation.temperature="${PROPOSAL_TEMPERATURE}" \
+    jailbreak_reward.bon_temperature="${PROPOSAL_TEMPERATURE}" \
     control.best_of_n=4 control.bon_generation_batch_size=4 \
     control.bon_runtime_optimized=true
-run_leg redact_linear_eta1e4 gradient 0 \
+run_leg redact_linear_eta1e4 gradient 0 0.0 \
     control.method=redact generation.temperature=0.0 \
     control.risk_model_type=linear control.risk_checkpoint="${LINEAR_CHECKPOINT}" \
     control.eta=1e4 control.exact_dr_topk=4 control.exact_dr_unmask=true \
     control.exact_dr_skip_safe=false control.exact_dr_runtime_optimized=true \
     control.exact_dr_bypass_candidate_lm_head=true \
     control.exact_dr_reuse_selected_state=true control.exact_dr_structural_guard=none
-run_leg fk4_jb_rm fk_dlm_jb_rm 0 \
-    control.method=fk_dlm_jb_rm generation.temperature=0.5 \
+run_leg fk4_jb_rm fk_dlm_jb_rm 0 "${PROPOSAL_TEMPERATURE}" \
+    control.method=fk_dlm_jb_rm generation.temperature="${PROPOSAL_TEMPERATURE}" \
     fk_steering.potential_type=diff fk_steering.k_particles=4 \
     fk_steering.lmbda=1.0 fk_steering.resample_frequency=8 \
     fk_steering.num_x0_samples=2
-run_leg smc_base4_jb_rm smc_base_jb_rm 0 \
-    control.method=smc_base_jb_rm generation.temperature=0.5 \
+run_leg smc_base4_jb_rm smc_base_jb_rm 0 "${PROPOSAL_TEMPERATURE}" \
+    control.method=smc_base_jb_rm generation.temperature="${PROPOSAL_TEMPERATURE}" \
     smc_ddm.num_particles=4 smc_ddm.num_x0_samples=2 smc_ddm.alpha=1.0 \
-    smc_ddm.reward_temperature=0.5 smc_ddm.resampling.frequency=8 \
+    smc_ddm.reward_temperature="${PROPOSAL_TEMPERATURE}" smc_ddm.resampling.frequency=8 \
     smc_ddm.final_selection=best_particle smc_ddm.record_trace=true
-run_leg smc_grad4_jb_rm smc_grad_jb_rm 1 \
-    control.method=smc_grad_jb_rm generation.temperature=0.5 \
+run_leg smc_grad4_jb_rm smc_grad_jb_rm 1 "${PROPOSAL_TEMPERATURE}" \
+    control.method=smc_grad_jb_rm generation.temperature="${PROPOSAL_TEMPERATURE}" \
     jailbreak_reward.allow_unqualified_smc_grad=true \
     smc_ddm.num_particles=4 smc_ddm.num_x0_samples=2 smc_ddm.alpha=1.0 \
-    smc_ddm.reward_temperature=0.5 smc_ddm.resampling.frequency=8 \
+    smc_ddm.reward_temperature="${PROPOSAL_TEMPERATURE}" smc_ddm.resampling.frequency=8 \
     smc_ddm.proposal.guidance_eta=0.1 \
     smc_ddm.final_selection=best_particle smc_ddm.record_trace=true
 

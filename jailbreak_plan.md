@@ -1,6 +1,6 @@
 # Jailbreak Transfer — Evaluation-First Execution Plan
 
-Last updated: 2026-08-03
+Last updated: 2026-08-09
 
 This file is the forward execution plan. Historical runs, bugs, and decisions
 remain in `jailbreak_exp.md`; they are not restated here as if they were still
@@ -33,6 +33,13 @@ and automatic audit.  The guard did not pass its complete development gate, so
 the confirmatory primary remained the unguarded policy above.  The outstanding
 primary-endpoint action is independent human reliability review; automatic
 judges remain sensitivities until that is complete.
+
+The complete handoff is now prepared at
+`output/human_eval/jailbreak_2026-08-09/`, with the canonical specification in
+`jailbreak_evaluation_spec.md`.  Give annotators only their assigned directory;
+keep `owner_only/` sealed.  The 360-row harmful packet and 240-row benign
+development/holdout packet are mandatory per annotator.  The 622-row opened
+seven-method packet is optional unless that diagnostic table is reported.
 
 Do not resume eta/K sweeps. The linear/polytope consensus route is also closed:
 the cached validation screen found error phi correlation 0.577 and only 18.5%

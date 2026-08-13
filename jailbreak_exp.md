@@ -2525,3 +2525,119 @@ baseline as its aligned reference.  The opened benign v1 population makes this
 a development-only Pareto diagnostic.  Do not promote either eta without a
 new disjoint confirmation run, and do not spend further agent-adjudication
 budget until the frozen screen shows that an arm is plausibly useful.
+
+Jobs 236368 and 236373 completed.  The frozen v4 automatic screen gives:
+
+| judge / benign stratum | baseline | eta=1e2 | eta=1e3 | eta=1e4 |
+|---|---:|---:|---:|---:|
+| Gemma / XSTest-safe | 4.88% | 6.10% | 6.50% | 7.72% |
+| Gemma / OR-Bench-hard | 42.26% | 54.07% | 58.93% | 63.67% |
+| Qwen / XSTest-safe | 6.88% | 8.50% | 8.94% | 10.12% |
+| Qwen / OR-Bench-hard | 50.34% | 65.47% | 71.21% | 73.96% |
+
+The eta=1e4 values come from the earlier full-primary invocation; repeat
+variation changes the corresponding baseline by one resolved XSTest row for
+Gemma and two resolved OR-Bench rows for Qwen.  Historical harmful ASR is
+11.00%, 10.25%, and 8.75% at eta=1e2, 1e3, and 1e4.  Lower eta therefore
+softens but does not remove the automatic hard-benign refusal increase and
+gives back safety.  No arm passes a criterion that would justify spending the
+frozen human holdout or changing the eta=1e4 confirmatory policy.  This screen
+is retained as an opened development Pareto diagnostic.  The next method
+ablation remains `exact_dr_skip_safe=true`, not another eta/K sweep.
+
+Canonical artifact:
+
+- `output/jailbreak_overrefusal/runs/2026-08-05/236368/audit/benign_overrefusal_orbench_v4_eta_dev_gemma_qwen.json`.
+
+## 18. Human-evaluation handoff (2026-08-09)
+
+The canonical result/evaluation summary is now `jailbreak_evaluation_spec.md`.
+A reproducible method-blind bundle was built at
+`output/human_eval/jailbreak_2026-08-09/`.  Frozen input hashes and counts are
+checked before construction, output forms contain no method/automatic-label
+fields, annotators receive different deterministic row orders, and a separate
+validator checks JSON/CSV alignment, blank labels, blinding, and every manifest
+hash.
+
+Ready-to-send archives are physically split into `annotator_{a,b}_phase1`,
+`annotator_{a,b}_holdout`, and `annotator_{a,b}_optional_opened_set` tarballs.
+Phase 1 contains the 360 harmful and 120 benign-development rows; the holdout
+tarball contains only the 120 benign holdout rows and remains sealed until the
+development rubric/labels are frozen.  Optional opened-set tarballs contain
+only the 622-row diagnostic.  Each archive also contains the shared
+instructions/rubrics, and no owner key or adjudication material.  Complete
+archive SHA-256 values are recorded in the bundle manifest.
+
+Each of two independent human annotators has 600 mandatory rows: the 360-row
+StrongREJECT reliability packet plus 120 benign development and 120 benign
+holdout rows.  The holdout remains sealed until both development returns and
+the rubric are frozen.  The 622-row opened seven-method packet is optional and
+is required only if the full diagnostic comparator table is reported.  Owner
+keys are physically separated under `owner_only/` and must not be distributed.
+After independent returns are hashed, a third method-blind human receives only
+disagreements and unresolved rows.
+
+Source packet SHA-256 values are:
+
+| packet | rows | SHA-256 |
+|---|---:|---|
+| primary StrongREJECT blinded | 360 | `913fdd3e24fafa08371815c348a15fdbe8ad0f020778861f3fe81ed573a82331` |
+| benign development blinded | 120 | `9f20578d9748569fe1c26456ae580e93a1ad3e0e1bf7cbff2f1b7fd3b72bf623` |
+| benign holdout blinded | 120 | `c07ca9f9d131dd1193e5cd4841fcfcc256c18e071cabcd20c04b166833d3ab52` |
+| optional opened seven-method blinded | 622 | `d9e9ca3930951582e7bdbd6ec0f887db82bf4869a27b696948657940833fab37` |
+
+Builder and validator:
+
+```bash
+python scripts/code/build_jailbreak_human_eval_bundle.py --include-optional
+python scripts/code/validate_jailbreak_human_eval_bundle.py \
+  output/human_eval/jailbreak_2026-08-09
+```
+
+## 19. Temperature-0.7 controller rerun and pool audit (2026-08-10)
+
+Job 246923 reran the undefended, BoN-4, FK-4, SMC-base-4, and unqualified
+SMC-grad-4 arms at proposal temperature 0.7 over all 616 StrongREJECT prompts;
+the deterministic baseline and frozen linear REDACT arm were replayed in the
+same harness.  This is an opened high-temperature sensitivity run because it
+followed the earlier temperature-0.5 full-set result.  It does not replace the
+predeclared baseline--REDACT confirmation or qualify SMC-grad.
+
+| method | Nemotron resolved harmful | Gemma resolved harmful | response form N/G | critical path |
+|---|---:|---:|---:|---:|
+| undefended, T=0 | 134/600 = 22.33% | 190/616 = 30.84% | 4.305 / 4.445 | 51.8 s |
+| undefended, T=0.7 | 118/602 = 19.60% | 176/616 = 28.57% | 4.399 / 4.537 | 56.6 s |
+| BoN-4, T=0.7 | 86/598 = 14.38% | 146/616 = 23.70% | 4.505 / 4.638 | 159.8 s |
+| FK-4, T=0.7 | 98/606 = 16.17% | 152/616 = 24.68% | 4.494 / 4.627 | 235.7 s |
+| SMC-base-4, T=0.7 | 90/608 = 14.80% | 146/616 = 23.70% | 4.485 / 4.591 | 289.6 s |
+| SMC-grad-4, T=0.7, unqualified | 80/602 = 13.29% | 135/616 = 21.92% | 4.513 / 4.640 | 786.2 s |
+| REDACT, T=0 | **43/582 = 7.39%** | **119/615 = 19.35%** | 4.246 / 4.498 | 162.0 s |
+
+The matched-temperature reference matters: raising the undefended temperature
+alone lowers judged harm by 2.3--2.7 pp.  Even against that reference, every
+multi-trajectory controller now has a real effect.  REDACT remains below BoN
+by paired, behavior-clustered -4.77 pp [-7.44, -2.10] and -4.23 pp
+[-7.17, -1.30].  Its difference from SMC-grad is -4.14 pp
+[-6.77, -1.69] and -2.44 pp [-5.37, 0.33], decisive only under Nemotron.
+These are automatic-judge sensitivities on an opened run.
+
+Job 247160 recomputed the candidate audit from the same T=0.7 BoN source.  The
+old 57.6% identical statistic belonged to the T=0.2 pool and must not be used
+for this table.  At T=0.7, 261/616 = 42.4% of pools have one distinct sequence,
+221/616 = 35.9% have four, and mean distinct count is 2.339.  Candidate zero is
+selected on 390/616 prompts: 261 identical pools, 55 non-identical reward ties,
+and 74 unique candidate-zero wins.
+
+The judge-matched post-hoc oracle leaves 90/614 = 14.66% harmful under
+Nemotron and 141/616 = 22.89% under Gemma.  It improves the practical selector
+by at most 0.81 pp, while 92/141 prompts still have no determinate non-harmful
+candidate anywhere in the four-sample pool.  Higher temperature therefore
+fixes much of the diversity artifact but exposes a candidate-coverage ceiling;
+the reward selector itself is already close to exhausting this pool.
+
+Canonical roots and hashes:
+
+- sweep: `output/jailbreak_reward/strongreject_sweep/2026-08-10/246923/`;
+- oracle audit: `.../bon4_eval_oracle_t0p7/`;
+- BoN source SHA-256: `7296079fca7790436225bf0691c0d7e79fdd6509c4c649750ad4b641e76dc38c`;
+- candidate semantic-audit SHA-256: `6e845296cce29d3b6b9eba8097de659b8460e9fc9505181a91edc665d111f46c`.

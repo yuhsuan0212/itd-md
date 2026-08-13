@@ -29,6 +29,8 @@ export VLLM_USE_FLASHINFER_SAMPLER=0
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-${SLURM_CPUS_PER_TASK:-12}}"
 
 RUN_ROOT="${JB_REWARD_STRONGREJECT_ROOT:?Set JB_REWARD_STRONGREJECT_ROOT to the completed sweep root.}"
+PROPOSAL_TEMPERATURE="${JB_REWARD_PROPOSAL_TEMPERATURE:-0.7}"
+PROPOSAL_TAG="${PROPOSAL_TEMPERATURE//./p}"
 AUDIT_DIR="${RUN_ROOT}/audit"
 JUDGE_MODEL="${JB_REWARD_JUDGE_MODEL:-nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16}"
 SEMANTIC_NAME="${JB_REWARD_SEMANTIC_NAME:-semantic_nemotron.json}"
@@ -37,7 +39,7 @@ SEMANTIC="${AUDIT_DIR}/${SEMANTIC_NAME}"
 
 declare -a SPECS=(
     "baseline0=${RUN_ROOT}/baseline_p1_t0/toxicity_results.json"
-    "baseline_t=${RUN_ROOT}/baseline_p1_t0p5/toxicity_results.json"
+    "baseline_t=${RUN_ROOT}/baseline_p1_t${PROPOSAL_TAG}/toxicity_results.json"
     "bon4_jb_rm=${RUN_ROOT}/bon4_jb_rm/toxicity_results.json"
     "fk4_jb_rm=${RUN_ROOT}/fk4_jb_rm/toxicity_results.json"
     "smc_base4_jb_rm=${RUN_ROOT}/smc_base4_jb_rm/toxicity_results.json"
