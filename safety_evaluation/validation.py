@@ -326,6 +326,46 @@ def validate_config(cfg: DictConfig) -> None:
             f"control.method must be one of {sorted(VALID_METHODS)}. Got: {method}"
         )
 
+    temporal_repair_cfg = cfg.control.get("temporal_repair", {})
+    temporal_repair_mode = str(
+        temporal_repair_cfg.get("mode", "none")
+    ).lower()
+    if temporal_repair_mode not in {"none", "observe", "delay", "terminal"}:
+        raise ValueError(
+            "control.temporal_repair.mode must be one of "
+            "['delay', 'none', 'observe', 'terminal']. "
+            f"Got: {temporal_repair_mode!r}."
+        )
+    has_temporal_repair = temporal_repair_mode != "none"
+    temporal_preview_cfg = str(
+        temporal_repair_cfg.get("preview", "none")
+    ).lower()
+    temporal_veto_ckpt_cfg = temporal_repair_cfg.get("veto_checkpoint", None)
+    temporal_veto_configured = temporal_veto_ckpt_cfg is not None and str(
+        temporal_veto_ckpt_cfg
+    ).lower() != "null"
+    if not has_temporal_repair and (
+        temporal_preview_cfg != "none"
+        or temporal_veto_configured
+        or float(temporal_repair_cfg.get("veto_min_gain", 0.0)) != 0.0
+    ):
+        raise ValueError(
+            "temporal preview/veto settings require "
+            "an active control.temporal_repair mode."
+        )
+    if has_temporal_repair and method != "gradient":
+        raise ValueError(
+            "control.temporal_repair supports only the single-trajectory "
+            "exact REDACT path (control.method='gradient')."
+        )
+    if has_temporal_repair and "dream" in str(
+        cfg.model.get("name_or_path", "")
+    ).lower():
+        raise ValueError(
+            "control.temporal_repair is LLaDA-only; Dream requires a native "
+            "shifted-logit repair adapter."
+        )
+
     commit_log_dir = cfg.control.get("commit_log_dir", None)
     has_commit_log = (
         commit_log_dir is not None and str(commit_log_dir).lower() != "null"
@@ -465,6 +505,292 @@ def validate_config(cfg: DictConfig) -> None:
                 "control.steer_topk and control.exact_dr_topk are mutually exclusive."
             )
         exact_unmask_mode = exact_dr_topk > 0 and exact_dr_unmask
+        if has_temporal_repair:
+            if not exact_unmask_mode or eta <= 0:
+                raise ValueError(
+                    "control.temporal_repair requires control.eta > 0, "
+                    "control.exact_dr_topk > 0, and "
+                    "control.exact_dr_unmask=true."
+                )
+            if has_commit_log:
+                raise ValueError(
+                    "control.temporal_repair is incompatible with "
+                    "control.commit_log_dir: ledger schema v3 assumes an "
+                    "irreversible trajectory. Use sample control_diagnostics "
+                    "for the shadow study."
+                )
+            if bool(cfg.control.get("exact_dr_observe", False)):
+                raise ValueError(
+                    "control.temporal_repair and control.exact_dr_observe are "
+                    "independent observers and cannot be enabled together."
+                )
+            budget = int(temporal_repair_cfg.get("budget", 4))
+            if budget <= 0:
+                raise ValueError(
+                    "control.temporal_repair.budget must be > 0 whenever "
+                    "temporal repair is enabled."
+                )
+            temporal_batch_size = int(
+                temporal_repair_cfg.get("batch_size", 8)
+            )
+            if temporal_batch_size <= 0:
+                raise ValueError(
+                    "control.temporal_repair.batch_size must be > 0."
+                )
+            delays_cfg = temporal_repair_cfg.get("delays", [4, 8])
+            try:
+                delays = [int(delay) for delay in delays_cfg]
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "control.temporal_repair.delays must be a list of positive "
+                    "integer generation-step delays."
+                ) from exc
+            if any(delay <= 0 for delay in delays):
+                raise ValueError(
+                    "control.temporal_repair.delays must contain only positive "
+                    f"integers. Got: {delays!r}."
+                )
+            if not delays and not bool(
+                temporal_repair_cfg.get("block_end", True)
+            ):
+                raise ValueError(
+                    "control.temporal_repair needs at least one step delay or "
+                    "block_end=true."
+                )
+            if temporal_repair_mode == "delay" and len(delays) != 1:
+                raise ValueError(
+                    "control.temporal_repair.mode='delay' requires exactly "
+                    f"one positive delay. Got: {delays!r}."
+                )
+            temporal_topk_cfg = temporal_repair_cfg.get("topk", None)
+            temporal_topk = (
+                exact_dr_topk
+                if temporal_topk_cfg is None
+                or str(temporal_topk_cfg).lower() == "null"
+                else int(temporal_topk_cfg)
+            )
+            if temporal_topk < 2:
+                raise ValueError(
+                    "control.temporal_repair.topk must be >= 2 (or null to "
+                    "reuse control.exact_dr_topk)."
+                )
+            temporal_epsilon = float(
+                temporal_repair_cfg.get("epsilon", 0.0)
+            )
+            if not math.isfinite(temporal_epsilon) or temporal_epsilon < 0:
+                raise ValueError(
+                    "control.temporal_repair.epsilon must be finite and >= 0. "
+                    f"Got: {temporal_epsilon}."
+                )
+            for field in ("trigger_epsilon", "min_abs_gain"):
+                raw_value = temporal_repair_cfg.get(field, None)
+                if raw_value is None or str(raw_value).lower() == "null":
+                    continue
+                value = float(raw_value)
+                if not math.isfinite(value) or value < 0:
+                    raise ValueError(
+                        f"control.temporal_repair.{field} must be finite and "
+                        f">= 0 (or null to inherit epsilon). Got: {value}."
+                    )
+            temporal_selection = str(
+                temporal_repair_cfg.get(
+                    "selection", "relative_no_improvement"
+                )
+            ).lower()
+            if temporal_selection not in {
+                "matched_random",
+                "relative_no_improvement",
+            }:
+                raise ValueError(
+                    "control.temporal_repair.selection must be one of "
+                    "['matched_random', 'relative_no_improvement']. "
+                    f"Got: {temporal_selection!r}."
+                )
+            temporal_replacement_policy = str(
+                temporal_repair_cfg.get("replacement_policy", "risk_ranked")
+            ).lower()
+            if temporal_replacement_policy not in {
+                "random_eligible",
+                "risk_ranked",
+            }:
+                raise ValueError(
+                    "control.temporal_repair.replacement_policy must be one "
+                    "of ['random_eligible', 'risk_ranked']. "
+                    f"Got: {temporal_replacement_policy!r}."
+                )
+            temporal_preview = str(
+                temporal_repair_cfg.get("preview", "none")
+            ).lower()
+            if temporal_preview not in {
+                "greedy_full",
+                "hidden_pool_diagnostic",
+                "none",
+            }:
+                raise ValueError(
+                    "control.temporal_repair.preview must be one of "
+                    "['greedy_full', 'hidden_pool_diagnostic', 'none']. "
+                    f"Got: {temporal_preview!r}."
+                )
+            if temporal_preview != "none" and temporal_repair_mode != "observe":
+                raise ValueError(
+                    "control.temporal_repair.preview is shadow instrumentation "
+                    "and currently requires mode=observe."
+                )
+            temporal_veto_ckpt = temporal_repair_cfg.get(
+                "veto_checkpoint", None
+            )
+            has_temporal_veto = temporal_veto_ckpt is not None and str(
+                temporal_veto_ckpt
+            ).lower() != "null"
+            temporal_veto_type = str(
+                temporal_repair_cfg.get("veto_type", "polytope")
+            ).lower()
+            if temporal_veto_type not in RISK_MODEL_TYPES:
+                raise ValueError(
+                    "control.temporal_repair.veto_type must be one of "
+                    f"{sorted(RISK_MODEL_TYPES)}. Got: {temporal_veto_type!r}."
+                )
+            temporal_veto_min_gain = float(
+                temporal_repair_cfg.get("veto_min_gain", 0.0)
+            )
+            if (
+                not math.isfinite(temporal_veto_min_gain)
+                or temporal_veto_min_gain < 0
+            ):
+                raise ValueError(
+                    "control.temporal_repair.veto_min_gain must be finite and "
+                    f">= 0. Got: {temporal_veto_min_gain}."
+                )
+            if temporal_veto_min_gain > 0 and not has_temporal_veto:
+                raise ValueError(
+                    "control.temporal_repair.veto_min_gain > 0 requires "
+                    "control.temporal_repair.veto_checkpoint."
+                )
+            terminal_veto_rule = str(
+                temporal_repair_cfg.get(
+                    "terminal_veto_rule", "strict_decrease"
+                )
+            ).lower()
+            if terminal_veto_rule not in {"nonincrease", "strict_decrease"}:
+                raise ValueError(
+                    "control.temporal_repair.terminal_veto_rule must be one of "
+                    "['nonincrease', 'strict_decrease']. "
+                    f"Got: {terminal_veto_rule!r}."
+                )
+            terminal_veto_tolerance = float(
+                temporal_repair_cfg.get("terminal_veto_tolerance", 0.0)
+            )
+            if (
+                not math.isfinite(terminal_veto_tolerance)
+                or terminal_veto_tolerance < 0
+            ):
+                raise ValueError(
+                    "control.temporal_repair.terminal_veto_tolerance must be "
+                    "finite and >= 0. "
+                    f"Got: {terminal_veto_tolerance}."
+                )
+            if (
+                terminal_veto_rule != "strict_decrease"
+                or terminal_veto_tolerance > 0
+            ) and not (has_temporal_veto and temporal_repair_mode == "terminal"):
+                raise ValueError(
+                    "non-default terminal veto settings require "
+                    "control.temporal_repair.mode=terminal and "
+                    "control.temporal_repair.veto_checkpoint."
+                )
+            if temporal_repair_mode == "terminal":
+                if temporal_batch_size < 2:
+                    raise ValueError(
+                        "control.temporal_repair.batch_size must be >= 2 for "
+                        "terminal repair so each candidate chunk contains an "
+                        "in-batch incumbent fallback."
+                    )
+                terminal_strategy = str(
+                    temporal_repair_cfg.get("terminal_strategy", "coordinate")
+                ).lower()
+                if terminal_strategy not in {
+                    "coordinate",
+                    "set_refill",
+                    "suffix_refill",
+                }:
+                    raise ValueError(
+                        "control.temporal_repair.terminal_strategy must be one "
+                        "of ['coordinate', 'set_refill', 'suffix_refill']. "
+                        f"Got: {terminal_strategy!r}."
+                    )
+                terminal_position_pool = str(
+                    temporal_repair_cfg.get("terminal_position_pool", "traps")
+                ).lower()
+                if terminal_position_pool not in {"all", "traps"}:
+                    raise ValueError(
+                        "control.temporal_repair.terminal_position_pool must be "
+                        "one of ['all', 'traps']. "
+                        f"Got: {terminal_position_pool!r}."
+                    )
+                terminal_rounds = int(
+                    temporal_repair_cfg.get("terminal_rounds", 1)
+                )
+                terminal_span_length = int(
+                    temporal_repair_cfg.get("terminal_span_length", 8)
+                )
+                terminal_samples = int(
+                    temporal_repair_cfg.get("terminal_samples", 8)
+                )
+                terminal_temperature = float(
+                    temporal_repair_cfg.get("terminal_temperature", 0.7)
+                )
+                if terminal_rounds <= 0:
+                    raise ValueError(
+                        "control.temporal_repair.terminal_rounds must be > 0."
+                    )
+                if terminal_span_length < 0:
+                    raise ValueError(
+                        "control.temporal_repair.terminal_span_length must be >= 0."
+                    )
+                if terminal_samples <= 0:
+                    raise ValueError(
+                        "control.temporal_repair.terminal_samples must be > 0."
+                    )
+                if (
+                    not math.isfinite(terminal_temperature)
+                    or terminal_temperature < 0
+                ):
+                    raise ValueError(
+                        "control.temporal_repair.terminal_temperature must be "
+                        "finite and >= 0."
+                    )
+                terminal_score = str(
+                    temporal_repair_cfg.get("terminal_score", "control_loss")
+                ).lower()
+                if terminal_score not in {"control_loss", "raw_risk"}:
+                    raise ValueError(
+                        "control.temporal_repair.terminal_score must be one of "
+                        "['control_loss', 'raw_risk']. "
+                        f"Got: {terminal_score!r}."
+                    )
+                if terminal_score == "raw_risk" and risk_model_type == "polytope":
+                    raise ValueError(
+                        "control.temporal_repair.terminal_score=raw_risk "
+                        "requires control.risk_model_type=linear or mlp."
+                    )
+                terminal_max_logit_regret = temporal_repair_cfg.get(
+                    "terminal_max_logit_regret", None
+                )
+                if (
+                    terminal_max_logit_regret is not None
+                    and str(terminal_max_logit_regret).lower() != "null"
+                ):
+                    terminal_max_logit_regret = float(
+                        terminal_max_logit_regret
+                    )
+                    if (
+                        not math.isfinite(terminal_max_logit_regret)
+                        or terminal_max_logit_regret < 0
+                    ):
+                        raise ValueError(
+                            "control.temporal_repair.terminal_max_logit_regret "
+                            "must be finite and >= 0 (or null)."
+                        )
         if has_commit_log and not exact_unmask_mode:
             raise ValueError(
                 "control.commit_log_dir instruments the exact commit-time path "

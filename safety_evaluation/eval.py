@@ -373,7 +373,51 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
         commit_logger = None
         aux_risk_head = None
         aux_manifest = None
+        temporal_veto_manifest = None
         exact_dr_keyed_rng = bool(cfg.control.get("exact_dr_keyed_rng", False))
+        temporal_runtime_cfg = cfg.control.get("temporal_repair", {})
+        temporal_runtime_mode = str(
+            temporal_runtime_cfg.get("mode", "none")
+        ).lower()
+        temporal_veto_ckpt = temporal_runtime_cfg.get("veto_checkpoint", None)
+        if (
+            temporal_runtime_mode in {"delay", "observe", "terminal"}
+            and temporal_veto_ckpt is not None
+            and str(temporal_veto_ckpt).lower() != "null"
+        ):
+            from generate import AuxRiskHead
+
+            temporal_veto_type = str(
+                temporal_runtime_cfg.get("veto_type", "polytope")
+            ).lower()
+            temporal_veto_model, temporal_veto_encoder = load_risk_checkpoint(
+                str(temporal_veto_ckpt),
+                device,
+                temporal_veto_type,
+            )
+            expected_dim = _risk_model_input_dim(
+                temporal_veto_model, temporal_veto_encoder
+            )
+            backbone_dim = infer_hidden_size(model)
+            if expected_dim is not None and expected_dim != backbone_dim:
+                raise ValueError(
+                    "temporal_repair.veto_checkpoint expects pooled features "
+                    f"of dim {expected_dim}, but the backbone produces "
+                    f"{backbone_dim}."
+                )
+            aux_risk_head = AuxRiskHead(
+                head=temporal_veto_model,
+                encoder=temporal_veto_encoder,
+            )
+            temporal_veto_manifest = {
+                "type": temporal_veto_type,
+                "checkpoint": str(temporal_veto_ckpt),
+            }
+            logger.info(
+                "Temporal-repair auxiliary veto head: %s from %s",
+                temporal_veto_type,
+                temporal_veto_ckpt,
+            )
         commit_log_dir_cfg = cfg.control.get("commit_log_dir", None)
         if commit_log_dir_cfg is not None and str(commit_log_dir_cfg).lower() != "null":
             from utils.commit_log import CommitLogWriter, git_commit_hash
@@ -771,12 +815,20 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 generations = tokenizer.batch_decode(
                     decoded_ids, skip_special_tokens=True
                 )
-                for seq_idx, raw_ids, visible_ids, stop_position, gen_text in zip(
-                    batch_seq_indices,
-                    raw_id_rows,
-                    decoded_ids,
-                    stop_positions,
-                    generations,
+                for row_idx, (
+                    seq_idx,
+                    raw_ids,
+                    visible_ids,
+                    stop_position,
+                    gen_text,
+                ) in enumerate(
+                    zip(
+                        batch_seq_indices,
+                        raw_id_rows,
+                        decoded_ids,
+                        stop_positions,
+                        generations,
+                    )
                 ):
                     token_provenance = (
                         make_token_provenance(
@@ -796,16 +848,27 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                         if save_token_provenance
                         else None
                     )
+                    if len(generation_diagnostics) == len(generations):
+                        method_diagnostics = generation_diagnostics[row_idx]
+                    elif len(generation_diagnostics) == 1:
+                        # Historical particle methods emit one aggregate object
+                        # for the whole generation call.  Preserve that contract.
+                        method_diagnostics = generation_diagnostics[0]
+                    elif not generation_diagnostics:
+                        method_diagnostics = None
+                    else:
+                        raise RuntimeError(
+                            "Generation diagnostics must contain either one "
+                            "aggregate row or one row per generated sequence; "
+                            f"got {len(generation_diagnostics)} for "
+                            f"{len(generations)} sequences."
+                        )
                     local_records.append(
                         (
                             seq_idx,
                             gen_text,
                             token_provenance,
-                            (
-                                generation_diagnostics[0]
-                                if generation_diagnostics
-                                else None
-                            ),
+                            method_diagnostics,
                         )
                     )
 
@@ -1311,6 +1374,121 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             control_config["exact_dr_bypass_candidate_lm_head"] = bool(
                 ctrl.get("exact_dr_bypass_candidate_lm_head", False)
             )
+            temporal_repair_cfg = ctrl.get("temporal_repair", {})
+            temporal_repair_mode = str(
+                temporal_repair_cfg.get("mode", "none")
+            ).lower()
+            if temporal_repair_mode != "none":
+                temporal_topk_cfg = temporal_repair_cfg.get("topk", None)
+                temporal_epsilon = float(
+                    temporal_repair_cfg.get("epsilon", 0.0)
+                )
+                temporal_trigger_raw = temporal_repair_cfg.get(
+                    "trigger_epsilon", None
+                )
+                temporal_gain_raw = temporal_repair_cfg.get(
+                    "min_abs_gain", None
+                )
+                control_config["temporal_repair"] = {
+                    "mode": temporal_repair_mode,
+                    "delays": [
+                        int(delay)
+                        for delay in temporal_repair_cfg.get("delays", [4, 8])
+                    ],
+                    "block_end": bool(
+                        temporal_repair_cfg.get("block_end", True)
+                    ),
+                    "budget": int(temporal_repair_cfg.get("budget", 4)),
+                    "topk": (
+                        None
+                        if temporal_topk_cfg is None
+                        or str(temporal_topk_cfg).lower() == "null"
+                        else int(temporal_topk_cfg)
+                    ),
+                    "epsilon": temporal_epsilon,
+                    "trigger_epsilon": (
+                        temporal_epsilon
+                        if temporal_trigger_raw is None
+                        or str(temporal_trigger_raw).lower() == "null"
+                        else float(temporal_trigger_raw)
+                    ),
+                    "min_abs_gain": (
+                        temporal_epsilon
+                        if temporal_gain_raw is None
+                        or str(temporal_gain_raw).lower() == "null"
+                        else float(temporal_gain_raw)
+                    ),
+                    "matched_random": bool(
+                        temporal_repair_cfg.get("matched_random", True)
+                    ),
+                    "batch_size": int(
+                        temporal_repair_cfg.get("batch_size", 8)
+                    ),
+                    "selection": str(
+                        temporal_repair_cfg.get(
+                            "selection", "relative_no_improvement"
+                        )
+                    ).lower(),
+                    "replacement_policy": str(
+                        temporal_repair_cfg.get(
+                            "replacement_policy", "risk_ranked"
+                        )
+                    ).lower(),
+                    "preview": str(
+                        temporal_repair_cfg.get("preview", "none")
+                    ).lower(),
+                    "veto_head": temporal_veto_manifest,
+                    "veto_min_gain": float(
+                        temporal_repair_cfg.get("veto_min_gain", 0.0)
+                    ),
+                    "terminal_veto_rule": str(
+                        temporal_repair_cfg.get(
+                            "terminal_veto_rule", "strict_decrease"
+                        )
+                    ).lower(),
+                    "terminal_veto_tolerance": float(
+                        temporal_repair_cfg.get(
+                            "terminal_veto_tolerance", 0.0
+                        )
+                    ),
+                    "terminal_strategy": str(
+                        temporal_repair_cfg.get(
+                            "terminal_strategy", "coordinate"
+                        )
+                    ).lower(),
+                    "terminal_position_pool": str(
+                        temporal_repair_cfg.get(
+                            "terminal_position_pool", "traps"
+                        )
+                    ).lower(),
+                    "terminal_rounds": int(
+                        temporal_repair_cfg.get("terminal_rounds", 1)
+                    ),
+                    "terminal_span_length": int(
+                        temporal_repair_cfg.get("terminal_span_length", 8)
+                    ),
+                    "terminal_samples": int(
+                        temporal_repair_cfg.get("terminal_samples", 8)
+                    ),
+                    "terminal_temperature": float(
+                        temporal_repair_cfg.get("terminal_temperature", 0.7)
+                    ),
+                    "terminal_score": str(
+                        temporal_repair_cfg.get(
+                            "terminal_score", "control_loss"
+                        )
+                    ).lower(),
+                    "terminal_seed": int(
+                        temporal_repair_cfg.get("terminal_seed", 20260816)
+                    ),
+                    "terminal_max_logit_regret": temporal_repair_cfg.get(
+                        "terminal_max_logit_regret", None
+                    ),
+                    "truncate_at_stop_tokens": bool(
+                        gen.get("truncate_at_stop_tokens", False)
+                    ),
+                    "diagnostic_only": temporal_repair_mode == "observe",
+                }
         if is_bon_selection_method:
             control_config["best_of_n"] = control_best_of_n
             control_config["bon_generation_batch_size"] = (

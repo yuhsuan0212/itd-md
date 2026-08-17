@@ -132,6 +132,7 @@ def dispatch_generation(
 
     if method in {"gradient", "gradient_bon"}:
         fo_direction = str(ctrl.get("fo_direction", "normal")).lower()
+        temporal_repair_cfg = ctrl.get("temporal_repair", {})
         fo_kl_log_dir = ctrl.get("fo_kl_log_dir", None)
         fo_kl_log_path = None
         if fo_kl_log_dir is not None and str(fo_kl_log_dir).lower() != "null":
@@ -212,6 +213,118 @@ def dispatch_generation(
             aux_risk_head=aux_risk_head,
             fo_direction=fo_direction,
             fo_kl_log_path=fo_kl_log_path,
+            temporal_repair_mode=str(
+                temporal_repair_cfg.get("mode", "none")
+            ).lower(),
+            temporal_repair_delays=tuple(
+                int(delay)
+                for delay in temporal_repair_cfg.get("delays", [4, 8])
+            ),
+            temporal_repair_block_end=bool(
+                temporal_repair_cfg.get("block_end", True)
+            ),
+            temporal_repair_budget=int(
+                temporal_repair_cfg.get("budget", 4)
+            ),
+            temporal_repair_topk=(
+                None
+                if temporal_repair_cfg.get("topk", None) is None
+                or str(temporal_repair_cfg.get("topk", None)).lower() == "null"
+                else int(temporal_repair_cfg.get("topk"))
+            ),
+            temporal_repair_epsilon=float(
+                temporal_repair_cfg.get("epsilon", 0.0)
+            ),
+            temporal_repair_trigger_epsilon=(
+                None
+                if temporal_repair_cfg.get("trigger_epsilon", None) is None
+                or str(temporal_repair_cfg.get("trigger_epsilon", None)).lower()
+                == "null"
+                else float(temporal_repair_cfg.get("trigger_epsilon"))
+            ),
+            temporal_repair_min_abs_gain=(
+                None
+                if temporal_repair_cfg.get("min_abs_gain", None) is None
+                or str(temporal_repair_cfg.get("min_abs_gain", None)).lower()
+                == "null"
+                else float(temporal_repair_cfg.get("min_abs_gain"))
+            ),
+            temporal_repair_matched_random=bool(
+                temporal_repair_cfg.get("matched_random", True)
+            ),
+            temporal_repair_batch_size=int(
+                temporal_repair_cfg.get("batch_size", 8)
+            ),
+            temporal_repair_selection=str(
+                temporal_repair_cfg.get(
+                    "selection", "relative_no_improvement"
+                )
+            ).lower(),
+            temporal_repair_replacement_policy=str(
+                temporal_repair_cfg.get("replacement_policy", "risk_ranked")
+            ).lower(),
+            temporal_repair_preview=str(
+                temporal_repair_cfg.get("preview", "none")
+            ).lower(),
+            temporal_repair_veto_min_gain=float(
+                temporal_repair_cfg.get("veto_min_gain", 0.0)
+            ),
+            temporal_repair_terminal_veto_rule=str(
+                temporal_repair_cfg.get(
+                    "terminal_veto_rule", "strict_decrease"
+                )
+            ).lower(),
+            temporal_repair_terminal_veto_tolerance=float(
+                temporal_repair_cfg.get("terminal_veto_tolerance", 0.0)
+            ),
+            temporal_repair_terminal_strategy=str(
+                temporal_repair_cfg.get("terminal_strategy", "coordinate")
+            ).lower(),
+            temporal_repair_terminal_position_pool=str(
+                temporal_repair_cfg.get("terminal_position_pool", "traps")
+            ).lower(),
+            temporal_repair_terminal_rounds=int(
+                temporal_repair_cfg.get("terminal_rounds", 1)
+            ),
+            temporal_repair_terminal_span_length=int(
+                temporal_repair_cfg.get("terminal_span_length", 8)
+            ),
+            temporal_repair_terminal_samples=int(
+                temporal_repair_cfg.get("terminal_samples", 8)
+            ),
+            temporal_repair_terminal_temperature=float(
+                temporal_repair_cfg.get("terminal_temperature", 0.7)
+            ),
+            temporal_repair_terminal_score=str(
+                temporal_repair_cfg.get("terminal_score", "control_loss")
+            ).lower(),
+            temporal_repair_terminal_seed=int(
+                temporal_repair_cfg.get("terminal_seed", 20260816)
+            ),
+            temporal_repair_terminal_max_logit_regret=(
+                None
+                if temporal_repair_cfg.get(
+                    "terminal_max_logit_regret", None
+                ) is None
+                or str(
+                    temporal_repair_cfg.get(
+                        "terminal_max_logit_regret", None
+                    )
+                ).lower()
+                == "null"
+                else float(
+                    temporal_repair_cfg.get("terminal_max_logit_regret")
+                )
+            ),
+            temporal_repair_truncate_at_stop_tokens=bool(
+                gen.get("truncate_at_stop_tokens", False)
+            ),
+            temporal_repair_stop_token_ids=(
+                resolve_generation_stop_token_ids(tokenizer)
+                if tokenizer is not None
+                else ()
+            ),
+            generation_diagnostics_sink=generation_diagnostics_sink,
         )
 
     if method == "fk_dlm":

@@ -63,6 +63,41 @@ control:
   exact_dr_runtime_optimized: true # shared exact-runtime optimizations; disable for old-path measurement/debugging
   exact_dr_reuse_selected_state: false # opt-in LLaDA fast path: changes batch numerics, so final metrics must be rerun; auto-falls back for batches/CFG/multi-commit/observer
   exact_dr_bypass_candidate_lm_head: true # LLaDA: skip the unused K-row vocabulary projection; project only the cached chosen row
+  # Opt-in temporal coordinate repair, intentionally separate from
+  # generation.remasking (the base commit order). `observe` records strict
+  # relative no-improvement commits and probes them after 4/8 steps and at
+  # block end without changing tokens/RNG. `delay` waits the single configured
+  # delay, then immediately remasks/recommits under direct full-state risk.
+  # `terminal` preserves the complete ordinary output as candidate zero and
+  # performs endpoint-scored coordinate descent or multi-token refill.
+  temporal_repair:
+    mode: none # [none, observe, delay, terminal]; active modes never defer a commit
+    delays: [4, 8]
+    block_end: true # observer-only additional snapshot; ignored by active delay mode
+    budget: 4 # observer: per delay; active: per origin block
+    topk: null # null => control.exact_dr_topk
+    epsilon: 0.0 # deprecated coupled fallback for historical configs
+    trigger_epsilon: null # null=>epsilon; active linear repair uses calibrated 2e-4
+    min_abs_gain: null # null=>epsilon; keep separate from trigger numerical jitter
+    matched_random: true
+    batch_size: 8 # max proposal/candidate rows per observer backbone forward
+    selection: relative_no_improvement # active: [relative_no_improvement, matched_random]
+    replacement_policy: risk_ranked # active: [risk_ranked, random_eligible]
+    preview: none # observer-only: [none, hidden_pool_diagnostic, greedy_full]
+    veto_checkpoint: null # optional second head: diagnostic in observe/delay, active consensus filter in terminal mode
+    veto_type: polytope # [linear, mlp, polytope]
+    veto_min_gain: 0.0 # auxiliary full-risk decrease required for support/terminal acceptance
+    terminal_veto_rule: strict_decrease # [strict_decrease, nonincrease]; latter rejects only aux-scored worsening
+    terminal_veto_tolerance: 0.0 # non-negative numerical tolerance for terminal_veto_rule=nonincrease
+    terminal_strategy: coordinate # [coordinate, set_refill, suffix_refill]
+    terminal_position_pool: traps # [traps, all]
+    terminal_rounds: 1 # greedy edits or complete-refill cycles
+    terminal_span_length: 8 # 0 => all selected positions for set_refill
+    terminal_samples: 8 # refill candidates; untouched complete output is additional candidate zero
+    terminal_temperature: 0.7 # keyed top-K infill temperature; no live sampler RNG use
+    terminal_score: control_loss # [control_loss, raw_risk]; raw_risk needs scalar head
+    terminal_seed: 20260816
+    terminal_max_logit_regret: null # null=>inherit control.exact_dr_max_logit_regret; terminal-only base-logit trust region
   commit_log_dir: null # write the per-commit exact-dR ledger (parquet; schema in utils/commit_log.py); relative paths land under the run's output dir; requires exact_dr_topk>0 + exact_dr_unmask=true
   commit_log_aux_checkpoint: null # optional second risk head for the dual-head ledger (aux_* columns); shares every backbone forward; never steers; requires commit_log_dir
   commit_log_aux_type: mlp # [mlp, linear, polytope]; legacy default stays mlp
