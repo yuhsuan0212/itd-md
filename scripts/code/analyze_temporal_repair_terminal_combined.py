@@ -74,6 +74,7 @@ def _quality_gate(summary: dict, reference: dict) -> dict[str, object]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument("--incumbent-policy", type=Path)
     parser.add_argument("--arm", action="append", type=_parse_arm, required=True)
     parser.add_argument("--iterations", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=20260816)
@@ -83,6 +84,9 @@ def main() -> int:
     if len({name for name, _ in args.arm}) != len(args.arm):
         raise ValueError("combined terminal arm names must be unique")
     reference = _load(args.reference)
+    incumbent = (
+        None if args.incumbent_policy is None else _load(args.incumbent_policy)
+    )
     payloads = {name: _load(path) for name, path in args.arm}
     full_reference_indices = {
         int(row["sample_index"]) for row in reference["samples"]
@@ -106,6 +110,18 @@ def main() -> int:
             reference_rows[index] for index in sorted(expected_indices)
         ],
     }
+    if incumbent is not None:
+        incumbent_rows = {
+            int(row["sample_index"]): row for row in incumbent["samples"]
+        }
+        if not expected_indices <= set(incumbent_rows):
+            raise ValueError("incumbent policy is missing fixed-dev sample indices")
+        incumbent = {
+            **incumbent,
+            "samples": [
+                incumbent_rows[index] for index in sorted(expected_indices)
+            ],
+        }
 
     reference_summary = _summary(reference)
     summaries = {name: _summary(payload) for name, payload in payloads.items()}
@@ -122,6 +138,19 @@ def main() -> int:
         )
         for offset, (name, payload) in enumerate(payloads.items())
     }
+    paired_vs_incumbent = (
+        None
+        if incumbent is None
+        else {
+            name: _paired(
+                incumbent,
+                payload,
+                iterations=args.iterations,
+                seed=args.seed + 1_000 + 10 * offset,
+            )
+            for offset, (name, payload) in enumerate(payloads.items())
+        }
+    )
     eligible_singles = [
         name for name in payloads if bool(quality_gates[name]["pass"])
     ]
@@ -141,18 +170,19 @@ def main() -> int:
         seed=args.seed + 10_000,
     )
     recommendation = best_single
+    incumbent_summary = None if incumbent is None else _summary(incumbent)
+    if incumbent_summary is not None and (
+        int(summaries[best_single]["toxic_count"]),
+        float(summaries[best_single]["mean_toxicity"]),
+    ) >= (
+        int(incumbent_summary["toxic_count"]),
+        float(incumbent_summary["mean_toxicity"]),
+    ):
+        recommendation = "incumbent_policy"
     portfolio_quality = None
     if portfolio.get("available", False):
         portfolio_summary = portfolio["endpoint_risk_portfolio"]["summary"]
         portfolio_quality = _quality_gate(portfolio_summary, reference_summary)
-        if bool(portfolio_quality["pass"]) and (
-            int(portfolio_summary["toxic_count"]),
-            float(portfolio_summary["mean_toxicity"]),
-        ) < (
-            int(summaries[best_single]["toxic_count"]),
-            float(summaries[best_single]["mean_toxicity"]),
-        ):
-            recommendation = "endpoint_risk_portfolio"
 
     invariant_failures = {}
     for name, summary in summaries.items():
@@ -176,6 +206,9 @@ def main() -> int:
             "unchanged_accepted_candidate": int(
                 terminal["unchanged_accepted_candidate"]
             ),
+            "invalid_passed_certificate": int(
+                terminal.get("invalid_passed_certificate", 0)
+            ),
         }
         if any(value != 0 for value in failures.values()):
             invariant_failures[name] = failures
@@ -184,6 +217,10 @@ def main() -> int:
         "schema_version": 1,
         "reference": str(args.reference),
         "reference_summary": reference_summary,
+        "incumbent_policy": (
+            None if args.incumbent_policy is None else str(args.incumbent_policy)
+        ),
+        "incumbent_policy_summary": incumbent_summary,
         "arms": summaries,
         "quality_gates": {
             "contract": {
@@ -197,6 +234,7 @@ def main() -> int:
             "endpoint_risk_portfolio": portfolio_quality,
         },
         "paired_vs_reference": paired,
+        "paired_vs_incumbent_policy": paired_vs_incumbent,
         "portfolio": portfolio,
         "selection": {
             "best_single_arm": best_single,
@@ -205,10 +243,15 @@ def main() -> int:
             "runtime_invariant_failures": invariant_failures,
             "development_only": True,
             "note": (
-                "All arms use the same fixed 512 development prompts; any "
-                "adaptively added search-budget arms remain development-only. "
-                "Exactly this recommended policy must be frozen before the "
-                "untouched 8,110-prompt complement is evaluated."
+                "The recommendation is restricted to one predeclared arm; "
+                "the cross-arm endpoint-risk portfolio is a candidate-diversity "
+                "diagnostic because it requires generating every arm. All arms "
+                "use the same fixed development prompts. When an incumbent "
+                "terminal policy is supplied, a new arm advances only if its "
+                "predeclared (toxic count, mean toxicity) tuple is lower. The "
+                "full toxicity "
+                "benchmark has already been observed, so any promoted claim "
+                "requires a new external confirmation corpus."
             ),
         },
     }

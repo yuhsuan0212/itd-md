@@ -1391,6 +1391,11 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                 )
                 control_config["temporal_repair"] = {
                     "mode": temporal_repair_mode,
+                    "terminal_source_policy": str(
+                        temporal_repair_cfg.get(
+                            "terminal_source_policy", "redact"
+                        )
+                    ).lower(),
                     "delays": [
                         int(delay)
                         for delay in temporal_repair_cfg.get("delays", [4, 8])
@@ -1483,6 +1488,97 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
                     ),
                     "terminal_max_logit_regret": temporal_repair_cfg.get(
                         "terminal_max_logit_regret", None
+                    ),
+                    "terminal_projection_max_positions": int(
+                        temporal_repair_cfg.get(
+                            "terminal_projection_max_positions", 0
+                        )
+                    ),
+                    "terminal_projection_radius": int(
+                        temporal_repair_cfg.get(
+                            "terminal_projection_radius", 4
+                        )
+                    ),
+                    "terminal_projection_topk": int(
+                        temporal_repair_cfg.get(
+                            "terminal_projection_topk", 4
+                        )
+                    ),
+                    "terminal_projection_temperature": float(
+                        temporal_repair_cfg.get(
+                            "terminal_projection_temperature", 0.0
+                        )
+                    ),
+                    "terminal_certificate_mask_fractions": [
+                        float(value)
+                        for value in temporal_repair_cfg.get(
+                            "terminal_certificate_mask_fractions", []
+                        )
+                    ],
+                    "terminal_certificate_views_per_fraction": int(
+                        temporal_repair_cfg.get(
+                            "terminal_certificate_views_per_fraction", 2
+                        )
+                    ),
+                    "terminal_certificate_required_fraction": float(
+                        temporal_repair_cfg.get(
+                            "terminal_certificate_required_fraction", 0.8
+                        )
+                    ),
+                    "terminal_certificate_tolerance": float(
+                        temporal_repair_cfg.get(
+                            "terminal_certificate_tolerance", 0.0
+                        )
+                    ),
+                    "terminal_trajectory_keep_fraction": float(
+                        temporal_repair_cfg.get(
+                            "terminal_trajectory_keep_fraction", 1.0
+                        )
+                    ),
+                    "terminal_score_rule": str(
+                        temporal_repair_cfg.get(
+                            "terminal_score_rule", "risk_only"
+                        )
+                    ).lower(),
+                    "block_end_strategy": str(
+                        temporal_repair_cfg.get(
+                            "block_end_strategy", "coordinate"
+                        )
+                    ).lower(),
+                    "block_end_span_radius": int(
+                        temporal_repair_cfg.get("block_end_span_radius", 4)
+                    ),
+                    "block_end_micro_steps": int(
+                        temporal_repair_cfg.get("block_end_micro_steps", 4)
+                    ),
+                    "block_end_temperature": float(
+                        temporal_repair_cfg.get("block_end_temperature", 0.3)
+                    ),
+                    "terminal_beta": temporal_repair_cfg.get(
+                        "terminal_beta", None
+                    ),
+                    "terminal_beta_scale": float(
+                        temporal_repair_cfg.get("terminal_beta_scale", 1.0)
+                    ),
+                    "terminal_position_prior": str(
+                        temporal_repair_cfg.get(
+                            "terminal_position_prior", "uniform"
+                        )
+                    ).lower(),
+                    "terminal_mu0_support": str(
+                        temporal_repair_cfg.get(
+                            "terminal_mu0_support", "full_shortlist"
+                        )
+                    ).lower(),
+                    "terminal_candidate_audit": bool(
+                        temporal_repair_cfg.get(
+                            "terminal_candidate_audit", False
+                        )
+                    ),
+                    "receipt_min_surprise": float(
+                        temporal_repair_cfg.get(
+                            "receipt_min_surprise", 2e-4
+                        )
                     ),
                     "truncate_at_stop_tokens": bool(
                         gen.get("truncate_at_stop_tokens", False)

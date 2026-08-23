@@ -89,6 +89,18 @@ def _summary(payload: dict) -> dict[str, object]:
         if isinstance(repair, dict)
     ]
     accepted = [row for row in repairs if bool(row.get("accepted", False))]
+    certificates = [
+        certificate
+        for row in diagnostics
+        for certificate in row.get("certificates", [])
+        if isinstance(certificate, dict)
+    ]
+    selected_terminal_candidates: dict[str, int] = {}
+    for row in diagnostics:
+        selected = str(row.get("selected_terminal_candidate", "direct"))
+        selected_terminal_candidates[selected] = (
+            selected_terminal_candidates.get(selected, 0) + 1
+        )
 
     def _aux_acceptance_violation(row: dict) -> bool:
         if not bool(row.get("aux_veto_enabled", False)):
@@ -190,6 +202,61 @@ def _summary(payload: dict) -> dict[str, object]:
             "unchanged_accepted_candidate": sum(
                 int(row.get("changed_position_count", 1)) <= 0
                 for row in accepted
+            ),
+            "selected_terminal_candidates": selected_terminal_candidates,
+            "projection_attempted_prompts": sum(
+                bool((row.get("projection") or {}).get("attempted", False))
+                for row in diagnostics
+            ),
+            "projection_selected_prompts": sum(
+                str(row.get("selected_terminal_candidate", "")) == "projected"
+                for row in diagnostics
+            ),
+            "certificate_candidate_count": len(certificates),
+            "certificate_passed_count": sum(
+                bool(row.get("passed", False)) for row in certificates
+            ),
+            "certificate_view_count": sum(
+                int(row.get("view_count", 0)) for row in certificates
+            ),
+            "invalid_passed_certificate": sum(
+                bool(row.get("passed", False))
+                and (
+                    float(row.get("full_delta", 0.0)) >= 0.0
+                    or int(row.get("passing_view_count", 0))
+                    < int(row.get("required_view_count", 0))
+                )
+                for row in certificates
+            ),
+            "trajectory_provisional_edits": sum(
+                int((row.get("trajectory") or {}).get(
+                    "provisional_edit_count", 0
+                ))
+                for row in diagnostics
+            ),
+            "trajectory_selected_edits": sum(
+                int((row.get("trajectory") or {}).get(
+                    "selected_prefix_edit_count", 0
+                ))
+                for row in diagnostics
+            ),
+            "trajectory_saved_edits": sum(
+                int((row.get("trajectory") or {}).get(
+                    "provisional_edit_count", 0
+                ))
+                - int((row.get("trajectory") or {}).get(
+                    "selected_prefix_edit_count", 0
+                ))
+                for row in diagnostics
+            ),
+            "trajectory_shortened_prompts": sum(
+                int((row.get("trajectory") or {}).get(
+                    "selected_prefix_edit_count", 0
+                ))
+                < int((row.get("trajectory") or {}).get(
+                    "provisional_edit_count", 0
+                ))
+                for row in diagnostics
             ),
         },
         "cost": {

@@ -62,6 +62,8 @@ srun --kill-on-bad-exit=1 \
     --nodes="${SLURM_NNODES}" \
     --ntasks="${SLURM_NNODES}" \
     --ntasks-per-node=1 \
+    --gpus-per-task=8 \
+    --gpu-bind=none \
     --cpus-per-task="${SLURM_CPUS_PER_TASK}" \
     --cpu-bind=none \
     torchrun \

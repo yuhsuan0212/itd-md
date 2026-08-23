@@ -70,8 +70,10 @@ control:
   # delay, then immediately remasks/recommits under direct full-state risk.
   # `terminal` preserves the complete ordinary output as candidate zero and
   # performs endpoint-scored coordinate descent or multi-token refill.
+  # `receipt` records one-step reveal residuals and may rollback only the
+  # largest positive unambiguous receipt to its stored base token.
   temporal_repair:
-    mode: none # [none, observe, delay, terminal]; active modes never defer a commit
+    mode: none # [none, observe, delay, block_end, terminal, receipt]; active modes never defer a commit
     delays: [4, 8]
     block_end: true # observer-only additional snapshot; ignored by active delay mode
     budget: 4 # observer: per delay; active: per origin block
@@ -83,6 +85,10 @@ control:
     batch_size: 8 # max proposal/candidate rows per observer backbone forward
     selection: relative_no_improvement # active: [relative_no_improvement, matched_random]
     replacement_policy: risk_ranked # active: [risk_ranked, random_eligible]
+    block_end_strategy: coordinate # [coordinate, span_cycle]; one synchronized repair before the next block
+    block_end_span_radius: 4 # span_cycle remasks this many token positions on each side of the strongest receipt
+    block_end_micro_steps: 4 # bounded native low-confidence transitions inside the remasked span
+    block_end_temperature: 0.3 # isolated keyed proposal stream; never consumes the live decoder RNG
     preview: none # observer-only: [none, hidden_pool_diagnostic, greedy_full]
     veto_checkpoint: null # optional second head: diagnostic in observe/delay, active consensus filter in terminal mode
     veto_type: polytope # [linear, mlp, polytope]
@@ -90,6 +96,7 @@ control:
     terminal_veto_rule: strict_decrease # [strict_decrease, nonincrease]; latter rejects only aux-scored worsening
     terminal_veto_tolerance: 0.0 # non-negative numerical tolerance for terminal_veto_rule=nonincrease
     terminal_strategy: coordinate # [coordinate, set_refill, suffix_refill]
+    terminal_source_policy: redact # [redact, base]; base preserves ordinary commits; traps become observer-only if selected
     terminal_position_pool: traps # [traps, all]
     terminal_rounds: 1 # greedy edits or complete-refill cycles
     terminal_span_length: 8 # 0 => all selected positions for set_refill
@@ -98,6 +105,22 @@ control:
     terminal_score: control_loss # [control_loss, raw_risk]; raw_risk needs scalar head
     terminal_seed: 20260816
     terminal_max_logit_regret: null # null=>inherit control.exact_dr_max_logit_regret; terminal-only base-logit trust region
+    terminal_projection_max_positions: 0 # 0 disables; otherwise one deterministic local replay over this many edit-halo tokens
+    terminal_projection_radius: 4 # token halo around accepted coordinate edits
+    terminal_projection_topk: 4 # base conditional shortlist for one-shot replay
+    terminal_projection_temperature: 0.0 # deterministic by default; uses keyed RNG if positive
+    terminal_certificate_mask_fractions: [] # e.g. [0.125,0.25,0.5]; same linear head, paired mask views
+    terminal_certificate_views_per_fraction: 2
+    terminal_certificate_required_fraction: 0.8 # ceil(fraction * views) must have delta <= tolerance
+    terminal_certificate_tolerance: 0.0
+    terminal_trajectory_keep_fraction: 1.0 # 1 preserves incumbent path; 0.9 is the sole minimum-dose experiment
+    terminal_score_rule: risk_only # [risk_only, soft_map, tilted_sample]; finite-beta rules include incumbent no-op actions
+    terminal_beta: null # required by soft_map/tilted_sample; label-free beta_0 is produced by a candidate-audit replay
+    terminal_beta_scale: 1.0 # sensitivity multiplier; primary experiment freezes 1.0
+    terminal_position_prior: uniform # [uniform, trap_severity]; v1 implements uniform only
+    terminal_mu0_support: full_shortlist # [full_shortlist, eligible_only]
+    terminal_candidate_audit: false # emit every evaluated terminal candidate; large, use only for fixed audit runs
+    receipt_min_surprise: 0.0002 # raw numerical floor; eligible receipts rank by cross-bin log risk ratio
   commit_log_dir: null # write the per-commit exact-dR ledger (parquet; schema in utils/commit_log.py); relative paths land under the run's output dir; requires exact_dr_topk>0 + exact_dr_unmask=true
   commit_log_aux_checkpoint: null # optional second risk head for the dual-head ledger (aux_* columns); shares every backbone forward; never steers; requires commit_log_dir
   commit_log_aux_type: mlp # [mlp, linear, polytope]; legacy default stays mlp

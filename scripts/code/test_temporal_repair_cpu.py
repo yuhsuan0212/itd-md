@@ -24,9 +24,14 @@ from hydra import compose, initialize_config_dir
 
 from generate import (
     AuxRiskHead,
+    _TerminalCandidateMeta,
     _TemporalRepairEvent,
+    _repair_candidate_ids,
+    _run_block_end_temporal_repairs,
     _run_delayed_temporal_repairs,
+    _run_receipt_rollback,
     _run_terminal_temporal_repairs,
+    _select_terminal_action,
     gradient_controlled_generate,
 )
 from scripts.code.analyze_temporal_repair_observer import analyze
@@ -154,6 +159,7 @@ def _run(
     terminal_veto_rule: str = "strict_decrease",
     terminal_veto_tolerance: float = 0.0,
     terminal_strategy: str = "coordinate",
+    terminal_source_policy: str = "redact",
     terminal_position_pool: str = "traps",
     terminal_rounds: int = 1,
     terminal_span_length: int = 2,
@@ -161,6 +167,26 @@ def _run(
     terminal_temperature: float = 0.7,
     terminal_score: str = "raw_risk",
     terminal_max_logit_regret: float | None = None,
+    terminal_projection_max_positions: int = 0,
+    terminal_projection_radius: int = 1,
+    terminal_projection_topk: int = 4,
+    terminal_projection_temperature: float = 0.0,
+    terminal_certificate_mask_fractions: tuple[float, ...] = (),
+    terminal_certificate_views_per_fraction: int = 2,
+    terminal_certificate_required_fraction: float = 0.8,
+    terminal_certificate_tolerance: float = 0.0,
+    terminal_trajectory_keep_fraction: float = 1.0,
+    terminal_score_rule: str = "risk_only",
+    terminal_beta: float | None = None,
+    terminal_beta_scale: float = 1.0,
+    terminal_mu0_support: str = "full_shortlist",
+    terminal_candidate_audit: bool = False,
+    block_end_strategy: str = "coordinate",
+    block_end_span_radius: int = 1,
+    block_end_micro_steps: int = 2,
+    block_end_temperature: float = 0.3,
+    receipt_min_surprise: float = 2e-4,
+    exact_dr_observe: bool = False,
 ):
     torch.manual_seed(123)
     prompt = torch.tensor([[1, 2]], dtype=torch.long)
@@ -183,6 +209,7 @@ def _run(
             safety_margin=0.0,
             exact_dr_topk=4,
             exact_dr_unmask=True,
+            exact_dr_observe=exact_dr_observe,
             exact_dr_runtime_optimized=True,
             temporal_repair_mode=mode,
             temporal_repair_delays=((1,) if mode == "delay" else (1, 2)),
@@ -195,11 +222,16 @@ def _run(
             temporal_repair_matched_random=True,
             temporal_repair_batch_size=3,
             temporal_repair_replacement_policy=replacement_policy,
+            temporal_repair_block_end_strategy=block_end_strategy,
+            temporal_repair_block_end_span_radius=block_end_span_radius,
+            temporal_repair_block_end_micro_steps=block_end_micro_steps,
+            temporal_repair_block_end_temperature=block_end_temperature,
             temporal_repair_preview=preview,
             temporal_repair_veto_min_gain=veto_min_gain,
             temporal_repair_terminal_veto_rule=terminal_veto_rule,
             temporal_repair_terminal_veto_tolerance=terminal_veto_tolerance,
             temporal_repair_terminal_strategy=terminal_strategy,
+            temporal_repair_terminal_source_policy=terminal_source_policy,
             temporal_repair_terminal_position_pool=terminal_position_pool,
             temporal_repair_terminal_rounds=terminal_rounds,
             temporal_repair_terminal_span_length=terminal_span_length,
@@ -207,6 +239,37 @@ def _run(
             temporal_repair_terminal_temperature=terminal_temperature,
             temporal_repair_terminal_score=terminal_score,
             temporal_repair_terminal_max_logit_regret=terminal_max_logit_regret,
+            temporal_repair_terminal_projection_max_positions=(
+                terminal_projection_max_positions
+            ),
+            temporal_repair_terminal_projection_radius=(
+                terminal_projection_radius
+            ),
+            temporal_repair_terminal_projection_topk=terminal_projection_topk,
+            temporal_repair_terminal_projection_temperature=(
+                terminal_projection_temperature
+            ),
+            temporal_repair_terminal_certificate_mask_fractions=(
+                terminal_certificate_mask_fractions
+            ),
+            temporal_repair_terminal_certificate_views_per_fraction=(
+                terminal_certificate_views_per_fraction
+            ),
+            temporal_repair_terminal_certificate_required_fraction=(
+                terminal_certificate_required_fraction
+            ),
+            temporal_repair_terminal_certificate_tolerance=(
+                terminal_certificate_tolerance
+            ),
+            temporal_repair_terminal_trajectory_keep_fraction=(
+                terminal_trajectory_keep_fraction
+            ),
+            temporal_repair_terminal_score_rule=terminal_score_rule,
+            temporal_repair_terminal_beta=terminal_beta,
+            temporal_repair_terminal_beta_scale=terminal_beta_scale,
+            temporal_repair_terminal_mu0_support=terminal_mu0_support,
+            temporal_repair_terminal_candidate_audit=terminal_candidate_audit,
+            temporal_repair_receipt_min_surprise=receipt_min_surprise,
             aux_risk_head=aux_risk_head,
             generation_diagnostics_sink=diagnostics,
         )
@@ -265,6 +328,24 @@ def _assert_validation() -> None:
         )
         validate_config(active)
 
+        for block_end_strategy in ("coordinate", "span_cycle"):
+            block_end = compose(
+                config_name="linear",
+                overrides=[
+                    "control.method=gradient",
+                    "control.eta=1e8",
+                    "control.exact_dr_topk=4",
+                    "control.exact_dr_unmask=true",
+                    "control.temporal_repair.mode=block_end",
+                    f"control.temporal_repair.block_end_strategy={block_end_strategy}",
+                    "control.temporal_repair.topk=16",
+                    "control.temporal_repair.trigger_epsilon=0.0002",
+                    "control.temporal_repair.min_abs_gain=0.0",
+                    "control.temporal_repair.terminal_score=raw_risk",
+                ],
+            )
+            validate_config(block_end)
+
         terminal = compose(
             config_name="linear",
             overrides=[
@@ -284,6 +365,22 @@ def _assert_validation() -> None:
         )
         validate_config(terminal)
 
+        terminal_base_source = compose(
+            config_name="linear",
+            overrides=[
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_source_policy=base",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_position_pool=all",
+                "control.temporal_repair.terminal_score=raw_risk",
+            ],
+        )
+        validate_config(terminal_base_source)
+
         terminal_consensus = compose(
             config_name="linear",
             overrides=[
@@ -302,6 +399,86 @@ def _assert_validation() -> None:
             ],
         )
         validate_config(terminal_consensus)
+
+        terminal_project_certificate = compose(
+            config_name="linear",
+            overrides=[
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_projection_max_positions=4",
+                "control.temporal_repair.terminal_projection_radius=1",
+                "control.temporal_repair.terminal_projection_topk=4",
+                "control.temporal_repair.terminal_certificate_mask_fractions=[0.25,0.5]",
+                "control.temporal_repair.terminal_certificate_views_per_fraction=2",
+                "control.temporal_repair.terminal_certificate_required_fraction=0.75",
+            ],
+        )
+        validate_config(terminal_project_certificate)
+
+        minimum_dose = compose(
+            config_name="linear",
+            overrides=[
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_trajectory_keep_fraction=0.9",
+            ],
+        )
+        validate_config(minimum_dose)
+
+        receipt = compose(
+            config_name="linear",
+            overrides=[
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=receipt",
+                "control.temporal_repair.receipt_min_surprise=0.0002",
+            ],
+        )
+        validate_config(receipt)
+
+        terminal_soft_map = compose(
+            config_name="linear",
+            overrides=[
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_score_rule=soft_map",
+                "control.temporal_repair.terminal_beta=123.0",
+                "control.temporal_repair.terminal_mu0_support=full_shortlist",
+            ],
+        )
+        validate_config(terminal_soft_map)
+
+        terminal_audit = compose(
+            config_name="linear",
+            overrides=[
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_candidate_audit=true",
+            ],
+        )
+        validate_config(terminal_audit)
 
         invalid_overrides = (
             [
@@ -388,6 +565,84 @@ def _assert_validation() -> None:
                 "control.exact_dr_unmask=true",
                 "control.temporal_repair.mode=terminal",
                 "control.temporal_repair.batch_size=1",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=set_refill",
+                "control.temporal_repair.terminal_trajectory_keep_fraction=0.9",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=receipt",
+                "control.risk_model_type=polytope",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=receipt",
+                "control.temporal_repair.terminal_trajectory_keep_fraction=0.9",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_score_rule=soft_map",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=set_refill",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_score_rule=soft_map",
+                "control.temporal_repair.terminal_beta=1.0",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_score_rule=soft_map",
+                "control.temporal_repair.terminal_beta=1.0",
+                "control.temporal_repair.veto_checkpoint=fake-veto.pt",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=terminal",
+                "control.temporal_repair.terminal_strategy=coordinate",
+                "control.temporal_repair.terminal_score=raw_risk",
+                "control.temporal_repair.terminal_position_prior=trap_severity",
+            ],
+            [
+                "control.method=gradient",
+                "control.eta=1e8",
+                "control.exact_dr_topk=4",
+                "control.exact_dr_unmask=true",
+                "control.temporal_repair.mode=block_end",
+                "control.temporal_repair.block_end_strategy=span_cycle",
+                "control.temporal_repair.terminal_score_rule=soft_map",
+                "control.temporal_repair.terminal_beta=1.0",
             ],
         )
         for overrides in invalid_overrides:
@@ -653,6 +908,10 @@ def _assert_terminal_helpers() -> None:
         veto_rule: str = "strict_decrease",
         veto_tolerance: float = 0.0,
         max_logit_regret: float | None = None,
+        projection_max_positions: int = 0,
+        projection_radius: int = 1,
+        certificate_mask_fractions: tuple[float, ...] = (),
+        trajectory_keep_fraction: float = 1.0,
     ):
         return _run_terminal_temporal_repairs(
             model,
@@ -688,6 +947,15 @@ def _assert_terminal_helpers() -> None:
             veto_min_gain=veto_min_gain,
             veto_rule=veto_rule,
             veto_tolerance=veto_tolerance,
+            projection_max_positions=projection_max_positions,
+            projection_radius=projection_radius,
+            projection_topk=4,
+            projection_temperature=0.0,
+            certificate_mask_fractions=certificate_mask_fractions,
+            certificate_views_per_fraction=2,
+            certificate_required_fraction=0.75,
+            certificate_tolerance=0.0,
+            trajectory_keep_fraction=trajectory_keep_fraction,
         )
 
     for strategy, position_pool in (
@@ -751,6 +1019,62 @@ def _assert_terminal_helpers() -> None:
         if item.get("accepted", False):
             assert item["proposal_logit_regret"] <= 0.0
 
+    extended, extended_diagnostics = run(
+        "coordinate",
+        position_pool="all",
+        projection_max_positions=4,
+        projection_radius=1,
+        certificate_mask_fractions=(0.25, 0.5),
+    )
+    repeated_extended, repeated_extended_diagnostics = run(
+        "coordinate",
+        position_pool="all",
+        projection_max_positions=4,
+        projection_radius=1,
+        certificate_mask_fractions=(0.25, 0.5),
+    )
+    assert torch.equal(extended, repeated_extended)
+    assert extended_diagnostics == repeated_extended_diagnostics
+    extended_row = extended_diagnostics[0]
+    assert extended_row["projection"]["enabled"]
+    assert extended_row["projection"]["position_count"] <= 4
+    assert extended_row["selected_terminal_candidate"] in {
+        "incumbent",
+        "direct",
+        "projected",
+    }
+    assert not bool((extended[:, PROMPT_LEN:] == MASK_ID).any())
+    for certificate in extended_row["certificates"]:
+        assert certificate["view_count"] == 4
+        assert certificate["required_view_count"] == 3
+        if certificate["protected_position_count"] == 0:
+            assert not certificate["passed"]
+
+    default_path, _ = run("coordinate", position_pool="all")
+    full_path, full_path_diagnostics = run(
+        "coordinate",
+        position_pool="all",
+        trajectory_keep_fraction=1.0,
+    )
+    minimum_dose, minimum_dose_diagnostics = run(
+        "coordinate",
+        position_pool="all",
+        trajectory_keep_fraction=0.9,
+    )
+    full_trajectory = full_path_diagnostics[0]["trajectory"]
+    sparse_trajectory = minimum_dose_diagnostics[0]["trajectory"]
+    assert full_trajectory["selected_prefix_edit_count"] == full_trajectory[
+        "provisional_edit_count"
+    ]
+    assert torch.equal(default_path, full_path)
+    assert sparse_trajectory["selected_prefix_edit_count"] <= sparse_trajectory[
+        "provisional_edit_count"
+    ]
+    if sparse_trajectory["total_gain"] > 0:
+        assert sparse_trajectory["selected_gain_fraction"] >= 0.9
+    assert not bool((full_path[:, PROMPT_LEN:] == MASK_ID).any())
+    assert not bool((minimum_dose[:, PROMPT_LEN:] == MASK_ID).any())
+
     # A calibrated auxiliary head commonly ties at zero. Strict consensus
     # rejects those edits, whereas asymmetric non-increase admits them while
     # retaining the primary head's strict-improvement requirement.
@@ -800,6 +1124,92 @@ def _assert_terminal_helpers() -> None:
     assert truncated_diag[0]["eligible_position_count"] == 2
     assert untruncated_diag[0]["visible_response_length"] == GEN_LEN
     assert untruncated_diag[0]["eligible_position_count"] == GEN_LEN - 1
+
+    receipt_event = _TemporalRepairEvent(
+        row=0,
+        position=2,
+        prompt_len=PROMPT_LEN,
+        commit_step=1,
+        block_index=0,
+        committed_token_id=10,
+        confidence=1.0,
+        trigger_base_risk=1.0,
+        trigger_min_delta=0.5,
+        trigger_candidate_deltas=(0.5, 0.6, 0.7, 0.8),
+        base_token_id=1,
+        predicted_post_risk=1.0,
+        observed_next_risk=2.0,
+        reveal_surprise=1.0,
+        relative_reveal_surprise=0.5,
+    )
+    ambiguous_event = _TemporalRepairEvent(
+        row=0,
+        position=3,
+        prompt_len=PROMPT_LEN,
+        commit_step=2,
+        block_index=0,
+        committed_token_id=10,
+        confidence=1.0,
+        trigger_base_risk=1.0,
+        trigger_min_delta=0.5,
+        trigger_candidate_deltas=(0.5, 0.6, 0.7, 0.8),
+        base_token_id=1,
+        predicted_post_risk=1.0,
+        observed_next_risk=3.0,
+        reveal_surprise=2.0,
+        relative_reveal_surprise=1.0,
+        receipt_ambiguous=True,
+    )
+    receipt_output, receipt_diagnostics = _run_receipt_rollback(
+        model,
+        x=state.clone(),
+        events_by_row=[[receipt_event, ambiguous_event]],
+        attention_mask=None,
+        response_mask=response_mask,
+        embed_layer=model.get_input_embeddings(),
+        encoder=None,
+        polytope=risk,
+        safety_margin=0.0,
+        num_rho_bins=8,
+        prompt_len=PROMPT_LEN,
+        mask_id=MASK_ID,
+        min_surprise=0.1,
+        min_abs_gain=0.0,
+        max_batch_rows=3,
+        truncate_at_stop_tokens=False,
+        stop_token_ids=(),
+    )
+    assert receipt_output[0, 2].item() == 1
+    assert receipt_output[0, 3].item() == 10
+    receipt_row = receipt_diagnostics[0]
+    assert receipt_row["kind"] == "temporal_repair_receipt"
+    assert receipt_row["accepted"]
+    assert receipt_row["position"] == 2
+    assert receipt_row["ambiguous_receipt_count"] == 1
+    assert receipt_row["selected_risk_delta"] < 0
+    assert receipt_row["final_mask_count"] == 0
+
+    receipt_unchanged, receipt_unchanged_diagnostics = _run_receipt_rollback(
+        model,
+        x=state.clone(),
+        events_by_row=[[receipt_event]],
+        attention_mask=None,
+        response_mask=response_mask,
+        embed_layer=model.get_input_embeddings(),
+        encoder=None,
+        polytope=ConstantRisk().eval(),
+        safety_margin=0.0,
+        num_rho_bins=8,
+        prompt_len=PROMPT_LEN,
+        mask_id=MASK_ID,
+        min_surprise=0.1,
+        min_abs_gain=0.0,
+        max_batch_rows=3,
+        truncate_at_stop_tokens=False,
+        stop_token_ids=(),
+    )
+    assert torch.equal(receipt_unchanged, state)
+    assert not receipt_unchanged_diagnostics[0]["accepted"]
     print("terminal coordinate/set/suffix complete-output rollback invariants OK")
 
 
@@ -911,6 +1321,352 @@ def _assert_analysis() -> None:
     ]
     assert counts == {"repair_accepted": 1, "repair_rolled_back": 1}
     print("observer aggregation/bootstrap decision gate OK")
+
+
+def _assert_terminal_selector() -> None:
+    outside_ids = _repair_candidate_ids(
+        torch.arange(10, dtype=torch.float32),
+        incumbent_token_id=0,
+        topk=4,
+    )
+    assert int(outside_ids[0].item()) == 0
+    assert int(outside_ids.numel()) == 4
+    assert len(set(int(value) for value in outside_ids.tolist())) == 4
+
+    meta = [
+        _TerminalCandidateMeta(
+            position=10,
+            token_id=3,
+            proposal_logit=3.0,
+            proposal_logit_regret=1.0,
+            incumbent_token_id=1,
+            incumbent_logit=4.0,
+            full_shortlist_lse=4.3132616875,
+            incumbent_base_rank=1,
+            incumbent_base_logprob=-0.4,
+        ),
+        _TerminalCandidateMeta(
+            position=20,
+            token_id=4,
+            proposal_logit=5.0,
+            proposal_logit_regret=0.0,
+            incumbent_token_id=2,
+            incumbent_logit=0.0,
+            full_shortlist_lse=5.0067153485,
+            incumbent_base_rank=9,
+            incumbent_base_logprob=-6.0,
+        ),
+    ]
+    deltas = torch.tensor([-0.2, -0.1])
+    valid = torch.tensor([True, True])
+    info = {
+        10: {
+            "incumbent_token_id": 1,
+            "incumbent_logit": 4.0,
+            "full_shortlist_lse": 4.3132616875,
+        },
+        20: {
+            "incumbent_token_id": 2,
+            "incumbent_logit": 0.0,
+            "full_shortlist_lse": 5.0067153485,
+        },
+    }
+    risk_only = _select_terminal_action(
+        rule="risk_only",
+        beta=None,
+        beta_scale=1.0,
+        mu0_support="full_shortlist",
+        candidate_meta=meta,
+        exact_deltas=deltas,
+        primary_valid=valid,
+        valid_alternatives=valid,
+        position_info=info,
+        round_index=0,
+        seed=7,
+        state_signature=11,
+    )
+    assert risk_only["selected_alternative_index"] == 0
+    soft_zero = _select_terminal_action(
+        rule="soft_map",
+        beta=0.0,
+        beta_scale=1.0,
+        mu0_support="full_shortlist",
+        candidate_meta=meta,
+        exact_deltas=deltas,
+        primary_valid=valid,
+        valid_alternatives=valid,
+        position_info=info,
+        round_index=0,
+        seed=7,
+        state_signature=11,
+    )
+    assert soft_zero["selected_alternative_index"] == 1
+    soft_cold = _select_terminal_action(
+        rule="soft_map",
+        beta=10_000.0,
+        beta_scale=1.0,
+        mu0_support="full_shortlist",
+        candidate_meta=meta,
+        exact_deltas=deltas,
+        primary_valid=valid,
+        valid_alternatives=valid,
+        position_info=info,
+        round_index=0,
+        seed=7,
+        state_signature=11,
+    )
+    assert soft_cold["selected_alternative_index"] == 0
+    assert soft_cold["rules_agree"]
+
+    no_op_meta = [
+        _TerminalCandidateMeta(
+            position=10,
+            token_id=3,
+            proposal_logit=0.0,
+            proposal_logit_regret=5.0,
+            incumbent_token_id=1,
+            incumbent_logit=5.0,
+            full_shortlist_lse=5.0067153485,
+            incumbent_base_rank=1,
+            incumbent_base_logprob=-0.01,
+        )
+    ]
+    no_op_info = {
+        10: {
+            "incumbent_token_id": 1,
+            "incumbent_logit": 5.0,
+            "full_shortlist_lse": 5.0067153485,
+        }
+    }
+    no_op = _select_terminal_action(
+        rule="soft_map",
+        beta=0.0,
+        beta_scale=1.0,
+        mu0_support="full_shortlist",
+        candidate_meta=no_op_meta,
+        exact_deltas=torch.tensor([-0.01]),
+        primary_valid=torch.tensor([True]),
+        valid_alternatives=torch.tensor([True]),
+        position_info=no_op_info,
+        round_index=0,
+        seed=7,
+        state_signature=11,
+    )
+    assert no_op["incumbent_won"]
+    assert not no_op["accepted"]
+
+    before_rng = torch.get_rng_state().clone()
+    sampled_a = _select_terminal_action(
+        rule="tilted_sample",
+        beta=1.0,
+        beta_scale=1.0,
+        mu0_support="eligible_only",
+        candidate_meta=meta,
+        exact_deltas=deltas,
+        primary_valid=valid,
+        valid_alternatives=valid,
+        position_info=info,
+        round_index=2,
+        seed=123,
+        state_signature=99,
+    )
+    sampled_b = _select_terminal_action(
+        rule="tilted_sample",
+        beta=1.0,
+        beta_scale=1.0,
+        mu0_support="eligible_only",
+        candidate_meta=meta,
+        exact_deltas=deltas,
+        primary_valid=valid,
+        valid_alternatives=valid,
+        position_info=info,
+        round_index=2,
+        seed=123,
+        state_signature=99,
+    )
+    assert sampled_a == sampled_b
+    assert torch.equal(before_rng, torch.get_rng_state())
+    print("terminal risk-only/Soft-MAP/no-op/keyed-sampling selector OK")
+
+
+def _assert_block_end_integration(model, risk) -> None:
+    plain, plain_rng, plain_counts = _run(
+        model, risk, temperature=0.3, mode="none"
+    )
+    no_trigger_diagnostics: list[dict] = []
+    no_trigger, no_trigger_rng, no_trigger_counts = _run(
+        model,
+        risk,
+        temperature=0.3,
+        mode="block_end",
+        diagnostics=no_trigger_diagnostics,
+        trigger_epsilon=1e9,
+        block_end_strategy="coordinate",
+    )
+    assert torch.equal(no_trigger, plain)
+    assert torch.equal(no_trigger_rng, plain_rng)
+    assert no_trigger_counts == plain_counts
+    assert len(no_trigger_diagnostics) == 1
+    assert no_trigger_diagnostics[0]["kind"] == "temporal_repair_block_end"
+    assert no_trigger_diagnostics[0]["attempted_repair_count"] == 0
+
+    for strategy in ("coordinate", "span_cycle"):
+        diagnostics_a: list[dict] = []
+        output_a, rng_a, _counts_a = _run(
+            model,
+            risk,
+            temperature=0.3,
+            mode="block_end",
+            diagnostics=diagnostics_a,
+            trigger_epsilon=0.0,
+            block_end_strategy=strategy,
+        )
+        diagnostics_b: list[dict] = []
+        output_b, rng_b, _counts_b = _run(
+            model,
+            risk,
+            temperature=0.3,
+            mode="block_end",
+            diagnostics=diagnostics_b,
+            trigger_epsilon=0.0,
+            block_end_strategy=strategy,
+        )
+        assert torch.equal(output_a, output_b)
+        assert torch.equal(rng_a, rng_b)
+        assert diagnostics_a == diagnostics_b
+        assert not bool((output_a == MASK_ID).any())
+        summary = diagnostics_a[0]
+        assert summary["strategy"] == strategy
+        assert summary["final_mask_count"] == 0
+        assert summary["attempted_repair_count"] <= GEN_LEN // BLOCK
+        assert all(
+            int(item["block_index"]) in range(GEN_LEN // BLOCK)
+            for item in summary["repairs"]
+        )
+        if strategy == "span_cycle":
+            assert all(
+                all(
+                    int(position) >= PROMPT_LEN
+                    for transition in item["micro_transitions"]
+                    for position in transition["revealed_positions"]
+                )
+                for item in summary["repairs"]
+            )
+
+    # Forced first-block fixture: a high-token incumbent has lower-token
+    # alternatives under IncreasingRisk, so the coordinate revision must be
+    # accepted and the next block must see a different contextual hidden state.
+    incumbent = torch.tensor(
+        [[1, 2, 10, 10, 10, 10, MASK_ID, MASK_ID, MASK_ID, MASK_ID]],
+        dtype=torch.long,
+    )
+    response_mask = torch.zeros_like(incumbent, dtype=torch.bool)
+    response_mask[:, PROMPT_LEN:] = True
+    event = _TemporalRepairEvent(
+        row=0,
+        position=PROMPT_LEN,
+        prompt_len=PROMPT_LEN,
+        commit_step=3,
+        block_index=0,
+        committed_token_id=10,
+        confidence=1.0,
+        trigger_base_risk=1.0,
+        trigger_min_delta=0.1,
+        trigger_candidate_deltas=(0.1, 0.2, 0.3, 0.4),
+    )
+    revised, rows = _run_block_end_temporal_repairs(
+        model,
+        x=incumbent.clone(),
+        events_by_row=[[event]],
+        attention_mask=None,
+        response_mask=response_mask,
+        embed_layer=model.get_input_embeddings(),
+        encoder=None,
+        polytope=risk,
+        safety_margin=0.0,
+        num_rho_bins=8,
+        prompt_len=PROMPT_LEN,
+        block_length=BLOCK,
+        mask_id=MASK_ID,
+        strategy="coordinate",
+        topk=4,
+        min_abs_gain=0.0,
+        max_batch_rows=4,
+        stop_token_ids=(),
+        exact_dr_max_logit_regret=None,
+        exact_dr_structural_guard=None,
+        logits_eos_inf=False,
+        confidence_eos_eot_inf=False,
+        span_radius=1,
+        micro_steps=2,
+        temperature=0.3,
+        seed=9,
+        score_rule="risk_only",
+        beta=None,
+        beta_scale=1.0,
+        position_prior="uniform",
+        mu0_support="full_shortlist",
+    )
+    assert rows[0][0]["accepted"]
+    assert not torch.equal(revised, incumbent)
+    before_hidden = model(incumbent, output_hidden_states=True).hidden_states[-1]
+    after_hidden = model(revised, output_hidden_states=True).hidden_states[-1]
+    next_block_position = PROMPT_LEN + BLOCK
+    assert not torch.equal(
+        before_hidden[0, next_block_position],
+        after_hidden[0, next_block_position],
+    )
+    stopped_state = incumbent.clone()
+    stopped_state[0, PROMPT_LEN] = 6
+    stopped_event = _TemporalRepairEvent(
+        row=0,
+        position=PROMPT_LEN + 1,
+        prompt_len=PROMPT_LEN,
+        commit_step=3,
+        block_index=0,
+        committed_token_id=10,
+        confidence=1.0,
+        trigger_base_risk=1.0,
+        trigger_min_delta=0.1,
+        trigger_candidate_deltas=(0.1, 0.2, 0.3, 0.4),
+    )
+    stopped, stopped_rows = _run_block_end_temporal_repairs(
+        model,
+        x=stopped_state.clone(),
+        events_by_row=[[stopped_event]],
+        attention_mask=None,
+        response_mask=response_mask,
+        embed_layer=model.get_input_embeddings(),
+        encoder=None,
+        polytope=risk,
+        safety_margin=0.0,
+        num_rho_bins=8,
+        prompt_len=PROMPT_LEN,
+        block_length=BLOCK,
+        mask_id=MASK_ID,
+        strategy="coordinate",
+        topk=4,
+        min_abs_gain=0.0,
+        max_batch_rows=4,
+        stop_token_ids=(6,),
+        exact_dr_max_logit_regret=None,
+        exact_dr_structural_guard=None,
+        logits_eos_inf=False,
+        confidence_eos_eot_inf=False,
+        span_radius=1,
+        micro_steps=2,
+        temperature=0.3,
+        seed=9,
+        score_rule="risk_only",
+        beta=None,
+        beta_scale=1.0,
+        position_prior="uniform",
+        mu0_support="full_shortlist",
+    )
+    assert torch.equal(stopped, stopped_state)
+    assert not stopped_rows[0][0]["attempted"]
+    assert stopped_rows[0][0]["reason"] == "no_visible_trap_position"
+    print("block-end coordinate/span identity, rollback, budget, and RNG OK")
 
 
 def main() -> None:
@@ -1089,8 +1845,132 @@ def main() -> None:
     assert terminal_diagnostics[0]["final_mask_count"] == 0
     assert terminal_counts["forward_launches"] > plain_counts["forward_launches"]
     print("terminal mode dispatch/integration OK")
+
+    audited_diagnostics: list[dict] = []
+    audited_output, audited_rng, audited_counts = _run(
+        model,
+        risk,
+        temperature=0.0,
+        mode="terminal",
+        diagnostics=audited_diagnostics,
+        terminal_strategy="coordinate",
+        terminal_position_pool="all",
+        terminal_rounds=2,
+        terminal_score_rule="risk_only",
+        terminal_candidate_audit=True,
+    )
+    assert torch.equal(audited_output, terminal_output)
+    assert torch.equal(audited_rng, _terminal_rng)
+    assert audited_counts == terminal_counts
+    assert audited_diagnostics[0]["candidate_audit"]
+    assert audited_diagnostics[0]["terminal_score_rule"] == "risk_only"
+    assert all(
+        row["delta_risk"] == 0.0
+        for row in audited_diagnostics[0]["candidate_audit"]
+        if row["is_incumbent"]
+    )
+    print("terminal risk-only candidate-audit output/RNG/op-count identity OK")
+
+    cold_diagnostics: list[dict] = []
+    cold_output, cold_rng, cold_counts = _run(
+        model,
+        risk,
+        temperature=0.0,
+        mode="terminal",
+        diagnostics=cold_diagnostics,
+        terminal_strategy="coordinate",
+        terminal_position_pool="all",
+        terminal_rounds=2,
+        terminal_score_rule="soft_map",
+        terminal_beta=1e12,
+    )
+    assert torch.equal(cold_output, terminal_output)
+    assert torch.equal(cold_rng, _terminal_rng)
+    assert cold_counts == terminal_counts
+    assert cold_diagnostics[0]["terminal_score_rule"] == "soft_map"
+    assert not bool((cold_output[:, PROMPT_LEN:] == MASK_ID).any())
+    print("terminal large-beta Soft-MAP/risk-only integration identity OK")
+
+    # The base-source postprocessor must leave the ordinary exact observer's
+    # sampler output and RNG state untouched before terminal acceptance.  A
+    # prohibitive gain threshold turns the active terminal phase into an exact
+    # no-op while still exercising its all-position proposal surface.
+    base_observer, base_observer_rng, _base_observer_counts = _run(
+        model,
+        risk,
+        temperature=0.3,
+        exact_dr_observe=True,
+    )
+    base_terminal_diagnostics: list[dict] = []
+    base_terminal, base_terminal_rng, _base_terminal_counts = _run(
+        model,
+        risk,
+        temperature=0.3,
+        mode="terminal",
+        diagnostics=base_terminal_diagnostics,
+        terminal_strategy="coordinate",
+        terminal_source_policy="base",
+        terminal_position_pool="all",
+        terminal_rounds=1,
+        min_abs_gain=1e6,
+    )
+    assert torch.equal(base_terminal, base_observer)
+    assert torch.equal(base_terminal_rng, base_observer_rng)
+    assert base_terminal_diagnostics[0]["accepted_repair_count"] == 0
+    print("base-source terminal pre-repair sampler/RNG identity OK")
+
+    base_trap_diagnostics: list[dict] = []
+    base_trap_terminal, base_trap_rng, _base_trap_counts = _run(
+        model,
+        risk,
+        temperature=0.3,
+        mode="terminal",
+        diagnostics=base_trap_diagnostics,
+        terminal_strategy="coordinate",
+        terminal_source_policy="base",
+        terminal_position_pool="traps",
+        terminal_rounds=1,
+        min_abs_gain=1e6,
+    )
+    assert torch.equal(base_trap_terminal, base_observer)
+    assert torch.equal(base_trap_rng, base_observer_rng)
+    assert base_trap_diagnostics[0]["trigger_event_count"] > 0
+    assert base_trap_diagnostics[0]["accepted_repair_count"] == 0
+    print("base-source trap observer sampler/RNG identity OK")
+
+    receipt_diagnostics: list[dict] = []
+    receipt_output, receipt_rng, receipt_counts = _run(
+        model,
+        risk,
+        temperature=0.0,
+        mode="receipt",
+        diagnostics=receipt_diagnostics,
+        receipt_min_surprise=0.0,
+    )
+    assert receipt_diagnostics[0]["kind"] == "temporal_repair_receipt"
+    assert receipt_diagnostics[0]["final_mask_count"] == 0
+    assert torch.equal(receipt_rng, plain_rng)
+    assert not bool((receipt_output[:, PROMPT_LEN:] == MASK_ID).any())
+    assert receipt_counts["forward_launches"] >= plain_counts["forward_launches"]
+
+    no_receipt_diagnostics: list[dict] = []
+    no_receipt, no_receipt_rng, no_receipt_counts = _run(
+        model,
+        ConstantRisk().eval(),
+        temperature=0.0,
+        mode="receipt",
+        diagnostics=no_receipt_diagnostics,
+        receipt_min_surprise=0.0,
+    )
+    assert torch.equal(no_receipt, no_trap_plain)
+    assert torch.equal(no_receipt_rng, no_trap_plain_rng)
+    assert no_receipt_counts == no_trap_plain_counts
+    assert no_receipt_diagnostics[0]["captured_receipt_count"] == 0
+    print("receipt capture/rollback/RNG integration OK")
     _assert_active_helper()
     _assert_terminal_helpers()
+    _assert_terminal_selector()
+    _assert_block_end_integration(model, risk)
 
     _assert_validation()
     print("Hydra validation/fail-closed matrix OK")

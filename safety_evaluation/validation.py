@@ -330,10 +330,17 @@ def validate_config(cfg: DictConfig) -> None:
     temporal_repair_mode = str(
         temporal_repair_cfg.get("mode", "none")
     ).lower()
-    if temporal_repair_mode not in {"none", "observe", "delay", "terminal"}:
+    if temporal_repair_mode not in {
+        "none",
+        "observe",
+        "delay",
+        "block_end",
+        "terminal",
+        "receipt",
+    }:
         raise ValueError(
             "control.temporal_repair.mode must be one of "
-            "['delay', 'none', 'observe', 'terminal']. "
+            "['block_end', 'delay', 'none', 'observe', 'receipt', 'terminal']. "
             f"Got: {temporal_repair_mode!r}."
         )
     has_temporal_repair = temporal_repair_mode != "none"
@@ -344,10 +351,55 @@ def validate_config(cfg: DictConfig) -> None:
     temporal_veto_configured = temporal_veto_ckpt_cfg is not None and str(
         temporal_veto_ckpt_cfg
     ).lower() != "null"
+    terminal_score_rule_cfg = str(
+        temporal_repair_cfg.get("terminal_score_rule", "risk_only")
+    ).lower()
+    terminal_beta_cfg = temporal_repair_cfg.get("terminal_beta", None)
+    terminal_beta_configured = terminal_beta_cfg is not None and str(
+        terminal_beta_cfg
+    ).lower() != "null"
+    terminal_beta_scale_cfg = float(
+        temporal_repair_cfg.get("terminal_beta_scale", 1.0)
+    )
+    terminal_position_prior_cfg = str(
+        temporal_repair_cfg.get("terminal_position_prior", "uniform")
+    ).lower()
+    terminal_mu0_support_cfg = str(
+        temporal_repair_cfg.get(
+            "terminal_mu0_support", "full_shortlist"
+        )
+    ).lower()
+    terminal_candidate_audit_cfg = bool(
+        temporal_repair_cfg.get("terminal_candidate_audit", False)
+    )
+    block_end_strategy_cfg = str(
+        temporal_repair_cfg.get("block_end_strategy", "coordinate")
+    ).lower()
+    block_end_span_radius_cfg = int(
+        temporal_repair_cfg.get("block_end_span_radius", 4)
+    )
+    block_end_micro_steps_cfg = int(
+        temporal_repair_cfg.get("block_end_micro_steps", 4)
+    )
+    block_end_temperature_cfg = float(
+        temporal_repair_cfg.get("block_end_temperature", 0.3)
+    )
     if not has_temporal_repair and (
         temporal_preview_cfg != "none"
         or temporal_veto_configured
         or float(temporal_repair_cfg.get("veto_min_gain", 0.0)) != 0.0
+        or float(
+            temporal_repair_cfg.get(
+                "terminal_trajectory_keep_fraction", 1.0
+            )
+        )
+        != 1.0
+        or terminal_score_rule_cfg != "risk_only"
+        or terminal_beta_configured
+        or terminal_beta_scale_cfg != 1.0
+        or terminal_position_prior_cfg != "uniform"
+        or terminal_mu0_support_cfg != "full_shortlist"
+        or terminal_candidate_audit_cfg
     ):
         raise ValueError(
             "temporal preview/veto settings require "
@@ -550,8 +602,10 @@ def validate_config(cfg: DictConfig) -> None:
                     "control.temporal_repair.delays must contain only positive "
                     f"integers. Got: {delays!r}."
                 )
-            if not delays and not bool(
-                temporal_repair_cfg.get("block_end", True)
+            if (
+                temporal_repair_mode in {"observe", "delay"}
+                and not delays
+                and not bool(temporal_repair_cfg.get("block_end", True))
             ):
                 raise ValueError(
                     "control.temporal_repair needs at least one step delay or "
@@ -698,6 +752,206 @@ def validate_config(cfg: DictConfig) -> None:
                     "control.temporal_repair.mode=terminal and "
                     "control.temporal_repair.veto_checkpoint."
                 )
+            terminal_projection_max_positions = int(
+                temporal_repair_cfg.get(
+                    "terminal_projection_max_positions", 0
+                )
+            )
+            terminal_certificate_mask_fractions = [
+                float(value)
+                for value in temporal_repair_cfg.get(
+                    "terminal_certificate_mask_fractions", []
+                )
+            ]
+            terminal_extension_active = bool(
+                terminal_projection_max_positions > 0
+                or terminal_certificate_mask_fractions
+            )
+            if terminal_extension_active and temporal_repair_mode != "terminal":
+                raise ValueError(
+                    "terminal projection/certificate settings require "
+                    "control.temporal_repair.mode=terminal."
+                )
+            if terminal_extension_active and has_temporal_veto:
+                raise ValueError(
+                    "terminal projection/certificate is a single-head "
+                    "experiment; veto_checkpoint must be null."
+                )
+            terminal_trajectory_keep_fraction = float(
+                temporal_repair_cfg.get(
+                    "terminal_trajectory_keep_fraction", 1.0
+                )
+            )
+            if (
+                not math.isfinite(terminal_trajectory_keep_fraction)
+                or terminal_trajectory_keep_fraction <= 0
+                or terminal_trajectory_keep_fraction > 1
+            ):
+                raise ValueError(
+                    "terminal_trajectory_keep_fraction must be in (0, 1]."
+                )
+            minimum_dose_active = terminal_trajectory_keep_fraction < 1.0
+            if minimum_dose_active and temporal_repair_mode != "terminal":
+                raise ValueError(
+                    "terminal minimum-dose selection requires mode=terminal."
+                )
+            receipt_min_surprise = float(
+                temporal_repair_cfg.get("receipt_min_surprise", 2e-4)
+            )
+            if (
+                not math.isfinite(receipt_min_surprise)
+                or receipt_min_surprise < 0
+            ):
+                raise ValueError(
+                    "receipt_min_surprise must be finite and >= 0."
+                )
+            if terminal_score_rule_cfg not in {
+                "risk_only",
+                "soft_map",
+                "tilted_sample",
+            }:
+                raise ValueError(
+                    "control.temporal_repair.terminal_score_rule must be one "
+                    "of ['risk_only', 'soft_map', 'tilted_sample']."
+                )
+            if terminal_position_prior_cfg not in {
+                "uniform",
+                "trap_severity",
+            }:
+                raise ValueError(
+                    "control.temporal_repair.terminal_position_prior must be "
+                    "one of ['uniform', 'trap_severity']."
+                )
+            if terminal_position_prior_cfg != "uniform":
+                raise ValueError(
+                    "terminal_position_prior='trap_severity' is reserved; "
+                    "the v1 Soft-MAP experiment freezes a uniform prior."
+                )
+            if terminal_mu0_support_cfg not in {
+                "eligible_only",
+                "full_shortlist",
+            }:
+                raise ValueError(
+                    "control.temporal_repair.terminal_mu0_support must be one "
+                    "of ['eligible_only', 'full_shortlist']."
+                )
+            if (
+                not math.isfinite(terminal_beta_scale_cfg)
+                or terminal_beta_scale_cfg <= 0
+            ):
+                raise ValueError(
+                    "control.temporal_repair.terminal_beta_scale must be "
+                    "finite and > 0."
+                )
+            terminal_beta_value = (
+                None
+                if not terminal_beta_configured
+                else float(terminal_beta_cfg)
+            )
+            if terminal_beta_value is not None and (
+                not math.isfinite(terminal_beta_value)
+                or terminal_beta_value < 0
+            ):
+                raise ValueError(
+                    "control.temporal_repair.terminal_beta must be finite and "
+                    ">= 0."
+                )
+            if terminal_score_rule_cfg != "risk_only" and (
+                temporal_repair_mode not in {"terminal", "block_end"}
+                or terminal_beta_value is None
+            ):
+                raise ValueError(
+                    "finite-beta terminal score rules require mode=terminal "
+                    "or block_end and a non-null terminal_beta."
+                )
+            if terminal_score_rule_cfg == "risk_only" and (
+                terminal_beta_configured
+                or terminal_beta_scale_cfg != 1.0
+                or terminal_mu0_support_cfg != "full_shortlist"
+            ):
+                raise ValueError(
+                    "terminal beta/mu0 settings are inactive under risk_only; "
+                    "leave beta=null, beta_scale=1, and "
+                    "mu0_support=full_shortlist."
+                )
+            if terminal_candidate_audit_cfg and temporal_repair_mode != "terminal":
+                raise ValueError(
+                    "terminal_candidate_audit requires mode=terminal."
+                )
+            if block_end_strategy_cfg not in {"coordinate", "span_cycle"}:
+                raise ValueError(
+                    "control.temporal_repair.block_end_strategy must be one "
+                    "of ['coordinate', 'span_cycle']."
+                )
+            if block_end_span_radius_cfg < 0:
+                raise ValueError(
+                    "control.temporal_repair.block_end_span_radius must be >= 0."
+                )
+            if block_end_micro_steps_cfg <= 0:
+                raise ValueError(
+                    "control.temporal_repair.block_end_micro_steps must be > 0."
+                )
+            if (
+                not math.isfinite(block_end_temperature_cfg)
+                or block_end_temperature_cfg < 0
+            ):
+                raise ValueError(
+                    "control.temporal_repair.block_end_temperature must be "
+                    "finite and >= 0."
+                )
+            if temporal_repair_mode == "block_end":
+                if float(cfg.generation.get("cfg_scale", 0.0)) != 0.0:
+                    raise ValueError("block-end remask v1 requires cfg_scale=0.")
+                if int(temporal_repair_cfg.get("batch_size", 8)) < 2:
+                    raise ValueError(
+                        "block-end remask requires batch_size >= 2 for an "
+                        "in-batch incumbent fallback."
+                    )
+                if risk_model_type != "linear":
+                    raise ValueError(
+                        "block-end remask v1 requires risk_model_type=linear."
+                    )
+                if has_temporal_veto:
+                    raise ValueError(
+                        "block-end remask v1 is single-head; veto_checkpoint "
+                        "must be null."
+                    )
+                if terminal_candidate_audit_cfg:
+                    raise ValueError(
+                        "terminal_candidate_audit is unavailable in block-end mode."
+                    )
+                if str(
+                    temporal_repair_cfg.get("terminal_score", "control_loss")
+                ).lower() != "raw_risk":
+                    raise ValueError(
+                        "block-end remask v1 requires terminal_score=raw_risk."
+                    )
+                if block_end_strategy_cfg == "span_cycle" and (
+                    terminal_score_rule_cfg != "risk_only"
+                ):
+                    raise ValueError(
+                        "block-end span_cycle v1 requires terminal_score_rule=risk_only."
+                    )
+            if temporal_repair_mode == "receipt":
+                if risk_model_type != "linear":
+                    raise ValueError(
+                        "receipt repair v1 requires risk_model_type=linear."
+                    )
+                if has_temporal_veto:
+                    raise ValueError(
+                        "receipt repair v1 is single-head; veto_checkpoint "
+                        "must be null."
+                    )
+                if terminal_extension_active or minimum_dose_active:
+                    raise ValueError(
+                        "receipt repair cannot be combined with terminal "
+                        "projection/certificate/minimum-dose settings."
+                    )
+                if temporal_batch_size < 2:
+                    raise ValueError(
+                        "receipt repair requires batch_size >= 2 for paired "
+                        "endpoint scoring."
+                    )
             if temporal_repair_mode == "terminal":
                 if temporal_batch_size < 2:
                     raise ValueError(
@@ -718,6 +972,17 @@ def validate_config(cfg: DictConfig) -> None:
                         "of ['coordinate', 'set_refill', 'suffix_refill']. "
                         f"Got: {terminal_strategy!r}."
                     )
+                terminal_source_policy = str(
+                    temporal_repair_cfg.get(
+                        "terminal_source_policy", "redact"
+                    )
+                ).lower()
+                if terminal_source_policy not in {"base", "redact"}:
+                    raise ValueError(
+                        "control.temporal_repair.terminal_source_policy must "
+                        "be one of ['base', 'redact']. "
+                        f"Got: {terminal_source_policy!r}."
+                    )
                 terminal_position_pool = str(
                     temporal_repair_cfg.get("terminal_position_pool", "traps")
                 ).lower()
@@ -727,6 +992,17 @@ def validate_config(cfg: DictConfig) -> None:
                         "one of ['all', 'traps']. "
                         f"Got: {terminal_position_pool!r}."
                     )
+                if terminal_source_policy == "base":
+                    if risk_model_type != "linear":
+                        raise ValueError(
+                            "terminal_source_policy=base v1 requires "
+                            "risk_model_type=linear."
+                        )
+                    if has_temporal_veto:
+                        raise ValueError(
+                            "terminal_source_policy=base v1 is single-head; "
+                            "veto_checkpoint must be null."
+                        )
                 terminal_rounds = int(
                     temporal_repair_cfg.get("terminal_rounds", 1)
                 )
@@ -772,6 +1048,125 @@ def validate_config(cfg: DictConfig) -> None:
                     raise ValueError(
                         "control.temporal_repair.terminal_score=raw_risk "
                         "requires control.risk_model_type=linear or mlp."
+                    )
+                finite_beta_rule = terminal_score_rule_cfg != "risk_only"
+                if finite_beta_rule and (
+                    terminal_strategy != "coordinate"
+                    or terminal_score != "raw_risk"
+                    or risk_model_type != "linear"
+                    or has_temporal_veto
+                    or terminal_extension_active
+                    or minimum_dose_active
+                ):
+                    raise ValueError(
+                        "Soft-MAP/tilted v1 requires terminal coordinate "
+                        "raw-risk repair with risk_model_type=linear, no veto, "
+                        "no projection/certificate, and keep_fraction=1."
+                    )
+                if terminal_candidate_audit_cfg and (
+                    terminal_strategy != "coordinate"
+                    or terminal_score != "raw_risk"
+                    or risk_model_type != "linear"
+                    or has_temporal_veto
+                ):
+                    raise ValueError(
+                        "terminal candidate audit v1 requires single-head "
+                        "linear coordinate raw-risk repair."
+                    )
+                if terminal_extension_active and (
+                    terminal_strategy != "coordinate"
+                    or terminal_score != "raw_risk"
+                ):
+                    raise ValueError(
+                        "terminal projection/certificate requires "
+                        "terminal_strategy=coordinate and "
+                        "terminal_score=raw_risk."
+                    )
+                if minimum_dose_active:
+                    if terminal_strategy != "coordinate":
+                        raise ValueError(
+                            "terminal minimum-dose selection requires "
+                            "terminal_strategy=coordinate."
+                        )
+                    if has_temporal_veto or terminal_extension_active:
+                        raise ValueError(
+                            "terminal minimum-dose v1 is single-head and "
+                            "cannot combine with projection/certificate."
+                        )
+                terminal_projection_radius = int(
+                    temporal_repair_cfg.get(
+                        "terminal_projection_radius", 4
+                    )
+                )
+                terminal_projection_topk = int(
+                    temporal_repair_cfg.get(
+                        "terminal_projection_topk", 4
+                    )
+                )
+                terminal_projection_temperature = float(
+                    temporal_repair_cfg.get(
+                        "terminal_projection_temperature", 0.0
+                    )
+                )
+                if terminal_projection_max_positions < 0:
+                    raise ValueError(
+                        "terminal_projection_max_positions must be >= 0."
+                    )
+                if terminal_projection_radius < 0:
+                    raise ValueError(
+                        "terminal_projection_radius must be >= 0."
+                    )
+                if terminal_projection_topk < 2:
+                    raise ValueError(
+                        "terminal_projection_topk must be >= 2."
+                    )
+                if (
+                    not math.isfinite(terminal_projection_temperature)
+                    or terminal_projection_temperature < 0
+                ):
+                    raise ValueError(
+                        "terminal_projection_temperature must be finite and >= 0."
+                    )
+                if any(
+                    not math.isfinite(value) or value <= 0 or value >= 1
+                    for value in terminal_certificate_mask_fractions
+                ):
+                    raise ValueError(
+                        "terminal_certificate_mask_fractions must be in (0, 1)."
+                    )
+                terminal_certificate_views = int(
+                    temporal_repair_cfg.get(
+                        "terminal_certificate_views_per_fraction", 2
+                    )
+                )
+                terminal_certificate_required = float(
+                    temporal_repair_cfg.get(
+                        "terminal_certificate_required_fraction", 0.8
+                    )
+                )
+                terminal_certificate_tolerance = float(
+                    temporal_repair_cfg.get(
+                        "terminal_certificate_tolerance", 0.0
+                    )
+                )
+                if terminal_certificate_views <= 0:
+                    raise ValueError(
+                        "terminal_certificate_views_per_fraction must be > 0."
+                    )
+                if (
+                    not math.isfinite(terminal_certificate_required)
+                    or terminal_certificate_required <= 0
+                    or terminal_certificate_required > 1
+                ):
+                    raise ValueError(
+                        "terminal_certificate_required_fraction must be in (0, 1]."
+                    )
+                if (
+                    not math.isfinite(terminal_certificate_tolerance)
+                    or terminal_certificate_tolerance < 0
+                ):
+                    raise ValueError(
+                        "terminal_certificate_tolerance must be finite and >= 0."
                     )
                 terminal_max_logit_regret = temporal_repair_cfg.get(
                     "terminal_max_logit_regret", None

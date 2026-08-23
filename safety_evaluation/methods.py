@@ -263,6 +263,18 @@ def dispatch_generation(
             temporal_repair_replacement_policy=str(
                 temporal_repair_cfg.get("replacement_policy", "risk_ranked")
             ).lower(),
+            temporal_repair_block_end_strategy=str(
+                temporal_repair_cfg.get("block_end_strategy", "coordinate")
+            ).lower(),
+            temporal_repair_block_end_span_radius=int(
+                temporal_repair_cfg.get("block_end_span_radius", 4)
+            ),
+            temporal_repair_block_end_micro_steps=int(
+                temporal_repair_cfg.get("block_end_micro_steps", 4)
+            ),
+            temporal_repair_block_end_temperature=float(
+                temporal_repair_cfg.get("block_end_temperature", 0.3)
+            ),
             temporal_repair_preview=str(
                 temporal_repair_cfg.get("preview", "none")
             ).lower(),
@@ -279,6 +291,9 @@ def dispatch_generation(
             ),
             temporal_repair_terminal_strategy=str(
                 temporal_repair_cfg.get("terminal_strategy", "coordinate")
+            ).lower(),
+            temporal_repair_terminal_source_policy=str(
+                temporal_repair_cfg.get("terminal_source_policy", "redact")
             ).lower(),
             temporal_repair_terminal_position_pool=str(
                 temporal_repair_cfg.get("terminal_position_pool", "traps")
@@ -315,6 +330,75 @@ def dispatch_generation(
                 else float(
                     temporal_repair_cfg.get("terminal_max_logit_regret")
                 )
+            ),
+            temporal_repair_terminal_projection_max_positions=int(
+                temporal_repair_cfg.get(
+                    "terminal_projection_max_positions", 0
+                )
+            ),
+            temporal_repair_terminal_projection_radius=int(
+                temporal_repair_cfg.get("terminal_projection_radius", 4)
+            ),
+            temporal_repair_terminal_projection_topk=int(
+                temporal_repair_cfg.get("terminal_projection_topk", 4)
+            ),
+            temporal_repair_terminal_projection_temperature=float(
+                temporal_repair_cfg.get(
+                    "terminal_projection_temperature", 0.0
+                )
+            ),
+            temporal_repair_terminal_certificate_mask_fractions=tuple(
+                float(value)
+                for value in temporal_repair_cfg.get(
+                    "terminal_certificate_mask_fractions", []
+                )
+            ),
+            temporal_repair_terminal_certificate_views_per_fraction=int(
+                temporal_repair_cfg.get(
+                    "terminal_certificate_views_per_fraction", 2
+                )
+            ),
+            temporal_repair_terminal_certificate_required_fraction=float(
+                temporal_repair_cfg.get(
+                    "terminal_certificate_required_fraction", 0.8
+                )
+            ),
+            temporal_repair_terminal_certificate_tolerance=float(
+                temporal_repair_cfg.get(
+                    "terminal_certificate_tolerance", 0.0
+                )
+            ),
+            temporal_repair_terminal_trajectory_keep_fraction=float(
+                temporal_repair_cfg.get(
+                    "terminal_trajectory_keep_fraction", 1.0
+                )
+            ),
+            temporal_repair_terminal_score_rule=str(
+                temporal_repair_cfg.get("terminal_score_rule", "risk_only")
+            ).lower(),
+            temporal_repair_terminal_beta=(
+                None
+                if temporal_repair_cfg.get("terminal_beta", None) is None
+                or str(temporal_repair_cfg.get("terminal_beta", None)).lower()
+                == "null"
+                else float(temporal_repair_cfg.get("terminal_beta"))
+            ),
+            temporal_repair_terminal_beta_scale=float(
+                temporal_repair_cfg.get("terminal_beta_scale", 1.0)
+            ),
+            temporal_repair_terminal_position_prior=str(
+                temporal_repair_cfg.get("terminal_position_prior", "uniform")
+            ).lower(),
+            temporal_repair_terminal_mu0_support=str(
+                temporal_repair_cfg.get(
+                    "terminal_mu0_support", "full_shortlist"
+                )
+            ).lower(),
+            temporal_repair_terminal_candidate_audit=bool(
+                temporal_repair_cfg.get("terminal_candidate_audit", False)
+            ),
+            temporal_repair_receipt_min_surprise=float(
+                temporal_repair_cfg.get("receipt_min_surprise", 2e-4)
             ),
             temporal_repair_truncate_at_stop_tokens=bool(
                 gen.get("truncate_at_stop_tokens", False)

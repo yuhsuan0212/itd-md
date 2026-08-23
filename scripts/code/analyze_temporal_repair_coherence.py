@@ -139,7 +139,8 @@ def main() -> None:
         raise ValueError("coherence artifacts must contain the same model list")
 
     by_model = {}
-    passes = []
+    passes_k4 = []
+    passes_k8 = []
     for model_index, model in enumerate(model_lists[0]):
         active_scores = _score_map(active_judge, model)
         k4_scores = _score_map(k4_judge, model)
@@ -172,7 +173,8 @@ def main() -> None:
             }
         versus_k4 = model_strata["all"]["active_vs_k4"]
         versus_k8 = model_strata["all"]["active_vs_k8"]
-        passes.append(bool(versus_k4["passes_noninferiority"]))
+        passes_k4.append(bool(versus_k4["passes_noninferiority"]))
+        passes_k8.append(bool(versus_k8["passes_noninferiority"]))
         by_model[model] = {
             "active_vs_k4": versus_k4,
             "active_vs_k8": versus_k8,
@@ -196,7 +198,8 @@ def main() -> None:
         ),
         "by_model": by_model,
         "decision": {
-            "all_judges_noninferior_to_k4": all(passes),
+            "all_judges_noninferior_to_k4": all(passes_k4),
+            "all_judges_noninferior_to_k8": all(passes_k8),
             "noninferiority_margin_points": args.noninferiority_margin,
             "note": (
                 "When dev_indices is present, the selected development stratum "

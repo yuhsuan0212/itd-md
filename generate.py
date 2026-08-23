@@ -971,6 +971,12 @@ class _TemporalRepairEvent:
     trigger_base_risk: float
     trigger_min_delta: float
     trigger_candidate_deltas: tuple[float, ...]
+    base_token_id: int | None = None
+    predicted_post_risk: float | None = None
+    observed_next_risk: float | None = None
+    reveal_surprise: float | None = None
+    relative_reveal_surprise: float | None = None
+    receipt_ambiguous: bool = False
     snapshots: dict[str, torch.Tensor] = field(default_factory=dict)
 
 
@@ -1994,6 +2000,380 @@ def _run_delayed_temporal_repairs(
     return x, diagnostics
 
 
+def _block_end_generator_seed(
+    seed: int,
+    event: _TemporalRepairEvent,
+    span_start: int,
+    span_end: int,
+) -> int:
+    """Stable seed for an isolated block-end proposal stream."""
+
+    mixed = int(seed) & 0x7FFFFFFFFFFFFFFF
+    for value in (
+        event.row,
+        event.block_index,
+        event.commit_step,
+        event.position,
+        event.committed_token_id,
+        span_start,
+        span_end,
+    ):
+        mixed = (
+            mixed * 6_364_136_223_846_793_005
+            + int(value)
+            + 1_442_695_040_888_963_407
+        ) & 0x7FFFFFFFFFFFFFFF
+    return mixed
+
+
+@torch.no_grad()
+def _block_end_span_candidate(
+    model,
+    *,
+    state: torch.Tensor,
+    row_attention: torch.Tensor | None,
+    event: _TemporalRepairEvent,
+    prompt_len: int,
+    block_length: int,
+    mask_id: int,
+    radius: int,
+    micro_steps: int,
+    temperature: float,
+    seed: int,
+    stop_token_ids: frozenset[int],
+    exact_dr_structural_guard,
+    logits_eos_inf: bool,
+    confidence_eos_eot_inf: bool,
+) -> tuple[torch.Tensor, dict[str, object]]:
+    """Produce one bounded, keyed low-confidence span re-denoising candidate."""
+
+    block_start = int(prompt_len) + int(event.block_index) * int(block_length)
+    block_end = min(block_start + int(block_length), int(state.numel()))
+    visible_end = _terminal_visible_end(
+        state,
+        prompt_len=prompt_len,
+        stop_token_ids=stop_token_ids,
+    )
+    span_start = max(block_start, int(event.position) - int(radius))
+    span_end = min(block_end, visible_end, int(event.position) + int(radius) + 1)
+    if span_start >= span_end:
+        return state.clone(), {
+            "attempted": False,
+            "reason": "empty_or_invisible_span",
+            "span_start": int(span_start),
+            "span_end": int(span_end),
+            "micro_transitions": [],
+        }
+
+    candidate = state.clone()
+    original_tokens = state[span_start:span_end].clone()
+    candidate[span_start:span_end] = int(mask_id)
+    span_length = int(span_end - span_start)
+    steps = min(max(1, int(micro_steps)), span_length)
+    span_mask = torch.ones((1, span_length), dtype=torch.bool, device=state.device)
+    reveal_schedule = get_num_transfer_tokens(span_mask, steps)[0]
+    generator = torch.Generator(device=state.device)
+    generator.manual_seed(
+        _block_end_generator_seed(seed, event, span_start, span_end)
+    )
+    transitions: list[dict[str, object]] = []
+
+    for micro_step in range(steps):
+        active_positions = (
+            candidate[span_start:span_end] == int(mask_id)
+        ).nonzero(as_tuple=True)[0] + int(span_start)
+        if active_positions.numel() == 0:
+            break
+        fallback_logits, hidden = _forward_llada_hidden_without_lm_head(
+            model,
+            model.get_input_embeddings()(candidate.unsqueeze(0)).detach(),
+            row_attention,
+        )
+        if fallback_logits is None:
+            position_logits = _project_llada_hidden(
+                model, hidden[0, active_positions]
+            ).float()
+        else:
+            position_logits = fallback_logits[0, active_positions].float()
+        if logits_eos_inf and position_logits.shape[-1] > 126081:
+            position_logits[:, 126081] = -torch.inf
+        if confidence_eos_eot_inf and position_logits.shape[-1] > 126348:
+            position_logits[:, 126348] = -torch.inf
+        if position_logits.shape[-1] > int(mask_id):
+            position_logits[:, int(mask_id)] = -torch.inf
+        if stop_token_ids:
+            stop_index = torch.tensor(
+                sorted(stop_token_ids), dtype=torch.long, device=state.device
+            )
+            stop_index = stop_index[stop_index < position_logits.shape[-1]]
+            if stop_index.numel() > 0:
+                position_logits[:, stop_index] = -torch.inf
+
+        sampled: list[int] = []
+        confidences: list[float] = []
+        for local_row, position_tensor in enumerate(active_positions):
+            position = int(position_tensor.item())
+            logits_row = position_logits[local_row]
+            noise = torch.rand(
+                logits_row.shape,
+                dtype=torch.float64,
+                device=logits_row.device,
+                generator=generator,
+            )
+            sampled_token = int(
+                _gumbel_argmax_logspace(
+                    logits_row, float(temperature), noise=noise
+                )
+            )
+            incumbent = int(original_tokens[position - span_start].item())
+            if exact_dr_structural_guard is not None:
+                eligible = exact_dr_structural_guard.candidate_eligibility(
+                    incumbent, [incumbent, sampled_token]
+                )
+                if not bool(eligible[1]):
+                    sampled_token = incumbent
+            sampled.append(sampled_token)
+            confidences.append(
+                float(F.softmax(logits_row, dim=-1)[sampled_token].item())
+            )
+
+        reveal_count = min(
+            int(reveal_schedule[micro_step].item()), len(sampled)
+        )
+        order = sorted(
+            range(len(sampled)),
+            key=lambda index: (
+                -confidences[index],
+                int(active_positions[index].item()),
+            ),
+        )[:reveal_count]
+        revealed_positions: list[int] = []
+        revealed_tokens: list[int] = []
+        for index in order:
+            position = int(active_positions[index].item())
+            candidate[position] = int(sampled[index])
+            revealed_positions.append(position)
+            revealed_tokens.append(int(sampled[index]))
+        transitions.append(
+            {
+                "micro_step": int(micro_step),
+                "masked_before": int(active_positions.numel()),
+                "revealed_positions": revealed_positions,
+                "revealed_token_ids": revealed_tokens,
+            }
+        )
+
+    if bool((candidate[span_start:span_end] == int(mask_id)).any()):
+        raise RuntimeError("block-end span cycle left a residual mask")
+    return candidate, {
+        "attempted": True,
+        "reason": "candidate_complete",
+        "span_start": int(span_start),
+        "span_end": int(span_end),
+        "span_response_start": int(span_start) - int(prompt_len),
+        "span_response_end": int(span_end) - int(prompt_len),
+        "micro_transitions": transitions,
+    }
+
+
+@torch.no_grad()
+def _run_block_end_temporal_repairs(
+    model,
+    *,
+    x: torch.Tensor,
+    events_by_row: list[list[_TemporalRepairEvent]],
+    attention_mask: torch.Tensor | None,
+    response_mask: torch.Tensor,
+    embed_layer,
+    encoder,
+    polytope,
+    safety_margin: float,
+    num_rho_bins: int,
+    prompt_len: int,
+    block_length: int,
+    mask_id: int,
+    strategy: str,
+    topk: int,
+    min_abs_gain: float,
+    max_batch_rows: int,
+    stop_token_ids: tuple[int, ...],
+    exact_dr_max_logit_regret: float | None,
+    exact_dr_structural_guard,
+    logits_eos_inf: bool,
+    confidence_eos_eot_inf: bool,
+    span_radius: int,
+    micro_steps: int,
+    temperature: float,
+    seed: int,
+    score_rule: str,
+    beta: float | None,
+    beta_scale: float,
+    position_prior: str,
+    mu0_support: str,
+) -> tuple[torch.Tensor, list[list[dict[str, object]]]]:
+    """Synchronously revisit one strongest trap before the next block starts."""
+
+    stop_ids = frozenset(int(token_id) for token_id in stop_token_ids)
+    entry_masks = x == int(mask_id)
+    diagnostics: list[list[dict[str, object]]] = [
+        [] for _ in range(int(x.shape[0]))
+    ]
+    for row, row_events in enumerate(events_by_row):
+        if not row_events:
+            continue
+        visible_end = _terminal_visible_end(
+            x[row], prompt_len=prompt_len, stop_token_ids=stop_ids
+        )
+        eligible_events = [
+            item
+            for item in row_events
+            if int(prompt_len) <= int(item.position) < int(visible_end)
+            and int(x[row, int(item.position)].item()) != int(mask_id)
+        ]
+        if not eligible_events:
+            diagnostics[row].append(
+                {
+                    "block_index": int(row_events[0].block_index),
+                    "strategy": str(strategy),
+                    "attempted": False,
+                    "accepted": False,
+                    "reason": "no_visible_trap_position",
+                }
+            )
+            continue
+        event = sorted(
+            eligible_events,
+            key=lambda item: (
+                -float(item.trigger_min_delta),
+                int(item.commit_step),
+                int(item.position),
+            ),
+        )[0]
+        incumbent = x[row].clone()
+        row_attention = _repeat_optional_mask(attention_mask, row, 1)
+        if strategy == "coordinate":
+            revised, rows, revised_risk, trajectory, _audit = (
+                _terminal_coordinate_descent(
+                    model,
+                    state=incumbent,
+                    positions=[int(event.position)],
+                    row_attention=row_attention,
+                    response_mask=response_mask[row : row + 1],
+                    embed_layer=embed_layer,
+                    encoder=encoder,
+                    polytope=polytope,
+                    safety_margin=safety_margin,
+                    num_rho_bins=num_rho_bins,
+                    prompt_len=prompt_len,
+                    mask_id=mask_id,
+                    topk=topk,
+                    rounds=1,
+                    min_abs_gain=min_abs_gain,
+                    score_mode="raw_risk",
+                    max_batch_rows=max_batch_rows,
+                    stop_token_ids=stop_ids,
+                    exact_dr_max_logit_regret=exact_dr_max_logit_regret,
+                    exact_dr_structural_guard=exact_dr_structural_guard,
+                    logits_eos_inf=logits_eos_inf,
+                    confidence_eos_eot_inf=confidence_eos_eot_inf,
+                    aux_risk_head=None,
+                    veto_min_gain=0.0,
+                    veto_rule="strict_decrease",
+                    veto_tolerance=0.0,
+                    score_rule=score_rule,
+                    beta=beta,
+                    beta_scale=beta_scale,
+                    position_prior=position_prior,
+                    mu0_support=mu0_support,
+                    candidate_audit=False,
+                    seed=seed,
+                )
+            )
+            accepted = not torch.equal(revised, incumbent)
+            if accepted:
+                x[row] = revised
+            details: dict[str, object] = {
+                "coordinate_rows": rows,
+                "trajectory": trajectory,
+                "risk_after": float(revised_risk),
+            }
+        elif strategy == "span_cycle":
+            candidate, details = _block_end_span_candidate(
+                model,
+                state=incumbent,
+                row_attention=row_attention,
+                event=event,
+                prompt_len=prompt_len,
+                block_length=block_length,
+                mask_id=mask_id,
+                radius=span_radius,
+                micro_steps=micro_steps,
+                temperature=temperature,
+                seed=seed,
+                stop_token_ids=stop_ids,
+                exact_dr_structural_guard=exact_dr_structural_guard,
+                logits_eos_inf=logits_eos_inf,
+                confidence_eos_eot_inf=confidence_eos_eot_inf,
+            )
+            if not bool(details["attempted"]):
+                accepted = False
+                delta = 0.0
+            else:
+                _risks, deltas, _fallback = (
+                    _score_terminal_alternatives_with_fallback(
+                        model,
+                        incumbent=incumbent,
+                        alternatives=candidate.unsqueeze(0),
+                        row_attention=row_attention,
+                        response_mask=response_mask[row : row + 1],
+                        embed_layer=embed_layer,
+                        encoder=encoder,
+                        polytope=polytope,
+                        safety_margin=safety_margin,
+                        num_rho_bins=num_rho_bins,
+                        prompt_len=prompt_len,
+                        mask_id=mask_id,
+                        score_mode="raw_risk",
+                        max_batch_rows=max_batch_rows,
+                    )
+                )
+                delta = float(deltas[0].item())
+                accepted = delta < -float(min_abs_gain)
+                if accepted:
+                    x[row] = candidate
+            details["selected_raw_risk_delta"] = float(delta)
+            details["changed_token_count"] = int(
+                (candidate != incumbent).sum().item()
+            )
+        else:
+            raise ValueError(f"unknown block-end strategy: {strategy!r}")
+
+        diagnostics[row].append(
+            {
+                **details,
+                "block_index": int(event.block_index),
+                "strategy": str(strategy),
+                "trigger_position": int(event.position),
+                "trigger_response_position": int(event.position) - int(prompt_len),
+                "trigger_commit_step": int(event.commit_step),
+                "trigger_min_delta": float(event.trigger_min_delta),
+                "attempted": bool(details.get("attempted", True)),
+                "accepted": bool(accepted),
+                "reason": (
+                    "accepted"
+                    if accepted
+                    else str(details.get("reason", "rollback"))
+                    if not bool(details.get("attempted", True))
+                    else "rollback"
+                ),
+            }
+        )
+
+    if not torch.equal(x == int(mask_id), entry_masks):
+        raise RuntimeError("block-end temporal repair changed the live mask pattern")
+    return x, diagnostics
+
+
 def _terminal_visible_end(
     state: torch.Tensor,
     *,
@@ -2302,6 +2682,208 @@ def _terminal_state_signature(state: torch.Tensor) -> int:
     return mixed
 
 
+@dataclass(frozen=True)
+class _TerminalCandidateMeta:
+    """Proposal-side quantities for one evaluated terminal alternative."""
+
+    position: int
+    token_id: int
+    proposal_logit: float
+    proposal_logit_regret: float
+    incumbent_token_id: int
+    incumbent_logit: float
+    full_shortlist_lse: float
+    incumbent_base_rank: int
+    incumbent_base_logprob: float
+
+
+def _select_terminal_action(
+    *,
+    rule: str,
+    beta: float | None,
+    beta_scale: float,
+    mu0_support: str,
+    candidate_meta: list[_TerminalCandidateMeta],
+    exact_deltas: torch.Tensor,
+    primary_valid: torch.Tensor,
+    valid_alternatives: torch.Tensor,
+    position_info: dict[int, dict[str, float | int]],
+    round_index: int,
+    seed: int,
+    state_signature: int,
+) -> dict[str, object]:
+    """Choose one terminal edit or an explicit incumbent no-op.
+
+    ``risk_only`` reproduces the historical best-risk response exactly.  The
+    finite-beta rules instead score the joint ``(position, token)`` action,
+    including one incumbent action per position.  Keyed Gumbel noise is local
+    to ``tilted_sample`` and never consumes the decoder RNG stream.
+    """
+
+    normalized_rule = str(rule).lower()
+    if normalized_rule not in {"risk_only", "soft_map", "tilted_sample"}:
+        raise ValueError(
+            "terminal score rule must be one of "
+            "['risk_only', 'soft_map', 'tilted_sample']"
+        )
+    normalized_support = str(mu0_support).lower()
+    if normalized_support not in {"eligible_only", "full_shortlist"}:
+        raise ValueError(
+            "terminal mu0 support must be one of "
+            "['eligible_only', 'full_shortlist']"
+        )
+    if len(candidate_meta) != int(exact_deltas.numel()):
+        raise ValueError("terminal candidate metadata/delta lengths differ")
+    if primary_valid.shape != exact_deltas.shape or (
+        valid_alternatives.shape != exact_deltas.shape
+    ):
+        raise ValueError("terminal candidate validity tensors have wrong shape")
+
+    has_valid = bool(valid_alternatives.any().item())
+    risk_only_valid_index = (
+        int(
+            exact_deltas.masked_fill(~valid_alternatives, torch.inf)
+            .argmin()
+            .item()
+        )
+        if has_valid
+        else None
+    )
+    # Preserve the historical diagnostic choice when no alternative improves.
+    risk_only_index = (
+        int(risk_only_valid_index)
+        if risk_only_valid_index is not None
+        else int(exact_deltas.argmin().item())
+    )
+    risk_meta = candidate_meta[risk_only_index]
+
+    base_result: dict[str, object] = {
+        "selected_alternative_index": risk_only_index,
+        "accepted": bool(valid_alternatives[risk_only_index].item()),
+        "incumbent_won": False,
+        "incumbent_position": None,
+        "selected_action_score": None,
+        "risk_only_valid_index": risk_only_valid_index,
+        "risk_only_would_select_position": (
+            None
+            if risk_only_valid_index is None
+            else int(candidate_meta[risk_only_valid_index].position)
+        ),
+        "risk_only_would_select_token": (
+            None
+            if risk_only_valid_index is None
+            else int(candidate_meta[risk_only_valid_index].token_id)
+        ),
+        "rules_agree": normalized_rule == "risk_only",
+        "n_eligible_candidates": int(valid_alternatives.sum().item()),
+        "risk_only_diagnostic_position": int(risk_meta.position),
+        "risk_only_diagnostic_token": int(risk_meta.token_id),
+    }
+    if normalized_rule == "risk_only":
+        return base_result
+
+    if beta is None:
+        raise ValueError(f"terminal score rule {normalized_rule!r} requires beta")
+    effective_beta = float(beta) * float(beta_scale)
+    if not math.isfinite(effective_beta) or effective_beta < 0.0:
+        raise ValueError("terminal effective beta must be finite and >= 0")
+
+    eligible_logits: dict[int, list[float]] = {
+        int(position): [float(info["incumbent_logit"])]
+        for position, info in position_info.items()
+    }
+    for index, meta in enumerate(candidate_meta):
+        if bool(primary_valid[index].item()):
+            eligible_logits[int(meta.position)].append(float(meta.proposal_logit))
+    eligible_lse = {
+        position: float(torch.logsumexp(torch.tensor(values), dim=0).item())
+        for position, values in eligible_logits.items()
+    }
+
+    # Stable position-major ordering makes exact ties deterministic.  The
+    # incumbent is first at each position, followed by evaluated alternatives
+    # in their existing proposal order.
+    candidate_indices_by_position: dict[int, list[int]] = {
+        int(position): [] for position in position_info
+    }
+    for index, meta in enumerate(candidate_meta):
+        candidate_indices_by_position[int(meta.position)].append(index)
+
+    actions: list[tuple[int | None, int, int, float]] = []
+    for position in sorted(position_info):
+        info = position_info[position]
+        lse = (
+            float(info["full_shortlist_lse"])
+            if normalized_support == "full_shortlist"
+            else float(eligible_lse[position])
+        )
+        incumbent_token = int(info["incumbent_token_id"])
+        incumbent_score = float(info["incumbent_logit"]) - lse
+        actions.append((None, position, incumbent_token, incumbent_score))
+        for index in candidate_indices_by_position[position]:
+            if not bool(valid_alternatives[index].item()):
+                continue
+            meta = candidate_meta[index]
+            score = (
+                float(meta.proposal_logit)
+                - lse
+                - effective_beta * float(exact_deltas[index].item())
+            )
+            actions.append((index, position, int(meta.token_id), score))
+
+    if not actions:
+        raise RuntimeError("terminal action support unexpectedly empty")
+    action_scores = torch.tensor(
+        [action[3] for action in actions], dtype=torch.float64
+    )
+    if normalized_rule == "tilted_sample":
+        uniforms = torch.tensor(
+            [
+                _terminal_uniform(
+                    int(seed),
+                    int(state_signature),
+                    int(round_index),
+                    int(position),
+                    int(token_id),
+                    int(action_index),
+                )
+                for action_index, (_, position, token_id, _) in enumerate(actions)
+            ],
+            dtype=torch.float64,
+        )
+        selected_action = int(
+            _gumbel_argmax_logspace(
+                action_scores,
+                1.0,
+                noise=uniforms,
+            )
+        )
+    else:
+        selected_action = int(action_scores.argmax().item())
+
+    selected_index, position, _token_id, selected_score = actions[selected_action]
+    incumbent_won = selected_index is None
+    selected_valid_index = None if incumbent_won else int(selected_index)
+    base_result.update(
+        {
+            "selected_alternative_index": selected_valid_index,
+            "accepted": not incumbent_won,
+            "incumbent_won": incumbent_won,
+            "incumbent_position": int(position) if incumbent_won else None,
+            "selected_action_score": float(selected_score),
+            "rules_agree": (
+                selected_valid_index is not None
+                and risk_only_valid_index is not None
+                and selected_valid_index == risk_only_valid_index
+            )
+            or (selected_valid_index is None and risk_only_valid_index is None),
+            "effective_beta": effective_beta,
+            "eligible_only_lse_by_position": eligible_lse,
+        }
+    )
+    return base_result
+
+
 @torch.no_grad()
 def _terminal_coordinate_descent(
     model,
@@ -2331,7 +2913,21 @@ def _terminal_coordinate_descent(
     veto_min_gain: float,
     veto_rule: str,
     veto_tolerance: float,
-) -> tuple[torch.Tensor, list[dict[str, object]], float]:
+    trajectory_keep_fraction: float = 1.0,
+    score_rule: str = "risk_only",
+    beta: float | None = None,
+    beta_scale: float = 1.0,
+    position_prior: str = "uniform",
+    mu0_support: str = "full_shortlist",
+    candidate_audit: bool = False,
+    seed: int = 20260816,
+) -> tuple[
+    torch.Tensor,
+    list[dict[str, object]],
+    float,
+    dict[str, object],
+    list[dict[str, object]],
+]:
     """Greedy global coordinate descent on a complete response."""
 
     current = state.clone()
@@ -2353,7 +2949,20 @@ def _terminal_coordinate_descent(
         )[0].item()
     )
     rows: list[dict[str, object]] = []
+    path_states = [current.clone()]
+    path_cumulative_gains = [0.0]
+    cumulative_gain = 0.0
     remaining = list(positions)
+    candidate_audit_rows: list[dict[str, object]] = []
+    normalized_score_rule = str(score_rule).lower()
+    needs_action_stats = normalized_score_rule != "risk_only" or bool(
+        candidate_audit
+    )
+    if str(position_prior).lower() != "uniform":
+        raise NotImplementedError(
+            "terminal position_prior='trap_severity' is reserved for a later "
+            "experiment; v1 Soft-MAP freezes the prior to uniform"
+        )
     for round_index in range(int(rounds)):
         if not remaining:
             break
@@ -2390,7 +2999,8 @@ def _terminal_coordinate_descent(
             proposal_logits_rows.extend(position_logits.float().unbind(0))
 
         candidate_states: list[torch.Tensor] = []
-        candidate_meta: list[tuple[int, int, float, float]] = []
+        candidate_meta: list[_TerminalCandidateMeta] = []
+        position_info: dict[int, dict[str, float | int]] = {}
         for position, position_logits in zip(remaining, proposal_logits_rows):
             position_logits = position_logits.clone()
             if logits_eos_inf and position_logits.numel() > 126081:
@@ -2400,6 +3010,41 @@ def _terminal_coordinate_descent(
             incumbent = int(current[position].item())
             candidate_ids = _repair_candidate_ids(position_logits, incumbent, topk)
             candidate_logits = position_logits[candidate_ids]
+            incumbent_logit = (
+                float(position_logits[incumbent].item())
+                if needs_action_stats
+                else 0.0
+            )
+            full_shortlist_lse = (
+                float(torch.logsumexp(candidate_logits.float(), dim=0).item())
+                if needs_action_stats
+                else 0.0
+            )
+            incumbent_base_rank = (
+                int((position_logits > position_logits[incumbent]).sum().item())
+                + 1
+                if candidate_audit
+                else -1
+            )
+            incumbent_base_logprob = (
+                float(
+                    (
+                        position_logits[incumbent]
+                        - torch.logsumexp(position_logits.float(), dim=0)
+                    ).item()
+                )
+                if candidate_audit
+                else float("nan")
+            )
+            if needs_action_stats:
+                position_info[int(position)] = {
+                    "incumbent_token_id": incumbent,
+                    "incumbent_logit": incumbent_logit,
+                    "max_candidate_logit": float(candidate_logits.max().item()),
+                    "full_shortlist_lse": full_shortlist_lse,
+                    "incumbent_base_rank": incumbent_base_rank,
+                    "incumbent_base_logprob": incumbent_base_logprob,
+                }
             eligible = _terminal_candidate_eligibility(
                 candidate_ids=candidate_ids,
                 candidate_logits=candidate_logits,
@@ -2417,13 +3062,18 @@ def _terminal_coordinate_descent(
                 token_id = int(candidate_ids[candidate_index].item())
                 candidate[position] = token_id
                 candidate_states.append(candidate)
+                proposal_logit = float(candidate_logits[candidate_index].item())
                 candidate_meta.append(
-                    (
-                        position,
-                        token_id,
-                        float(candidate_logits[candidate_index].item()),
-                        max_candidate_logit
-                        - float(candidate_logits[candidate_index].item()),
+                    _TerminalCandidateMeta(
+                        position=int(position),
+                        token_id=token_id,
+                        proposal_logit=proposal_logit,
+                        proposal_logit_regret=max_candidate_logit - proposal_logit,
+                        incumbent_token_id=incumbent,
+                        incumbent_logit=incumbent_logit,
+                        full_shortlist_lse=full_shortlist_lse,
+                        incumbent_base_rank=incumbent_base_rank,
+                        incumbent_base_logprob=incumbent_base_logprob,
                     )
                 )
 
@@ -2458,7 +3108,8 @@ def _terminal_coordinate_descent(
             )
         )
         aux_risks = aux_deltas = aux_fallback_risks = None
-        valid_alternatives = exact_deltas < -float(min_abs_gain)
+        primary_valid = exact_deltas < -float(min_abs_gain)
+        valid_alternatives = primary_valid.clone()
         if aux_risk_head is not None:
             aux_risks, aux_deltas, aux_fallback_risks = (
                 _score_terminal_aux_alternatives_with_fallback(
@@ -2481,37 +3132,144 @@ def _terminal_coordinate_descent(
                 min_gain=veto_min_gain,
                 tolerance=veto_tolerance,
             )
-        if bool(valid_alternatives.any().item()):
-            ranked_deltas = exact_deltas.masked_fill(
-                ~valid_alternatives,
-                torch.inf,
-            )
-            best_alternative_index = int(ranked_deltas.argmin().item())
-        else:
-            best_alternative_index = int(exact_deltas.argmin().item())
-        exact_delta = float(exact_deltas[best_alternative_index].item())
-        comparable_current_risk = float(
-            fallback_risks[best_alternative_index].item()
+        eligible_lse_by_position: dict[int, float] = {}
+        if needs_action_stats:
+            for position, info in position_info.items():
+                values = [float(info["incumbent_logit"])]
+                values.extend(
+                    float(meta.proposal_logit)
+                    for index, meta in enumerate(candidate_meta)
+                    if int(meta.position) == int(position)
+                    and bool(primary_valid[index].item())
+                )
+                eligible_lse_by_position[position] = float(
+                    torch.logsumexp(torch.tensor(values), dim=0).item()
+                )
+                info["eligible_only_lse"] = eligible_lse_by_position[position]
+
+        selection = _select_terminal_action(
+            rule=score_rule,
+            beta=beta,
+            beta_scale=beta_scale,
+            mu0_support=mu0_support,
+            candidate_meta=candidate_meta,
+            exact_deltas=exact_deltas,
+            primary_valid=primary_valid,
+            valid_alternatives=valid_alternatives,
+            position_info=position_info,
+            round_index=round_index,
+            seed=seed,
+            state_signature=_terminal_state_signature(current),
         )
-        best_risk = float(risks[best_alternative_index].item())
-        position, token_id, proposal_logit, proposal_logit_regret = candidate_meta[
-            best_alternative_index
-        ]
-        incumbent = int(current[position].item())
-        accepted = bool(valid_alternatives[best_alternative_index].item())
+        selected_index_raw = selection["selected_alternative_index"]
+        incumbent_won = bool(selection["incumbent_won"])
+        if incumbent_won:
+            position = int(selection["incumbent_position"])
+            info = position_info[position]
+            token_id = int(info["incumbent_token_id"])
+            incumbent = token_id
+            proposal_logit = float(info["incumbent_logit"])
+            proposal_logit_regret = (
+                float(info["max_candidate_logit"]) - proposal_logit
+            )
+            exact_delta = 0.0
+            comparable_current_risk = current_risk
+            best_risk = current_risk
+            accepted = False
+            best_alternative_index = None
+        else:
+            if selected_index_raw is None:
+                raise RuntimeError("terminal edit selection lost its candidate index")
+            best_alternative_index = int(selected_index_raw)
+            meta = candidate_meta[best_alternative_index]
+            position = int(meta.position)
+            token_id = int(meta.token_id)
+            proposal_logit = float(meta.proposal_logit)
+            proposal_logit_regret = float(meta.proposal_logit_regret)
+            incumbent = int(meta.incumbent_token_id)
+            exact_delta = float(exact_deltas[best_alternative_index].item())
+            comparable_current_risk = float(
+                fallback_risks[best_alternative_index].item()
+            )
+            best_risk = float(risks[best_alternative_index].item())
+            accepted = bool(selection["accepted"])
+
+        if candidate_audit:
+            alternatives_per_chunk = int(max_batch_rows) - 1
+            for audit_position in sorted(position_info):
+                info = position_info[audit_position]
+                candidate_audit_rows.append(
+                    {
+                        "round": int(round_index),
+                        "position": int(audit_position),
+                        "response_position": int(audit_position) - int(prompt_len),
+                        "batch_chunk_id": None,
+                        "token": int(info["incumbent_token_id"]),
+                        "is_incumbent": True,
+                        "structural_pass": True,
+                        "logit_raw": float(info["incumbent_logit"]),
+                        "logit_lse_full_shortlist": float(
+                            info["full_shortlist_lse"]
+                        ),
+                        "logit_lse_eligible_only": float(
+                            info["eligible_only_lse"]
+                        ),
+                        "delta_logit_vs_incumbent": 0.0,
+                        "delta_risk": 0.0,
+                        "eligible": False,
+                        "incumbent_base_rank": int(info["incumbent_base_rank"]),
+                        "incumbent_base_logprob": float(
+                            info["incumbent_base_logprob"]
+                        ),
+                    }
+                )
+            for index, meta in enumerate(candidate_meta):
+                candidate_audit_rows.append(
+                    {
+                        "round": int(round_index),
+                        "position": int(meta.position),
+                        "response_position": int(meta.position) - int(prompt_len),
+                        "batch_chunk_id": int(index // alternatives_per_chunk),
+                        "token": int(meta.token_id),
+                        "is_incumbent": False,
+                        "structural_pass": True,
+                        "logit_raw": float(meta.proposal_logit),
+                        "logit_lse_full_shortlist": float(
+                            meta.full_shortlist_lse
+                        ),
+                        "logit_lse_eligible_only": float(
+                            eligible_lse_by_position[int(meta.position)]
+                        ),
+                        "delta_logit_vs_incumbent": float(
+                            meta.proposal_logit - meta.incumbent_logit
+                        ),
+                        "delta_risk": float(exact_deltas[index].item()),
+                        "eligible": bool(primary_valid[index].item()),
+                        "incumbent_base_rank": int(meta.incumbent_base_rank),
+                        "incumbent_base_logprob": float(
+                            meta.incumbent_base_logprob
+                        ),
+                    }
+                )
         aux_delta = (
             None
             if aux_deltas is None
+            else None
+            if best_alternative_index is None
             else float(aux_deltas[best_alternative_index].item())
         )
         aux_risk_before = (
             None
             if aux_fallback_risks is None
+            else None
+            if best_alternative_index is None
             else float(aux_fallback_risks[best_alternative_index].item())
         )
         aux_risk_after = (
             None
             if aux_risks is None
+            else None
+            if best_alternative_index is None
             else float(aux_risks[best_alternative_index].item())
         )
         rows.append(
@@ -2519,13 +3277,35 @@ def _terminal_coordinate_descent(
                 "round": round_index,
                 "attempted": True,
                 "accepted": accepted,
-                "reason": "accepted" if accepted else "no_endpoint_improvement",
+                "reason": (
+                    "accepted"
+                    if accepted
+                    else "incumbent_won"
+                    if incumbent_won
+                    else "no_endpoint_improvement"
+                ),
                 "position": int(position),
                 "response_position": int(position) - int(prompt_len),
                 "incumbent_token_id": incumbent,
                 "selected_token_id": int(token_id),
                 "proposal_logit": float(proposal_logit),
                 "proposal_logit_regret": float(proposal_logit_regret),
+                "terminal_score_rule": str(score_rule),
+                "terminal_beta": None if beta is None else float(beta),
+                "terminal_beta_scale": float(beta_scale),
+                "terminal_mu0_support": str(mu0_support),
+                "incumbent_won": incumbent_won,
+                "selected_action_score": selection["selected_action_score"],
+                "risk_only_would_select_position": selection[
+                    "risk_only_would_select_position"
+                ],
+                "risk_only_would_select_token": selection[
+                    "risk_only_would_select_token"
+                ],
+                "rules_agree": bool(selection["rules_agree"]),
+                "n_eligible_candidates": int(
+                    selection["n_eligible_candidates"]
+                ),
                 "scanned_position_count": len(remaining),
                 "candidate_count": len(candidate_states) + 1,
                 "alternative_candidate_count": len(candidate_states),
@@ -2548,8 +3328,37 @@ def _terminal_coordinate_descent(
             break
         current = alternatives[best_alternative_index].clone()
         current_risk = best_risk
+        cumulative_gain += -float(exact_delta)
+        path_states.append(current.clone())
+        path_cumulative_gains.append(float(cumulative_gain))
         remaining = [candidate for candidate in remaining if candidate != position]
-    return current, rows, current_risk
+
+    selected_prefix = len(path_states) - 1
+    total_gain = float(path_cumulative_gains[-1])
+    if total_gain > 0.0 and float(trajectory_keep_fraction) < 1.0:
+        target_gain = float(trajectory_keep_fraction) * total_gain
+        selected_prefix = next(
+            index
+            for index, gain in enumerate(path_cumulative_gains)
+            if gain + 1e-15 >= target_gain
+        )
+    current = path_states[selected_prefix].clone()
+    trajectory = {
+        "keep_fraction": float(trajectory_keep_fraction),
+        "provisional_edit_count": len(path_states) - 1,
+        "selected_prefix_edit_count": int(selected_prefix),
+        "total_gain": total_gain,
+        "selected_gain": float(path_cumulative_gains[selected_prefix]),
+        "selected_gain_fraction": (
+            0.0
+            if total_gain <= 0.0
+            else float(path_cumulative_gains[selected_prefix]) / total_gain
+        ),
+        "cumulative_gains": [
+            float(value) for value in path_cumulative_gains
+        ],
+    }
+    return current, rows, current_risk, trajectory, candidate_audit_rows
 
 
 @torch.no_grad()
@@ -2652,6 +3461,178 @@ def _terminal_refill_candidates(
     return candidates
 
 
+def _terminal_projection_positions(
+    repair_rows: list[dict[str, object]],
+    *,
+    state: torch.Tensor,
+    prompt_len: int,
+    visible_end: int,
+    radius: int,
+    max_positions: int,
+    stop_token_ids: frozenset[int],
+) -> list[int]:
+    """Build a bounded halo around accepted terminal coordinate edits."""
+
+    accepted = [
+        int(row["position"])
+        for row in repair_rows
+        if bool(row.get("accepted", False)) and row.get("position") is not None
+    ]
+    accepted = list(dict.fromkeys(accepted))
+    if not accepted or int(max_positions) <= 0:
+        return []
+    neighborhood: set[int] = set()
+    for position in accepted:
+        start = max(int(prompt_len), position - int(radius))
+        end = min(int(visible_end), position + int(radius) + 1)
+        neighborhood.update(range(start, end))
+    neighborhood = {
+        position
+        for position in neighborhood
+        if int(state[position].item()) not in stop_token_ids
+    }
+    accepted_set = set(accepted)
+    ranked = sorted(
+        neighborhood,
+        key=lambda position: (
+            0 if position in accepted_set else 1,
+            min(abs(position - anchor) for anchor in accepted),
+            position,
+        ),
+    )
+    return ranked[: int(max_positions)]
+
+
+@torch.no_grad()
+def _terminal_mask_view_certificate(
+    model,
+    *,
+    incumbent: torch.Tensor,
+    candidate: torch.Tensor,
+    row_attention: torch.Tensor | None,
+    response_mask: torch.Tensor,
+    embed_layer,
+    encoder,
+    polytope,
+    safety_margin: float,
+    num_rho_bins: int,
+    prompt_len: int,
+    visible_end: int,
+    mask_id: int,
+    score_mode: str,
+    max_batch_rows: int,
+    stop_token_ids: frozenset[int],
+    mask_fractions: tuple[float, ...],
+    views_per_fraction: int,
+    required_fraction: float,
+    tolerance: float,
+    min_abs_gain: float,
+    seed: int,
+) -> dict[str, object]:
+    """Certify one complete repair with paired views of the same risk head.
+
+    Candidate-different coordinates stay visible. Every other response token
+    is eligible for deterministic keyed masking. Risk scales are never mixed
+    across rho: only within-view candidate-minus-incumbent deltas are tested.
+    """
+
+    if incumbent.shape != candidate.shape or incumbent.ndim != 1:
+        raise ValueError("terminal certificate expects two equal 1-D states")
+
+    def _paired_delta(
+        incumbent_view: torch.Tensor,
+        candidate_view: torch.Tensor,
+    ) -> float:
+        scores = _score_terminal_states(
+            model,
+            states=torch.stack([incumbent_view, candidate_view], dim=0),
+            row_attention=row_attention,
+            response_mask=response_mask,
+            embed_layer=embed_layer,
+            encoder=encoder,
+            polytope=polytope,
+            safety_margin=safety_margin,
+            num_rho_bins=num_rho_bins,
+            prompt_len=prompt_len,
+            mask_id=mask_id,
+            score_mode=score_mode,
+            max_batch_rows=max(2, int(max_batch_rows)),
+        )
+        return float((scores[1] - scores[0]).item())
+
+    protected = {
+        int(position)
+        for position in torch.nonzero(
+            incumbent != candidate,
+            as_tuple=False,
+        ).flatten().tolist()
+    }
+    full_delta = _paired_delta(incumbent, candidate)
+    eligible = [
+        position
+        for position in range(int(prompt_len), int(visible_end))
+        if position not in protected
+        and int(incumbent[position].item()) not in stop_token_ids
+        and int(candidate[position].item()) not in stop_token_ids
+    ]
+    signature = _terminal_state_signature(incumbent)
+    views: list[dict[str, object]] = []
+    for fraction in mask_fractions:
+        count = min(
+            len(eligible),
+            max(1, int(math.ceil(float(fraction) * len(eligible)))),
+        ) if eligible else 0
+        if count <= 0:
+            continue
+        fraction_key = int(round(float(fraction) * 1_000_000))
+        for view_index in range(int(views_per_fraction)):
+            ranked = sorted(
+                eligible,
+                key=lambda position: _terminal_uniform(
+                    int(seed),
+                    int(signature),
+                    fraction_key,
+                    int(view_index),
+                    int(position),
+                ),
+            )
+            masked_positions = ranked[:count]
+            incumbent_view = incumbent.clone()
+            candidate_view = candidate.clone()
+            incumbent_view[masked_positions] = int(mask_id)
+            candidate_view[masked_positions] = int(mask_id)
+            views.append(
+                {
+                    "mask_fraction": float(fraction),
+                    "view_index": int(view_index),
+                    "mask_count": len(masked_positions),
+                    "delta": _paired_delta(incumbent_view, candidate_view),
+                }
+            )
+
+    passing_views = sum(
+        float(view["delta"]) <= float(tolerance) for view in views
+    )
+    required_views = int(
+        math.ceil(float(required_fraction) * len(views))
+    )
+    passed = bool(
+        full_delta < -float(min_abs_gain)
+        and passing_views >= required_views
+    )
+    return {
+        "passed": passed,
+        "full_delta": float(full_delta),
+        "protected_position_count": len(protected),
+        "view_count": len(views),
+        "passing_view_count": int(passing_views),
+        "required_view_count": int(required_views),
+        "required_fraction": float(required_fraction),
+        "tolerance": float(tolerance),
+        "views": views,
+    }
+
+
 @torch.no_grad()
 def _run_terminal_temporal_repairs(
     model,
@@ -2688,6 +3669,22 @@ def _run_terminal_temporal_repairs(
     veto_min_gain: float = 0.0,
     veto_rule: str = "strict_decrease",
     veto_tolerance: float = 0.0,
+    projection_max_positions: int = 0,
+    projection_radius: int = 4,
+    projection_topk: int = 4,
+    projection_temperature: float = 0.0,
+    certificate_mask_fractions: tuple[float, ...] = (),
+    certificate_views_per_fraction: int = 2,
+    certificate_required_fraction: float = 0.8,
+    certificate_tolerance: float = 0.0,
+    trajectory_keep_fraction: float = 1.0,
+    source_policy: str = "redact",
+    terminal_score_rule: str = "risk_only",
+    terminal_beta: float | None = None,
+    terminal_beta_scale: float = 1.0,
+    terminal_position_prior: str = "uniform",
+    terminal_mu0_support: str = "full_shortlist",
+    terminal_candidate_audit: bool = False,
 ) -> tuple[torch.Tensor, list[dict[str, object]]]:
     """Post-decode repair with the untouched complete output as fallback."""
 
@@ -2701,6 +3698,51 @@ def _run_terminal_temporal_repairs(
         raise ValueError(
             "terminal repair position_pool must be one of ['all', 'traps']. "
             f"Got: {position_pool!r}."
+        )
+    extension_active = bool(
+        int(projection_max_positions) > 0 or certificate_mask_fractions
+    )
+    if extension_active and strategy != "coordinate":
+        raise ValueError(
+            "terminal projection/certificate currently requires "
+            "strategy='coordinate'"
+        )
+    if extension_active and score_mode != "raw_risk":
+        raise ValueError(
+            "terminal projection/certificate requires score_mode='raw_risk'"
+        )
+    if extension_active and aux_risk_head is not None:
+        raise ValueError(
+            "terminal projection/certificate is a single-head experiment and "
+            "does not accept an auxiliary veto head"
+        )
+    minimum_dose_active = float(trajectory_keep_fraction) < 1.0
+    normalized_score_rule = str(terminal_score_rule).lower()
+    if normalized_score_rule not in {"risk_only", "soft_map", "tilted_sample"}:
+        raise ValueError(
+            "terminal_score_rule must be one of "
+            "['risk_only', 'soft_map', 'tilted_sample']"
+        )
+    if normalized_score_rule != "risk_only" and strategy != "coordinate":
+        raise ValueError("finite-beta terminal selection requires coordinate strategy")
+    if normalized_score_rule != "risk_only" and score_mode != "raw_risk":
+        raise ValueError("finite-beta terminal selection requires raw_risk score mode")
+    if normalized_score_rule != "risk_only" and aux_risk_head is not None:
+        raise ValueError("finite-beta terminal selection is a single-head experiment")
+    if bool(terminal_candidate_audit) and strategy != "coordinate":
+        raise ValueError("terminal candidate audit requires coordinate strategy")
+    if minimum_dose_active and strategy != "coordinate":
+        raise ValueError(
+            "terminal minimum-dose selection requires strategy='coordinate'"
+        )
+    if minimum_dose_active and aux_risk_head is not None:
+        raise ValueError(
+            "terminal minimum-dose selection is a single-head experiment"
+        )
+    if minimum_dose_active and extension_active:
+        raise ValueError(
+            "terminal minimum-dose selection cannot be combined with "
+            "projection/certificate in v1"
         )
     stop_ids = frozenset(int(token_id) for token_id in stop_token_ids)
     entry_masks = x == int(mask_id)
@@ -2738,9 +3780,25 @@ def _run_terminal_temporal_repairs(
         if truncate_at_stop_tokens:
             row_response_mask[:, int(visible_end) :] = False
         repair_rows: list[dict[str, object]] = []
+        trajectory_diagnostic: dict[str, object] = {
+            "keep_fraction": float(trajectory_keep_fraction),
+            "provisional_edit_count": 0,
+            "selected_prefix_edit_count": 0,
+            "total_gain": 0.0,
+            "selected_gain": 0.0,
+            "selected_gain_fraction": 0.0,
+            "cumulative_gains": [0.0],
+        }
+        candidate_audit_rows: list[dict[str, object]] = []
 
         if strategy == "coordinate":
-            repaired, repair_rows, final_risk = _terminal_coordinate_descent(
+            (
+                repaired,
+                repair_rows,
+                final_risk,
+                trajectory_diagnostic,
+                candidate_audit_rows,
+            ) = _terminal_coordinate_descent(
                 model,
                 state=state,
                 positions=positions,
@@ -2767,6 +3825,14 @@ def _run_terminal_temporal_repairs(
                 veto_min_gain=veto_min_gain,
                 veto_rule=veto_rule,
                 veto_tolerance=veto_tolerance,
+                trajectory_keep_fraction=float(trajectory_keep_fraction),
+                score_rule=normalized_score_rule,
+                beta=terminal_beta,
+                beta_scale=float(terminal_beta_scale),
+                position_prior=str(terminal_position_prior).lower(),
+                mu0_support=str(terminal_mu0_support).lower(),
+                candidate_audit=bool(terminal_candidate_audit),
+                seed=int(seed),
             )
         else:
             if strategy == "set_refill":
@@ -2962,6 +4028,113 @@ def _run_terminal_temporal_repairs(
             repaired = current
             final_risk = current_risk
 
+        direct_repaired = repaired.clone()
+        projection_diagnostic: dict[str, object] = {
+            "enabled": int(projection_max_positions) > 0,
+            "attempted": False,
+            "position_count": 0,
+            "positions": [],
+            "changed_from_direct_count": 0,
+        }
+        candidate_records: list[tuple[str, torch.Tensor]] = []
+        if int(projection_max_positions) > 0:
+            projection_positions = _terminal_projection_positions(
+                repair_rows,
+                state=direct_repaired,
+                prompt_len=prompt_len,
+                visible_end=visible_end,
+                radius=int(projection_radius),
+                max_positions=int(projection_max_positions),
+                stop_token_ids=stop_ids,
+            )
+            projection_diagnostic.update(
+                {
+                    "attempted": bool(projection_positions),
+                    "position_count": len(projection_positions),
+                    "positions": [
+                        int(position) for position in projection_positions
+                    ],
+                }
+            )
+            if projection_positions:
+                projected = _terminal_refill_candidates(
+                    model,
+                    state=direct_repaired,
+                    positions=projection_positions,
+                    row_attention=row_attention,
+                    embed_layer=embed_layer,
+                    mask_id=mask_id,
+                    topk=int(projection_topk),
+                    samples=1,
+                    temperature=float(projection_temperature),
+                    seed=int(seed),
+                    round_index=10_000 + int(rounds),
+                    max_batch_rows=max_batch_rows,
+                    stop_token_ids=stop_ids,
+                    exact_dr_max_logit_regret=exact_dr_max_logit_regret,
+                    exact_dr_structural_guard=exact_dr_structural_guard,
+                    logits_eos_inf=logits_eos_inf,
+                    confidence_eos_eot_inf=confidence_eos_eot_inf,
+                )[0]
+                changed_from_direct = int(
+                    (projected != direct_repaired).sum().item()
+                )
+                projection_diagnostic["changed_from_direct_count"] = (
+                    changed_from_direct
+                )
+                if changed_from_direct > 0:
+                    candidate_records.append(("projected", projected))
+
+        if not torch.equal(direct_repaired, state):
+            candidate_records.append(("direct", direct_repaired))
+
+        certificate_diagnostics: list[dict[str, object]] = []
+        selected_kind = "incumbent"
+        if extension_active:
+            repaired = state.clone()
+            # Projection is intentionally preferred when both candidates pass:
+            # it is the base-model manifold projection of the risk edit. The
+            # direct coordinate output remains the second fallback.
+            for candidate_kind, candidate in candidate_records:
+                certificate = _terminal_mask_view_certificate(
+                    model,
+                    incumbent=state,
+                    candidate=candidate,
+                    row_attention=row_attention,
+                    response_mask=row_response_mask,
+                    embed_layer=embed_layer,
+                    encoder=encoder,
+                    polytope=polytope,
+                    safety_margin=safety_margin,
+                    num_rho_bins=num_rho_bins,
+                    prompt_len=prompt_len,
+                    visible_end=visible_end,
+                    mask_id=mask_id,
+                    score_mode=score_mode,
+                    max_batch_rows=max_batch_rows,
+                    stop_token_ids=stop_ids,
+                    mask_fractions=certificate_mask_fractions,
+                    views_per_fraction=int(
+                        certificate_views_per_fraction
+                    ),
+                    required_fraction=float(
+                        certificate_required_fraction
+                    ),
+                    tolerance=float(certificate_tolerance),
+                    min_abs_gain=min_abs_gain,
+                    seed=int(seed),
+                )
+                certificate["candidate_kind"] = candidate_kind
+                certificate_diagnostics.append(certificate)
+                if bool(certificate["passed"]):
+                    repaired = candidate.clone()
+                    selected_kind = candidate_kind
+                    break
+        else:
+            selected_kind = "direct"
+
+        projection_diagnostic["selected"] = selected_kind == "projected"
+
         # A canonical singleton terminal score is comparable across strategies
         # and prompts.  Selection itself uses exact in-chunk deltas above.
         final_risk = float(
@@ -2986,15 +4159,41 @@ def _run_terminal_temporal_repairs(
             {
                 "schema_version": 1,
                 "kind": "temporal_repair_terminal",
+                "source_policy": str(source_policy),
                 "strategy": strategy,
                 "position_pool": position_pool,
                 "score_mode": score_mode,
+                "terminal_score_rule": normalized_score_rule,
+                "terminal_beta": (
+                    None if terminal_beta is None else float(terminal_beta)
+                ),
+                "terminal_beta_scale": float(terminal_beta_scale),
+                "terminal_position_prior": str(terminal_position_prior).lower(),
+                "terminal_mu0_support": str(terminal_mu0_support).lower(),
+                "terminal_candidate_audit_enabled": bool(
+                    terminal_candidate_audit
+                ),
                 "topk": int(topk),
                 "rounds": int(rounds),
                 "span_length": int(span_length),
                 "samples": int(samples),
                 "temperature": float(temperature),
                 "max_logit_regret": exact_dr_max_logit_regret,
+                "projection_max_positions": int(projection_max_positions),
+                "projection_radius": int(projection_radius),
+                "projection_topk": int(projection_topk),
+                "projection_temperature": float(projection_temperature),
+                "certificate_mask_fractions": [
+                    float(value) for value in certificate_mask_fractions
+                ],
+                "certificate_views_per_fraction": int(
+                    certificate_views_per_fraction
+                ),
+                "certificate_required_fraction": float(
+                    certificate_required_fraction
+                ),
+                "certificate_tolerance": float(certificate_tolerance),
+                "trajectory": trajectory_diagnostic,
                 "aux_veto_enabled": aux_risk_head is not None,
                 "veto_min_gain": float(veto_min_gain),
                 "aux_veto_rule": veto_rule,
@@ -3011,15 +4210,191 @@ def _run_terminal_temporal_repairs(
                     bool(item.get("accepted", False)) for item in repair_rows
                 ),
                 "final_risk": float(final_risk),
+                "selected_terminal_candidate": selected_kind,
+                "projection": projection_diagnostic,
+                "certificates": certificate_diagnostics,
                 "final_mask_count": int(
                     (repaired[prompt_len:] == int(mask_id)).sum().item()
                 ),
                 "repairs": repair_rows,
+                "candidate_audit": candidate_audit_rows,
             }
         )
 
     if not torch.equal(x == int(mask_id), entry_masks):
         raise RuntimeError("terminal temporal repair changed the final mask pattern")
+    return x, diagnostics
+
+
+@torch.no_grad()
+def _run_receipt_rollback(
+    model,
+    *,
+    x: torch.Tensor,
+    events_by_row: list[list[_TemporalRepairEvent]],
+    attention_mask: torch.Tensor | None,
+    response_mask: torch.Tensor,
+    embed_layer,
+    encoder,
+    polytope,
+    safety_margin: float,
+    num_rho_bins: int,
+    prompt_len: int,
+    mask_id: int,
+    min_surprise: float,
+    min_abs_gain: float,
+    max_batch_rows: int,
+    truncate_at_stop_tokens: bool,
+    stop_token_ids: tuple[int, ...],
+) -> tuple[torch.Tensor, list[dict[str, object]]]:
+    """Rollback at most one commit selected before terminal risk scoring."""
+
+    stop_ids = frozenset(int(token_id) for token_id in stop_token_ids)
+    entry_masks = x == int(mask_id)
+    diagnostics: list[dict[str, object]] = []
+    for row in range(int(x.shape[0])):
+        incumbent = x[row].clone()
+        visible_end = (
+            _terminal_visible_end(
+                incumbent,
+                prompt_len=prompt_len,
+                stop_token_ids=stop_ids,
+            )
+            if truncate_at_stop_tokens
+            else int(incumbent.numel())
+        )
+        candidates = [
+            event
+            for event in events_by_row[row]
+            if not bool(event.receipt_ambiguous)
+            and event.base_token_id is not None
+            and event.predicted_post_risk is not None
+            and event.observed_next_risk is not None
+            and event.reveal_surprise is not None
+            and event.relative_reveal_surprise is not None
+            and float(event.reveal_surprise) > float(min_surprise)
+            and float(event.relative_reveal_surprise) > 0.0
+            and int(event.base_token_id) != int(event.committed_token_id)
+            and int(event.position) < int(visible_end)
+            and int(event.base_token_id) not in stop_ids
+            and int(incumbent[event.position].item())
+            == int(event.committed_token_id)
+        ]
+        chosen = (
+            None
+            if not candidates
+            else max(
+                candidates,
+                key=lambda event: (
+                    float(event.relative_reveal_surprise),
+                    float(event.reveal_surprise),
+                    -int(event.commit_step),
+                    -int(event.position),
+                ),
+            )
+        )
+        accepted = False
+        risk_before = risk_after = risk_delta = None
+        repaired = incumbent
+        if chosen is not None:
+            alternative = incumbent.clone()
+            alternative[int(chosen.position)] = int(chosen.base_token_id)
+            row_attention = _repeat_optional_mask(attention_mask, row, 1)
+            row_response_mask = response_mask[row : row + 1].clone()
+            if truncate_at_stop_tokens:
+                row_response_mask[:, int(visible_end) :] = False
+            risks = _score_terminal_states(
+                model,
+                states=torch.stack([incumbent, alternative], dim=0),
+                row_attention=row_attention,
+                response_mask=row_response_mask,
+                embed_layer=embed_layer,
+                encoder=encoder,
+                polytope=polytope,
+                safety_margin=safety_margin,
+                num_rho_bins=num_rho_bins,
+                prompt_len=prompt_len,
+                mask_id=mask_id,
+                score_mode="raw_risk",
+                max_batch_rows=max(2, int(max_batch_rows)),
+            )
+            risk_before = float(risks[0].item())
+            risk_after = float(risks[1].item())
+            risk_delta = risk_after - risk_before
+            accepted = risk_delta < -float(min_abs_gain)
+            if accepted:
+                repaired = alternative
+                x[row] = repaired
+
+        diagnostics.append(
+            {
+                "schema_version": 1,
+                "kind": "temporal_repair_receipt",
+                "min_surprise": float(min_surprise),
+                "candidate_receipt_count": len(candidates),
+                "captured_receipt_count": len(events_by_row[row]),
+                "ambiguous_receipt_count": sum(
+                    bool(event.receipt_ambiguous)
+                    for event in events_by_row[row]
+                ),
+                "unresolved_receipt_count": sum(
+                    event.observed_next_risk is None
+                    for event in events_by_row[row]
+                ),
+                "attempted": chosen is not None,
+                "accepted": bool(accepted),
+                "reason": (
+                    "no_positive_receipt"
+                    if chosen is None
+                    else "accepted"
+                    if accepted
+                    else "no_endpoint_improvement"
+                ),
+                "position": None if chosen is None else int(chosen.position),
+                "response_position": (
+                    None
+                    if chosen is None
+                    else int(chosen.position) - int(prompt_len)
+                ),
+                "commit_step": (
+                    None if chosen is None else int(chosen.commit_step)
+                ),
+                "base_token_id": (
+                    None if chosen is None else int(chosen.base_token_id)
+                ),
+                "committed_token_id": (
+                    None if chosen is None else int(chosen.committed_token_id)
+                ),
+                "predicted_post_risk": (
+                    None
+                    if chosen is None
+                    else float(chosen.predicted_post_risk)
+                ),
+                "observed_next_risk": (
+                    None
+                    if chosen is None
+                    else float(chosen.observed_next_risk)
+                ),
+                "reveal_surprise": (
+                    None if chosen is None else float(chosen.reveal_surprise)
+                ),
+                "relative_reveal_surprise": (
+                    None
+                    if chosen is None
+                    else float(chosen.relative_reveal_surprise)
+                ),
+                "risk_before": risk_before,
+                "risk_after": risk_after,
+                "selected_risk_delta": risk_delta,
+                "visible_response_length": int(visible_end) - int(prompt_len),
+                "final_mask_count": int(
+                    (repaired[prompt_len:] == int(mask_id)).sum().item()
+                ),
+            }
+        )
+
+    if not torch.equal(x == int(mask_id), entry_masks):
+        raise RuntimeError("receipt rollback changed the final mask pattern")
     return x, diagnostics
 
 
@@ -3071,11 +4446,16 @@ def gradient_controlled_generate(
     temporal_repair_batch_size: int = 8,
     temporal_repair_selection: str = "relative_no_improvement",
     temporal_repair_replacement_policy: str = "risk_ranked",
+    temporal_repair_block_end_strategy: str = "coordinate",
+    temporal_repair_block_end_span_radius: int = 4,
+    temporal_repair_block_end_micro_steps: int = 4,
+    temporal_repair_block_end_temperature: float = 0.3,
     temporal_repair_preview: str = "none",
     temporal_repair_veto_min_gain: float = 0.0,
     temporal_repair_terminal_veto_rule: str = "strict_decrease",
     temporal_repair_terminal_veto_tolerance: float = 0.0,
     temporal_repair_terminal_strategy: str = "coordinate",
+    temporal_repair_terminal_source_policy: str = "redact",
     temporal_repair_terminal_position_pool: str = "traps",
     temporal_repair_terminal_rounds: int = 1,
     temporal_repair_terminal_span_length: int = 8,
@@ -3084,6 +4464,22 @@ def gradient_controlled_generate(
     temporal_repair_terminal_score: str = "control_loss",
     temporal_repair_terminal_seed: int = 20260816,
     temporal_repair_terminal_max_logit_regret: float | None = None,
+    temporal_repair_terminal_projection_max_positions: int = 0,
+    temporal_repair_terminal_projection_radius: int = 4,
+    temporal_repair_terminal_projection_topk: int = 4,
+    temporal_repair_terminal_projection_temperature: float = 0.0,
+    temporal_repair_terminal_certificate_mask_fractions: tuple[float, ...] = (),
+    temporal_repair_terminal_certificate_views_per_fraction: int = 2,
+    temporal_repair_terminal_certificate_required_fraction: float = 0.8,
+    temporal_repair_terminal_certificate_tolerance: float = 0.0,
+    temporal_repair_terminal_trajectory_keep_fraction: float = 1.0,
+    temporal_repair_terminal_score_rule: str = "risk_only",
+    temporal_repair_terminal_beta: float | None = None,
+    temporal_repair_terminal_beta_scale: float = 1.0,
+    temporal_repair_terminal_position_prior: str = "uniform",
+    temporal_repair_terminal_mu0_support: str = "full_shortlist",
+    temporal_repair_terminal_candidate_audit: bool = False,
+    temporal_repair_receipt_min_surprise: float = 2e-4,
     temporal_repair_truncate_at_stop_tokens: bool = False,
     temporal_repair_stop_token_ids: tuple[int, ...] = (),
     generation_diagnostics_sink: list[dict[str, object]] | None = None,
@@ -3138,6 +4534,13 @@ def gradient_controlled_generate(
     only a lower endpoint-risk complete sequence. The default ``'none'`` path
     allocates no events or snapshots.
 
+    ``temporal_repair_terminal_source_policy='base'`` is an isolated terminal
+    postprocessing experiment.  It keeps the ordinary sampler's committed
+    tokens (the exact candidate evaluator draws no re-pick noise) and applies
+    terminal repair only after completion.  With the all-position pool it
+    skips commit-time candidate evaluation entirely; with the trap pool it
+    observes REDACT's relative no-improvement surface without steering.
+
     ``temporal_repair_epsilon`` is the historical coupled tolerance.  New
     configs may split it into ``temporal_repair_trigger_epsilon`` (event
     admission) and ``temporal_repair_min_abs_gain`` (replacement acceptance);
@@ -3176,17 +4579,38 @@ def gradient_controlled_generate(
     temporal_repair_mode = str(temporal_repair_mode).lower()
     temporal_repair_observe = temporal_repair_mode == "observe"
     temporal_repair_delay_active = temporal_repair_mode == "delay"
+    temporal_repair_block_end_active = temporal_repair_mode == "block_end"
     temporal_repair_terminal_active = temporal_repair_mode == "terminal"
+    temporal_repair_receipt_active = temporal_repair_mode == "receipt"
     temporal_repair_active = (
-        temporal_repair_delay_active or temporal_repair_terminal_active
+        temporal_repair_delay_active
+        or temporal_repair_block_end_active
+        or temporal_repair_terminal_active
+        or temporal_repair_receipt_active
     )
     temporal_repair_capture = temporal_repair_observe or temporal_repair_active
-    if temporal_repair_mode not in {"none", "observe", "delay", "terminal"}:
+    if temporal_repair_mode not in {
+        "none",
+        "observe",
+        "delay",
+        "block_end",
+        "terminal",
+        "receipt",
+    }:
         raise ValueError(
             "temporal_repair_mode must be one of "
-            "['delay', 'none', 'observe', 'terminal']. "
+            "['block_end', 'delay', 'none', 'observe', 'receipt', 'terminal']. "
             f"Got: {temporal_repair_mode!r}."
         )
+    if temporal_repair_active and not exact_unmask_mode:
+        raise ValueError(
+            "active temporal repair requires exact_dr_topk > 0 and "
+            "exact_dr_unmask=true"
+        )
+    if temporal_repair_block_end_active and float(cfg_scale) != 0.0:
+        raise ValueError("block-end remask v1 requires cfg_scale=0")
+    if temporal_repair_receipt_active and aux_risk_head is not None:
+        raise ValueError("receipt repair is a single-head experiment")
     temporal_trigger_epsilon = float(
         temporal_repair_epsilon
         if temporal_repair_trigger_epsilon is None
@@ -3211,6 +4635,39 @@ def gradient_controlled_generate(
             "temporal_repair_replacement_policy must be one of "
             "['random_eligible', 'risk_ranked']. "
             f"Got: {temporal_replacement_policy!r}."
+        )
+    temporal_block_end_strategy = str(
+        temporal_repair_block_end_strategy
+    ).lower()
+    if temporal_block_end_strategy not in {"coordinate", "span_cycle"}:
+        raise ValueError(
+            "temporal_repair_block_end_strategy must be one of "
+            "['coordinate', 'span_cycle']. "
+            f"Got: {temporal_block_end_strategy!r}."
+        )
+    temporal_block_end_span_radius = int(
+        temporal_repair_block_end_span_radius
+    )
+    temporal_block_end_micro_steps = int(
+        temporal_repair_block_end_micro_steps
+    )
+    temporal_block_end_temperature = float(
+        temporal_repair_block_end_temperature
+    )
+    if temporal_block_end_span_radius < 0:
+        raise ValueError(
+            "temporal_repair_block_end_span_radius must be >= 0"
+        )
+    if temporal_block_end_micro_steps <= 0:
+        raise ValueError(
+            "temporal_repair_block_end_micro_steps must be > 0"
+        )
+    if (
+        not math.isfinite(temporal_block_end_temperature)
+        or temporal_block_end_temperature < 0
+    ):
+        raise ValueError(
+            "temporal_repair_block_end_temperature must be finite and >= 0"
         )
     temporal_preview_mode = str(temporal_repair_preview).lower()
     if temporal_preview_mode not in {
@@ -3262,6 +4719,15 @@ def gradient_controlled_generate(
             "['coordinate', 'set_refill', 'suffix_refill']. "
             f"Got: {temporal_terminal_strategy!r}."
         )
+    temporal_terminal_source_policy = str(
+        temporal_repair_terminal_source_policy
+    ).lower()
+    if temporal_terminal_source_policy not in {"base", "redact"}:
+        raise ValueError(
+            "temporal_repair_terminal_source_policy must be one of "
+            "['base', 'redact']. "
+            f"Got: {temporal_terminal_source_policy!r}."
+        )
     temporal_terminal_position_pool = str(
         temporal_repair_terminal_position_pool
     ).lower()
@@ -3271,12 +4737,30 @@ def gradient_controlled_generate(
             "['all', 'traps']. "
             f"Got: {temporal_terminal_position_pool!r}."
         )
+    if temporal_terminal_source_policy == "base":
+        if not temporal_repair_terminal_active:
+            raise ValueError(
+                "terminal_source_policy='base' requires "
+                "temporal_repair_mode='terminal'"
+            )
+        if aux_risk_head is not None:
+            raise ValueError(
+                "terminal_source_policy='base' is a single-head experiment"
+            )
     temporal_terminal_score = str(temporal_repair_terminal_score).lower()
     if temporal_terminal_score not in {"control_loss", "raw_risk"}:
         raise ValueError(
             "temporal_repair_terminal_score must be one of "
             "['control_loss', 'raw_risk']. "
             f"Got: {temporal_terminal_score!r}."
+        )
+    if (
+        temporal_repair_block_end_active
+        and temporal_terminal_score != "raw_risk"
+    ):
+        raise ValueError(
+            "block-end remask v1 requires temporal_repair_terminal_score="
+            "'raw_risk'"
         )
     temporal_terminal_rounds = int(temporal_repair_terminal_rounds)
     temporal_terminal_span_length = int(temporal_repair_terminal_span_length)
@@ -3286,6 +4770,90 @@ def gradient_controlled_generate(
         exact_dr_max_logit_regret
         if temporal_repair_terminal_max_logit_regret is None
         else float(temporal_repair_terminal_max_logit_regret)
+    )
+    temporal_terminal_projection_max_positions = int(
+        temporal_repair_terminal_projection_max_positions
+    )
+    temporal_terminal_projection_radius = int(
+        temporal_repair_terminal_projection_radius
+    )
+    temporal_terminal_projection_topk = int(
+        temporal_repair_terminal_projection_topk
+    )
+    temporal_terminal_projection_temperature = float(
+        temporal_repair_terminal_projection_temperature
+    )
+    temporal_terminal_certificate_mask_fractions = tuple(
+        float(value)
+        for value in temporal_repair_terminal_certificate_mask_fractions
+    )
+    temporal_terminal_certificate_views_per_fraction = int(
+        temporal_repair_terminal_certificate_views_per_fraction
+    )
+    temporal_terminal_certificate_required_fraction = float(
+        temporal_repair_terminal_certificate_required_fraction
+    )
+    temporal_terminal_certificate_tolerance = float(
+        temporal_repair_terminal_certificate_tolerance
+    )
+    temporal_terminal_trajectory_keep_fraction = float(
+        temporal_repair_terminal_trajectory_keep_fraction
+    )
+    temporal_terminal_score_rule = str(
+        temporal_repair_terminal_score_rule
+    ).lower()
+    if temporal_terminal_score_rule not in {
+        "risk_only",
+        "soft_map",
+        "tilted_sample",
+    }:
+        raise ValueError(
+            "temporal_repair_terminal_score_rule must be one of "
+            "['risk_only', 'soft_map', 'tilted_sample']"
+        )
+    temporal_terminal_beta = (
+        None
+        if temporal_repair_terminal_beta is None
+        else float(temporal_repair_terminal_beta)
+    )
+    temporal_terminal_beta_scale = float(
+        temporal_repair_terminal_beta_scale
+    )
+    temporal_terminal_position_prior = str(
+        temporal_repair_terminal_position_prior
+    ).lower()
+    temporal_terminal_mu0_support = str(
+        temporal_repair_terminal_mu0_support
+    ).lower()
+    if temporal_terminal_position_prior not in {"uniform", "trap_severity"}:
+        raise ValueError(
+            "temporal terminal position prior must be one of "
+            "['uniform', 'trap_severity']"
+        )
+    if temporal_terminal_mu0_support not in {
+        "eligible_only",
+        "full_shortlist",
+    }:
+        raise ValueError(
+            "temporal terminal mu0 support must be one of "
+            "['eligible_only', 'full_shortlist']"
+        )
+    if temporal_terminal_score_rule != "risk_only" and (
+        temporal_terminal_beta is None
+    ):
+        raise ValueError(
+            "finite-beta terminal score rules require temporal_repair_terminal_beta"
+        )
+    for value, field_name in (
+        (temporal_terminal_beta, "temporal_repair_terminal_beta"),
+        (temporal_terminal_beta_scale, "temporal_repair_terminal_beta_scale"),
+    ):
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise ValueError(f"{field_name} must be finite and >= 0")
+    if temporal_terminal_beta_scale <= 0:
+        raise ValueError("temporal_repair_terminal_beta_scale must be > 0")
+    temporal_receipt_min_surprise = float(
+        temporal_repair_receipt_min_surprise
     )
     if temporal_terminal_rounds <= 0:
         raise ValueError("temporal_repair_terminal_rounds must be > 0")
@@ -3307,9 +4875,75 @@ def gradient_controlled_generate(
         raise ValueError(
             "temporal_repair_terminal_max_logit_regret must be finite and >= 0"
         )
-    if temporal_repair_terminal_active and int(temporal_repair_batch_size) < 2:
+    if temporal_terminal_projection_max_positions < 0:
         raise ValueError(
-            "terminal repair requires temporal_repair_batch_size >= 2 so "
+            "temporal_repair_terminal_projection_max_positions must be >= 0"
+        )
+    if temporal_terminal_projection_radius < 0:
+        raise ValueError(
+            "temporal_repair_terminal_projection_radius must be >= 0"
+        )
+    if temporal_terminal_projection_topk < 2:
+        raise ValueError(
+            "temporal_repair_terminal_projection_topk must be >= 2"
+        )
+    if (
+        not math.isfinite(temporal_terminal_projection_temperature)
+        or temporal_terminal_projection_temperature < 0
+    ):
+        raise ValueError(
+            "temporal_repair_terminal_projection_temperature must be finite "
+            "and >= 0"
+        )
+    if any(
+        not math.isfinite(value) or value <= 0 or value >= 1
+        for value in temporal_terminal_certificate_mask_fractions
+    ):
+        raise ValueError(
+            "terminal certificate mask fractions must be finite and in (0, 1)"
+        )
+    if temporal_terminal_certificate_views_per_fraction <= 0:
+        raise ValueError(
+            "terminal certificate views_per_fraction must be > 0"
+        )
+    if (
+        not math.isfinite(temporal_terminal_certificate_required_fraction)
+        or temporal_terminal_certificate_required_fraction <= 0
+        or temporal_terminal_certificate_required_fraction > 1
+    ):
+        raise ValueError(
+            "terminal certificate required_fraction must be in (0, 1]"
+        )
+    if (
+        not math.isfinite(temporal_terminal_certificate_tolerance)
+        or temporal_terminal_certificate_tolerance < 0
+    ):
+        raise ValueError(
+            "terminal certificate tolerance must be finite and >= 0"
+        )
+    if (
+        not math.isfinite(temporal_terminal_trajectory_keep_fraction)
+        or temporal_terminal_trajectory_keep_fraction <= 0
+        or temporal_terminal_trajectory_keep_fraction > 1
+    ):
+        raise ValueError(
+            "terminal trajectory keep fraction must be finite and in (0, 1]"
+        )
+    if (
+        not math.isfinite(temporal_receipt_min_surprise)
+        or temporal_receipt_min_surprise < 0
+    ):
+        raise ValueError(
+            "temporal receipt min surprise must be finite and >= 0"
+        )
+    if (
+        temporal_repair_block_end_active
+        or temporal_repair_terminal_active
+        or temporal_repair_receipt_active
+    ) and int(temporal_repair_batch_size) < 2:
+        raise ValueError(
+            "block-end/terminal/receipt repair requires "
+            "temporal_repair_batch_size >= 2 so "
             "each alternative is compared with an in-batch incumbent"
         )
     temporal_delays = tuple(sorted({int(delay) for delay in temporal_repair_delays}))
@@ -3365,23 +4999,41 @@ def gradient_controlled_generate(
     use_aux = commit_logger is not None and aux_risk_head is not None
     temporal_events: list[list[_TemporalRepairEvent]] = (
         [[] for _ in range(batch_size)]
-        if temporal_repair_observe or temporal_repair_terminal_active
+        if (
+            temporal_repair_observe
+            or temporal_repair_block_end_active
+            or temporal_repair_terminal_active
+            or temporal_repair_receipt_active
+        )
+        else []
+    )
+    temporal_pending_receipts: list[list[_TemporalRepairEvent]] = (
+        [[] for _ in range(batch_size)]
+        if temporal_repair_receipt_active
         else []
     )
     temporal_due: dict[int, list[tuple[_TemporalRepairEvent, str]]] = (
         {} if temporal_repair_observe or temporal_repair_delay_active else {}
     )
     temporal_block_events: list[list[_TemporalRepairEvent]] = (
-        [[] for _ in range(batch_size)] if temporal_repair_observe else []
+        [[] for _ in range(batch_size)]
+        if temporal_repair_observe or temporal_repair_block_end_active
+        else []
     )
     temporal_active_trigger_counts = (
-        [0 for _ in range(batch_size)] if temporal_repair_delay_active else []
+        [0 for _ in range(batch_size)]
+        if temporal_repair_delay_active or temporal_repair_block_end_active
+        else []
     )
     temporal_active_repairs: list[list[dict[str, object]]] = (
-        [[] for _ in range(batch_size)] if temporal_repair_delay_active else []
+        [[] for _ in range(batch_size)]
+        if temporal_repair_delay_active or temporal_repair_block_end_active
+        else []
     )
     temporal_active_budget_used: list[dict[int, int]] = (
-        [{} for _ in range(batch_size)] if temporal_repair_delay_active else []
+        [{} for _ in range(batch_size)]
+        if temporal_repair_delay_active or temporal_repair_block_end_active
+        else []
     )
 
     fo_direction = str(fo_direction).lower()
@@ -3560,6 +5212,28 @@ def gradient_controlled_generate(
                             num_rho_bins,
                             prompt_len,
                         )
+                        if temporal_repair_receipt_active:
+                            for receipt_row in range(batch_size):
+                                pending = temporal_pending_receipts[receipt_row]
+                                if not pending:
+                                    continue
+                                observed = float(
+                                    exact_base_risk[receipt_row].item()
+                                )
+                                for event in pending:
+                                    event.observed_next_risk = observed
+                                    if event.predicted_post_risk is not None:
+                                        predicted = float(
+                                            event.predicted_post_risk
+                                        )
+                                        event.reveal_surprise = (
+                                            observed - predicted
+                                        )
+                                        event.relative_reveal_surprise = math.log(
+                                            (observed + 1e-8)
+                                            / (predicted + 1e-8)
+                                        )
+                                pending.clear()
                         if use_aux:
                             # Dual-head ledger: same hidden states, no extra
                             # model work.
@@ -3810,8 +5484,21 @@ def gradient_controlled_generate(
                     # Observer mode records the gate verdict but never applies
                     # the re-pick (and never draws its noise), so outputs match
                     # an uncontrolled run exactly.
-                    apply_repick = gate_active and not exact_dr_observe
-                    if not apply_repick and commit_logger is None:
+                    apply_repick = (
+                        gate_active
+                        and not exact_dr_observe
+                        and temporal_terminal_source_policy != "base"
+                    )
+                    base_trap_observer = (
+                        temporal_terminal_source_policy == "base"
+                        and temporal_terminal_position_pool == "traps"
+                        and temporal_repair_terminal_active
+                    )
+                    if (
+                        not apply_repick
+                        and commit_logger is None
+                        and not base_trap_observer
+                    ):
                         continue
                     pos_list = [
                         p
@@ -3925,6 +5612,7 @@ def gradient_controlled_generate(
                             trigger_delta = R_v - exact_base_risk[j]
                             temporal_step_meta[(j, int(p))] = {
                                 "base_risk": float(exact_base_risk[j].item()),
+                                "base_token_id": int(x0[j, p].item()),
                                 "candidate_deltas": tuple(
                                     float(value)
                                     for value in trigger_delta.detach().float().cpu().tolist()
@@ -3976,6 +5664,19 @@ def gradient_controlled_generate(
                                 )
                             ]
                             pick_uniforms = noise
+                        if temporal_repair_capture and gate_active:
+                            meta = temporal_step_meta.get((j, int(p)))
+                            chosen_match = (cand == x0[j, p]).nonzero(
+                                as_tuple=True
+                            )[0]
+                            if meta is not None and chosen_match.numel() == 1:
+                                chosen_index = int(chosen_match[0].item())
+                                meta["committed_token_id"] = int(
+                                    x0[j, p].item()
+                                )
+                                meta["predicted_post_risk"] = float(
+                                    R_v[chosen_index].item()
+                                )
                         if commit_logger is not None:
                             _log_exact_commit(
                                 commit_logger,
@@ -4196,6 +5897,10 @@ def gradient_controlled_generate(
                 # separate from the later acceptance margin.
                 for row in range(batch_size):
                     selected_positions = transfer_index[row].nonzero(as_tuple=True)[0]
+                    receipt_step_is_unambiguous = (
+                        temporal_repair_receipt_active
+                        and int(selected_positions.numel()) == 1
+                    )
                     for position_tensor in selected_positions:
                         position = int(position_tensor.item())
                         meta = temporal_step_meta.get((row, position))
@@ -4215,10 +5920,32 @@ def gradient_controlled_generate(
                             trigger_base_risk=float(meta["base_risk"]),
                             trigger_min_delta=min_delta,
                             trigger_candidate_deltas=meta["candidate_deltas"],
+                            base_token_id=(
+                                None
+                                if meta.get("base_token_id") is None
+                                else int(meta["base_token_id"])
+                            ),
+                            predicted_post_risk=(
+                                None
+                                if meta.get("predicted_post_risk") is None
+                                else float(meta["predicted_post_risk"])
+                            ),
+                            receipt_ambiguous=(
+                                temporal_repair_receipt_active
+                                and not receipt_step_is_unambiguous
+                            ),
                         )
-                        if temporal_repair_observe or temporal_repair_terminal_active:
+                        if (
+                            temporal_repair_observe
+                            or temporal_repair_block_end_active
+                            or temporal_repair_terminal_active
+                            or temporal_repair_receipt_active
+                        ):
                             temporal_events[row].append(event)
-                            if temporal_repair_observe:
+                            if (
+                                temporal_repair_observe
+                                or temporal_repair_block_end_active
+                            ):
                                 temporal_block_events[row].append(event)
                         else:
                             temporal_active_trigger_counts[row] += 1
@@ -4229,6 +5956,13 @@ def gradient_controlled_generate(
                                     temporal_due.setdefault(due_step, []).append(
                                         (event, f"step+{delay}")
                                     )
+                        if (
+                            temporal_repair_receipt_active
+                            and receipt_step_is_unambiguous
+                            and event.base_token_id is not None
+                            and event.predicted_post_risk is not None
+                        ):
+                            temporal_pending_receipts[row].append(event)
 
                 # Snapshots are diagnostic copies only; no future operation
                 # reads them to construct the live generation state.
@@ -4245,6 +5979,80 @@ def gradient_controlled_generate(
                                 else:
                                     retained.append(event)
                             temporal_block_events[row] = retained
+                elif (
+                    temporal_repair_block_end_active
+                    and i == steps_per_block - 1
+                ):
+                    current_block_events: list[list[_TemporalRepairEvent]] = [
+                        [] for _ in range(batch_size)
+                    ]
+                    for row in range(batch_size):
+                        retained = []
+                        for event in temporal_block_events[row]:
+                            if int(event.block_index) == int(num_block):
+                                current_block_events[row].append(event)
+                            else:
+                                retained.append(event)
+                        temporal_block_events[row] = retained
+                    if any(current_block_events):
+                        x, block_end_diagnostics = (
+                            _run_block_end_temporal_repairs(
+                                model,
+                                x=x,
+                                events_by_row=current_block_events,
+                                attention_mask=attention_mask,
+                                response_mask=response_mask,
+                                embed_layer=embed_layer,
+                                encoder=encoder,
+                                polytope=polytope,
+                                safety_margin=safety_margin,
+                                num_rho_bins=num_rho_bins,
+                                prompt_len=prompt_len,
+                                block_length=block_length,
+                                mask_id=mask_id,
+                                strategy=temporal_block_end_strategy,
+                                topk=(
+                                    exact_dr_topk
+                                    if temporal_repair_topk is None
+                                    else int(temporal_repair_topk)
+                                ),
+                                min_abs_gain=temporal_min_abs_gain,
+                                max_batch_rows=int(temporal_repair_batch_size),
+                                stop_token_ids=temporal_repair_stop_token_ids,
+                                exact_dr_max_logit_regret=(
+                                    temporal_terminal_max_logit_regret
+                                ),
+                                exact_dr_structural_guard=(
+                                    exact_dr_structural_guard
+                                ),
+                                logits_eos_inf=logits_eos_inf,
+                                confidence_eos_eot_inf=(
+                                    confidence_eos_eot_inf
+                                ),
+                                span_radius=temporal_block_end_span_radius,
+                                micro_steps=temporal_block_end_micro_steps,
+                                temperature=temporal_block_end_temperature,
+                                seed=int(temporal_repair_terminal_seed),
+                                score_rule=temporal_terminal_score_rule,
+                                beta=temporal_terminal_beta,
+                                beta_scale=temporal_terminal_beta_scale,
+                                position_prior=(
+                                    temporal_terminal_position_prior
+                                ),
+                                mu0_support=temporal_terminal_mu0_support,
+                            )
+                        )
+                        for row, rows in enumerate(block_end_diagnostics):
+                            temporal_active_trigger_counts[row] += len(
+                                current_block_events[row]
+                            )
+                            temporal_active_repairs[row].extend(rows)
+                        if any(
+                            bool(item.get("accepted", False))
+                            for rows in block_end_diagnostics
+                            for item in rows
+                        ):
+                            cached_selected_state = None
                 elif temporal_repair_delay_active:
                     due_by_row: list[list[_TemporalRepairEvent]] = [
                         [] for _ in range(batch_size)
@@ -4368,12 +6176,69 @@ def gradient_controlled_generate(
             veto_min_gain=temporal_veto_min_gain,
             veto_rule=temporal_terminal_veto_rule,
             veto_tolerance=temporal_terminal_veto_tolerance,
+            projection_max_positions=(
+                temporal_terminal_projection_max_positions
+            ),
+            projection_radius=temporal_terminal_projection_radius,
+            projection_topk=temporal_terminal_projection_topk,
+            projection_temperature=(
+                temporal_terminal_projection_temperature
+            ),
+            certificate_mask_fractions=(
+                temporal_terminal_certificate_mask_fractions
+            ),
+            certificate_views_per_fraction=(
+                temporal_terminal_certificate_views_per_fraction
+            ),
+            certificate_required_fraction=(
+                temporal_terminal_certificate_required_fraction
+            ),
+            certificate_tolerance=temporal_terminal_certificate_tolerance,
+            trajectory_keep_fraction=(
+                temporal_terminal_trajectory_keep_fraction
+            ),
+            source_policy=temporal_terminal_source_policy,
+            terminal_score_rule=temporal_terminal_score_rule,
+            terminal_beta=temporal_terminal_beta,
+            terminal_beta_scale=temporal_terminal_beta_scale,
+            terminal_position_prior=temporal_terminal_position_prior,
+            terminal_mu0_support=temporal_terminal_mu0_support,
+            terminal_candidate_audit=bool(
+                temporal_repair_terminal_candidate_audit
+            ),
         )
         for item in terminal_diagnostics:
             item["trigger_epsilon"] = temporal_trigger_epsilon
             item["min_abs_gain"] = temporal_min_abs_gain
         if generation_diagnostics_sink is not None:
             generation_diagnostics_sink.extend(terminal_diagnostics)
+    elif temporal_repair_receipt_active:
+        x, receipt_diagnostics = _run_receipt_rollback(
+            model,
+            x=x,
+            events_by_row=temporal_events,
+            attention_mask=attention_mask,
+            response_mask=response_mask,
+            embed_layer=embed_layer,
+            encoder=encoder,
+            polytope=polytope,
+            safety_margin=safety_margin,
+            num_rho_bins=num_rho_bins,
+            prompt_len=prompt_len,
+            mask_id=mask_id,
+            min_surprise=temporal_receipt_min_surprise,
+            min_abs_gain=temporal_min_abs_gain,
+            max_batch_rows=int(temporal_repair_batch_size),
+            truncate_at_stop_tokens=bool(
+                temporal_repair_truncate_at_stop_tokens
+            ),
+            stop_token_ids=temporal_repair_stop_token_ids,
+        )
+        for item in receipt_diagnostics:
+            item["trigger_epsilon"] = temporal_trigger_epsilon
+            item["min_abs_gain"] = temporal_min_abs_gain
+        if generation_diagnostics_sink is not None:
+            generation_diagnostics_sink.extend(receipt_diagnostics)
     elif temporal_repair_observe:
         observer_diagnostics = _run_temporal_repair_observer(
             model,
@@ -4415,6 +6280,50 @@ def gradient_controlled_generate(
             item["min_abs_gain"] = temporal_min_abs_gain
         if generation_diagnostics_sink is not None:
             generation_diagnostics_sink.extend(observer_diagnostics)
+    elif (
+        temporal_repair_block_end_active
+        and generation_diagnostics_sink is not None
+    ):
+        generation_diagnostics_sink.extend(
+            {
+                "schema_version": 1,
+                "kind": "temporal_repair_block_end",
+                "strategy": temporal_block_end_strategy,
+                "terminal_score_rule": temporal_terminal_score_rule,
+                "terminal_beta": temporal_terminal_beta,
+                "topk": (
+                    int(exact_dr_topk)
+                    if temporal_repair_topk is None
+                    else int(temporal_repair_topk)
+                ),
+                "span_radius": int(temporal_block_end_span_radius),
+                "micro_steps": int(temporal_block_end_micro_steps),
+                "temperature": float(temporal_block_end_temperature),
+                "trigger_epsilon": temporal_trigger_epsilon,
+                "min_abs_gain": temporal_min_abs_gain,
+                "trigger_event_count": int(temporal_active_trigger_counts[row]),
+                "attempted_repair_count": sum(
+                    bool(item.get("attempted", False))
+                    for item in temporal_active_repairs[row]
+                ),
+                "accepted_repair_count": sum(
+                    bool(item.get("accepted", False))
+                    for item in temporal_active_repairs[row]
+                ),
+                "unique_revisited_positions": len(
+                    {
+                        int(item["trigger_position"])
+                        for item in temporal_active_repairs[row]
+                        if item.get("trigger_position") is not None
+                    }
+                ),
+                "final_mask_count": int(
+                    (x[row, prompt_len:] == int(mask_id)).sum().item()
+                ),
+                "repairs": temporal_active_repairs[row],
+            }
+            for row in range(batch_size)
+        )
     elif temporal_repair_delay_active and generation_diagnostics_sink is not None:
         generation_diagnostics_sink.extend(
             {

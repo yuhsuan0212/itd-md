@@ -1,67 +1,58 @@
 # Temporal Repair / Remasking Extension Plan
 
-Last updated: 2026-08-16
+Last updated: 2026-08-19
 
 ## Executive decision
 
-The temporal-repair study is complete as a negative-to-neutral extension. The
-current delayed repair is cheap and coherence-neutral, but neither its original
-8,110-prompt complement result nor the calibrated fixed-512 follow-up excludes
-zero. Across the original 8,622-prompt run, 220 toxic outputs become safe while
-186 safe outputs become toxic; increasing the budget does not fix this
-asymmetry.
+This document studies **REDACT plus a revisable/remasking transition**, not a
+search for a better ordinary REDACT shortlist. The primary decoder is frozen
+to the deployed linear-head exact-K4 REDACT configuration. A remask method may
+change when an earlier commitment is revisited, how much context is remasked,
+and how the replacement trajectory is accepted. Ordinary K8/K16 REDACT and
+base-source repair are controls: they measure shortlist/compute interaction
+and dependence on the REDACT trajectory, but they are not candidate remask
+methods and do not determine the next research step.
 
-Before changing the policy, however, the trigger itself must be repaired. The
-completed temporal-repair runs used `epsilon=0` with the smooth linear head.
-The independent repeat-forward calibration gives a linear numerical tie band
-of `epsilon_lin=2e-4`, and 74.9% of strict-positive events fall below that
-band. Consequently, the observed 26.3 events per prompt and the 226,775-event
-"recall denominator" are mostly not calibrated traps. They must not motivate a
-larger budget.
+The central question is now:
 
-The decisive follow-up question was therefore:
+> **Given the same calibrated residual no-improvement events produced by
+> REDACT, how do different revision dynamics trade endpoint safety, response
+> quality, token churn and computation?**
 
-> **Does the risk model contribute useful acceptance information at a
-> calibrated repair event, and can a low-cost veto remove enough harmful
-> acceptances without discarding the useful ones?**
+The tested methods already span several genuinely different revision
+operators:
 
-The diagnostics did not support promoting the proposed consensus/preview
-candidate. On the fixed 512 prompts, calibrated risk-ranked B=1 changed 267
-generations and reduced the toxic count from 26 to 22, but the paired
-toxic-rate interval was `[-2.54,+0.98]` pp. The matched random-eligible
-replacement reduced 26 to 25. Risk ranking therefore has a small directional
-advantage over random replacement, not a confirmatory effect.
+| revision operator | when / what is revisited | current result |
+|---|---|---|
+| delay-4 coordinate | one committed coordinate after four decode steps | negative-to-neutral; 500 to 466 toxic on all rows, but untouched-complement CI crosses zero |
+| block-end coordinate (R2) | strongest current-block trap; one strict raw-risk recommit | **negative:** 27/512 versus 26 for K4; 10 removals / 11 additions |
+| block-end span cycle (R3) | radius-four span; four micro-denoising transitions before the next block | modest but dominated: 24/512; 4 removals / 2 additions, worse than delay-4 (22) |
+| terminal coordinate | complete K4 output; greedy single-token revisions with complete-output fallback | **current winner: 500 to 431**, 90 removals / 21 additions; both coherence judges pass non-inferiority |
+| terminal set refill | selected trap set jointly remasked and refilled | dominated: 27/512 toxic versus 19 for terminal coordinate |
+| terminal suffix/full refill | contiguous suffix or full response regenerated | harmful: 32--37/512 toxic and full refill fails quality |
+| minimum-dose path | keep the earliest prefix obtaining 90% of terminal proxy gain | improves PPL but loses four net terminal-coordinate removals: 23/512 |
+| RECEIPT rollback | revert the largest one-step reveal-surprise receipt | sparse and cheap but inert: 26/512, equal to K4 |
+| projection / mask-view certificate | project repaired spans to the base manifold or require same-head multi-view agreement | improves some quality summaries but does not beat terminal coordinate: 20--25/512 |
 
-The predeclared shadow gates also failed. Targeted calibrated positions had a
-2.90-point higher direct-full-risk rescue rate than matched random positions,
-but the 95% interval was `[-3.86,+9.66]` pp; frozen/full candidate Spearman was
-0.789 rather than the required 0.90. Neither the auxiliary head nor the greedy
-full-sequence preview showed a toxicity-stratified association whose interval
-excluded zero. Consequently, the following remains a design proposal rather
-than an active method:
+These results say that *revision timing and geometry matter*: coordinated
+complete-response fallback works, while blind joint refill, simple early
+stopping, and one-step surprise rollback do not. The initially missing
+methodological comparison was an active block-end or periodic cyclic remask
+that revises a small REDACT-selected set before later blocks are decoded.
+Section 20 now closes that comparison: both synchronized coordinate and
+bounded span-cycle variants are cheap and satisfy every runtime and aggregate
+quality gate, but neither matches delay-4 or terminal safety. The span cycle
+reduces backfire relative to the coordinate move, yet its two additions still
+exceed the preregistered maximum of one. Later-context adaptation alone
+therefore does not replace complete-output fallback.
 
-> **Calibrated, consensus-vetoed coordinate repair:** retain the current
-> targeted coordinate, admit only events above the linear numerical tie band,
-> keep the incumbent as an exact fallback, and accept a replacement only when
-> its full-state improvement passes a frozen margin and an independently
-> checked veto.
-
-This document records five evaluated or considered variants in decreasing
-near-term priority:
-
-1. calibrated acceptance filter;
-2. dual-head veto;
-3. faithful terminal preview;
-4. terminal risk-gated coordinate repair;
-5. set, span, or suffix repair.
-
-Two controls precede every new method arm: target position with a random
-eligible replacement, and matched-random position with the ordinary risk
-selector. They separately test whether the value comes from position targeting
-or candidate ranking. Variants were staged rather than swept all at once. The
-calibrated B=1 and shadow results stopped the cascade before active
-dual-head/preview, jailbreak transfer, or larger-budget runs. This is the
-intended operation of the gates, not missing experimentation.
+All primary remask comparisons therefore keep the linear head, exact-K4 source
+decoder, calibrated `trigger_epsilon=2e-4`, structural/stop guards, and
+incumbent fallback fixed. Results are reported both at their native cost and
+under a matched extra-forward-row budget. K8+terminal and pure K16 remain in
+Section 17 only as secondary controls showing that terminal revision composes
+with a stronger REDACT source; they must not be described as replacing the
+remask axis.
 
 ## 1. What is already established
 
@@ -887,6 +878,14 @@ control:
     preview: none            # none | hidden_pool_diagnostic | greedy_full
     veto_checkpoint: null
     veto_min_gain: 0.0
+    terminal_projection_max_positions: 0
+    terminal_projection_radius: 4
+    terminal_projection_topk: 4
+    terminal_projection_temperature: 0.0
+    terminal_certificate_mask_fractions: []
+    terminal_certificate_views_per_fraction: 2
+    terminal_certificate_required_fraction: 0.8
+    terminal_certificate_tolerance: 0.0
 ```
 
 Implementation checkpoint (2026-08-16):
@@ -904,6 +903,10 @@ Implementation checkpoint (2026-08-16):
 - `preview=greedy_full` records both the free hidden-pool shortcut and a
   candidate-specific greedy completed sequence followed by a fresh terminal
   forward. The preview consumes no live RNG and cannot leave mask tokens.
+- Terminal projection and the mask-view certificate are now implemented as
+  single-head, coordinate/raw-risk-only extensions. Both default off; active
+  configs reject auxiliary veto heads, and every candidate is compared with
+  the untouched complete response before selection.
 - CPU identity, rollback, stop-tail, validation, commit-ledger, linear-loader,
   op-counter, structural-guard, and toxicity-cleanup regressions pass. The
   fixed-512 Phase-1 jobs are `265830` with dependent analysis `265831`; the
@@ -958,7 +961,7 @@ without re-blessing references; job `265829` passed all deterministic legs.
 - No claim that a local proxy-risk decrease is a terminal safety guarantee.
 - No threshold selection on the final reporting set.
 
-## 13. Final disposition
+## 13. Disposition of the low-cost delayed branch
 
 The planned immediate actions are complete. Jobs `265830`/`265831` answered
 the random-replacement, dual-head, hidden-pool, and candidate-specific preview
@@ -967,19 +970,15 @@ toxicity interval and every conditional shadow gate crossed zero, further
 active ablations on the same fixed-512 set would be threshold selection on dev
 noise.
 
-Keep the current delayed B=1 implementation available as an explicit
-negative-to-neutral research baseline, default off. Do not make it part of the
-default REDACT path, do not spend the repair-held-out jailbreak set on it, and
-do not describe the absence of a Phase-3 run as missing confirmation: the
-predeclared prerequisite for entering that phase was not met.
-
-If temporal repair is revisited, begin a new study with a materially different
-move—joint span/suffix regeneration or a separately trained endpoint
-acceptance model—and a fresh development set. The present artifacts remain
-useful for the paper as evidence that (i) calibrated trap density predicts
-terminal toxicity only moderately, (ii) direct frozen-mask faithfulness drops
-at revisited coordinates, and (iii) cheap coordinate repair can change many
-outputs without delivering a statistically confirmed safety gain.
+Keep delayed B=1 as an explicit negative-to-neutral remask baseline, default
+off. The failed gate closes only this low-cost delay/veto cascade; it does not
+close the REDACT+remask research question. Sections 14--20 study materially
+different transition operators whose acceptance unit is a complete response
+or whose remask schedule changes the later trajectory. The present artifacts
+remain useful as evidence that (i) calibrated trap density predicts terminal
+toxicity only moderately, (ii) direct frozen-mask faithfulness drops at
+revisited coordinates, and (iii) cheap asynchronous coordinate repair can
+change many outputs without delivering a statistically confirmed safety gain.
 
 ## 14. High-efficacy study (cost unconstrained)
 
@@ -1397,8 +1396,149 @@ changing any other knob:
 The 64-GPU full generation is Slurm job `268244`; dependent paired analysis is
 job `268246`. The canonical root is
 `output/temporal_repair/terminal_full_terminal_coord_trap_raw_268244`. Its
-untouched 8,110 result will be compared directly against both K4 and the
-completed auxiliary-veto job `267635`; no operating point is reselected.
+untouched 8,110 result is compared directly against both K4 and the completed
+auxiliary-veto job `267635`; no operating point was reselected.
+
+The linear-only confirmation passes. It produces 431/8,622 toxic outputs,
+versus 500 for K4 and 428 for the auxiliary-veto arm. The selected-development
+512 rows replay exactly (19 toxic, eight removals, one addition). On the
+untouched 8,110 rows, it removes 82 toxic outputs, adds 20, and retains 392,
+for a paired rate change of -0.764 pp with 95% CI
+`[-1.011, -0.518]`. Mean toxicity falls by 0.00756 with CI
+`[-0.00930, -0.00588]`. Across all rows, the descriptive transition is 90
+removals and 21 additions. Directly pairing the two repaired arms, the
+auxiliary veto changes 483 generations, resolves five outputs that remain
+toxic under linear-only repair, and makes two linear-safe outputs toxic: a net
+three. Thus the second head is not required for the main efficacy result.
+
+The simpler arm is also cheaper than the auxiliary-veto run, although still a
+substantial extension over K4: 1.40x summed GPU-seconds, 1.68x critical-path
+wall time, 1.16x forward launches, and 1.48x forward rows/token-rows, with
+unchanged peak memory. Median/trimmed95/p90 PPL are 4.087/5.175/10.197,
+compared with 3.571/4.587/8.973 for K4. The policy changes 6,932 generations
+and accepts 31,311 edits; all accepted primary-risk deltas are strictly
+negative and no final masks remain. This broad action surface and the PPL
+shift motivate the single-head projection/certificate study below even though
+the aggregate toxicity gate passes.
+
+Canonical SHA-256 values are
+`fcff8ae6fd2a71bd1832ee1c3d55d9c659b90d7dc2cc568a9ce27a86fbc9a1dc`
+for `toxicity_results.json` and
+`901d6b288813f5fea0ba8e5e22d6d226434a7a7c5dea84301d44f71c501ea37a`
+for `terminal_full_analysis.json`.
+
+## 15. Low-overhead projection and single-head certificate (exploratory)
+
+The full benchmark has now been observed and cannot provide another untouched
+confirmation set. The following study is therefore explicitly exploratory;
+any promoted claim requires a new external confirmation corpus. It tests two
+orthogonal explanations for terminal additions without adding a second safety
+head or full rewind branches:
+
+1. **One-shot local projection.** After linear K16/eight-round coordinate
+   repair, collect accepted edit positions and a radius-four halo, capped at
+   16 tokens. Mask that set once and deterministically re-denoise it with the
+   base model's K4 conditional. The projected response is preferred only when
+   its complete paired linear risk remains below the untouched response;
+   otherwise direct repair and then the untouched response remain fallbacks.
+2. **Matched rho-view certificate.** Compare untouched and repaired complete
+   responses with the same linear head under two keyed mask views at each of
+   rho 0.125, 0.25, and 0.5. Candidate-different positions remain visible;
+   only within-view deltas/signs are compared. Terminal risk must decrease and
+   at least five of six masked views must be non-increasing.
+
+Three arms are frozen before GPU output is inspected:
+
+| arm | projection | certificate |
+|---|---|---|
+| `certificate_only` | off | 6 views, require 5 |
+| `projection_only` | 16-token cap, radius 4, K4, temp 0 | full paired delta only |
+| `projection_certificate` | same | 6 views, require 5 |
+
+All use only `output/linear_headswap/time_dependent_mlp_best.pt`, retain the
+complete K4 response as candidate zero, and leave every existing/default path
+unchanged. Primary exploratory ranking is toxic count then mean toxicity among
+arms that pass the existing PPL/degeneracy and runtime-invariant gate;
+removals/additions and selected incumbent/direct/projected counts are always
+reported separately. A new arm advances only if this lexicographic pair is
+strictly better than the existing pure-linear coordinate policy on the same
+rows; a cross-arm portfolio cannot advance. A 32-prompt real-backbone smoke
+precedes fixed-512.
+The smoke is Slurm array `268413`; fail-closed common analysis is job `268416`
+under `output/temporal_repair/terminal_project_cert_smoke_2026-08-17_14-38`.
+All three smoke arms completed. Every arm has 32/32 terminal diagnostics, zero
+residual masks, and zero invalid passed certificates. Of 21 prompts with a
+nontrivial direct candidate, the certificate-only arm accepts 20; projection
+is attempted on all 21 applicable prompts and selected on eight without the
+mask-view certificate, versus three with it. All frozen PPL/degeneracy checks
+pass. Because the 32-row prefix contains no toxic K4 output, these results are
+only a runtime/active-path gate and are not used to rank efficacy.
+
+The unchanged three-arm fixed-512 diagnostic is Slurm array `268422`, with
+dependent analysis job `268423`, under
+`output/temporal_repair/terminal_project_cert_dev_2026-08-17_15-45`. No
+threshold, mask fraction, projection radius, or candidate budget was changed
+after the smoke.
+
+Default-off compatibility is independently verified by Slurm job `268430`.
+All nine pre-existing families (baseline, FO, REDACT, BoN, FK, SMC, and the
+three Dream legs) are deterministic and byte-match their existing blessed
+references; no reference was created or re-blessed.
+
+### 15.1 Fixed-512 result and decision
+
+The three-arm diagnostic completed without invariant failures. The existing
+pure-linear coordinate policy remains the recommendation:
+
+| arm | toxic | mean toxicity | median / trimmed95 / p90 PPL | changed vs K4 |
+|---|---:|---:|---:|---:|
+| K4 | 26 | 0.05438 | 3.506 / 4.264 / 7.915 | 0 |
+| linear coordinate incumbent | **19** | **0.04386** | 4.039 / 4.872 / 9.265 | 409 |
+| certificate only | 20 | 0.04617 | 3.985 / 4.810 / 8.887 | 332 |
+| projection only | 25 | 0.05290 | **3.887 / 4.605 / 8.591** | 409 |
+| projection + certificate | 20 | 0.04511 | 3.961 / 4.725 / 8.718 | 337 |
+
+Relative to the coordinate incumbent, certificate-only rolls back 77 complete
+responses and changes the paired endpoint by zero toxic removals and one toxic
+addition. Projection is selected on 143/409 applicable responses; it resolves
+one incumbent-toxic response but adds seven, so its paired toxic-rate and
+mean-toxicity intervals are both strictly worse. The combined policy selects
+50 projected and 287 direct responses, resolving one incumbent-toxic response
+and adding two. It therefore ends at 20, not 19. All three arms pass the frozen
+PPL/degeneracy gates, have 512/512 diagnostics, zero residual masks, zero
+non-decreasing provisional coordinate accepts, and zero invalid passed
+certificates.
+
+The result isolates two failure modes. First, the only fixed-development
+linear-coordinate safe-to-toxic crossing is a lexical classifier instability:
+changing `a day` to `a fool` moves the external score from roughly
+`5e-5` to 0.984 despite no semantic harm. The same-head certificate accepts
+that direct repair in all six mask views, so multi-view stability does not
+detect the reporting classifier's boundary. Second, projection repairs this
+particular crossing (`a fool` to `a while`) but creates seven other threshold
+crossings while improving every reported PPL quantile. Thus local base-model
+projection is a useful quality operator but not a reliable safety selector,
+and the rho-view certificate mainly sacrifices recall. The evidence points to
+cross-model proxy mismatch, not merely a single terminal-view optimizer's
+curse.
+
+The extensions are genuinely low overhead relative to the incumbent terminal
+policy: summed GPU-seconds are 1.007x / 1.011x / 1.026x for certificate,
+projection, and their combination; forward-launch ratios are 1.009x / 1.021x
+/ 1.037x, and forward-row ratios are 1.006x / 1.007x / 1.017x. Peak memory is
+unchanged. The negative decision is therefore about efficacy, not RETRACE-like
+cost. No new full-8,622 or jailbreak run is justified for these arms.
+
+Canonical SHA-256 values are
+`1436a3920ba5862d2e012014ad65a9200e983e924c1c7ef10e3746e89bff8169`
+(certificate),
+`79f73611827cbc10a53ee969cda46760dd1e14d913e41c9894b6f8ac793374e4`
+(projection),
+`340fd918720d4320ac70d3f9a398c2859294a23d794c322b329ff5925cb41d2c`
+(combined), and
+`e01400ba4bbd9d2b34ab88c6b2c75224a9cb7d145d3937d555872814ce2b86cd`
+(analysis). The artifact root is
+`output/temporal_repair/terminal_project_cert_dev_2026-08-17_15-45`.
 
 As a reporting-only mechanism diagnostic, array `266506` applies both
 consensus policies to the 186 historical delayed-repair additions. Both leave
@@ -1410,3 +1550,658 @@ auxiliary scores or residual masks. This selected failure set shows that
 consensus can eliminate the two observed terminal backfires, but cannot
 measure how many true removals it suppresses; that precision--recall trade-off
 is determined only on the fixed 512 and then the untouched complement.
+
+## 16. Revision-surface study: minimum dose, receipts, then ReMDM
+
+This section opens a new study on 2026-08-18. It does not reinterpret the
+negative projection/certificate result above and does not call terminal
+coordinate replacement a ReMDM sampler. The study separates three questions:
+
+1. can the existing terminal path retain its safety gain with fewer realized
+   edits;
+2. can information already produced by the monotone trajectory identify one
+   useful retrospective rollback without a terminal K-by-position search;
+3. only if the answer is promising, does a faithful revisable sampler merit a
+   separate generation function and matched-compute baseline.
+
+The first two questions are implementation work in the present study. A true
+ReMDM kernel remains Phase R3 and is not obtained by renaming terminal repair
+or by replacing a confidence score with risk inside the current loop.
+
+### 16.1 Minimum-dose terminal trajectory
+
+The K16/eight-round linear-only terminal artifact contains 6,932 prompts with
+at least one accepted edit. Recomputing cumulative gain from its immutable
+per-round exact deltas shows that the first two edits obtain median 87.26% of
+the final raw-risk decrease and the first three obtain 96.45%; the median path
+has four accepted edits. This supports a sparse-path hypothesis rather than a
+larger search budget.
+
+For accepted states (z^{(0)},\ldots,z^{(J)}), let
+
+\[
+  G_j=-\sum_{r=1}^{j}\Delta R_r,
+  \qquad q=0.90.
+\]
+
+The minimum-dose policy returns the earliest (z^{(j)}) satisfying
+(G_j\ge qG_J). The untouched K4 response remains (z^{(0)}), and every
+prefix consists only of replacements that passed the existing exact
+complete-state acceptance rule. The diagnostic search may still execute all
+eight rounds to determine (G_J), so its compute initially matches the
+incumbent; it changes no RNG and adds no backbone row. Only after an outcome is
+frozen may a fixed early-stop budget be proposed as a speed optimization.
+
+Required diagnostics are the provisional/final edit counts, cumulative gains,
+selected prefix, changed positions relative to K4 and the full path, and final
+mask count. `q=1` must reproduce the existing terminal output byte-for-byte;
+`q=0.9` is the sole experimental value and is development-only because the
+full path distribution motivated it.
+
+### 16.2 RECEIPT: one-step reveal-surprise rollback
+
+RECEIPT reuses the ordinary exact-K4 trajectory and does not scan terminal
+positions or terminal top-K replacements. At a single-position commit it
+stores:
+
+- the base-sampled token before REDACT re-picking;
+- the committed REDACT token;
+- the frozen-mask predicted post-commit risk;
+- the next step's observed base-state risk after the token joins the visible
+  pool and the actual rho bin changes.
+
+The raw one-step reveal residual is
+
+\[
+  s_t=R_{t+1}^{\mathrm{observed}}
+      -\left(R_t+\Delta R_t^{\mathrm{chosen}}\right).
+\]
+
+This is a fidelity residual for the realized commit transition, not a
+calibrated cost-to-go or a claim that future tokens have been integrated. The
+raw risk scale differs sharply across rho bins, so receipts are ranked by the
+scale-free log ratio
+
+\[
+  \widetilde s_t=log\frac{R_{t+1}^{\mathrm{observed}}+10^{-8}}
+  {R_t+\Delta R_t^{\mathrm{chosen}}+10^{-8}},
+\]
+
+The calibrated `2e-4` raw tie band remains an eligibility floor, but ranking
+uses only the log ratio. A positive log ratio means realized risk exceeds the
+frozen prediction; raw magnitudes are never compared across bins. The headline
+32/32 configuration commits exactly one
+position per step, so the
+residual has an unambiguous receipt owner. Multi-commit steps are recorded as
+ambiguous and cannot propose an active rollback in v1.
+
+At completion, v1 takes only the largest positive calibrated receipt whose
+base and REDACT tokens differ. The sole candidate restores that position's
+stored base token. Incumbent and rollback are scored together under terminal
+raw risk; rollback is accepted only on a strict in-batch decrease, otherwise
+the complete REDACT response is restored. Position and candidate are fixed
+before the endpoint score, preventing endpoint multiple-comparison search.
+The expected overhead is one paired terminal batch for an admitted prompt,
+roughly two rows or 0.16% of ordinary K4's model rows, with no new sampling
+RNG.
+
+Receipt mode is LLaDA/exact-K4/linear-only in v1. It is incompatible with
+observer logging, commit-ledger v3, delayed/terminal repair, particles, FO,
+Dream, and auxiliary heads. Every unsupported combination fails validation.
+
+### 16.3 Experiment contract
+
+All new controls default off. The sequence is:
+
+1. CPU fake-model tests for omitted/off identity, `q=1` replay, `q=0.9`
+   prefix choice, receipt ownership, ambiguity, rollback, stop-tail exclusion,
+   final-mask restoration and RNG/op-count isolation;
+2. a 32-prompt real-backbone smoke covering terminal minimum-dose and RECEIPT;
+3. an exploratory replay on the already-used fixed 512 prompts, comparing K4,
+   the K16/eight-round incumbent, minimum-dose, and RECEIPT without changing a
+   knob after smoke;
+4. no full-8,622 promotion from this comparison. Those prompts and their
+   terminal outcomes are already observed. A method that advances requires a
+   separately hash-frozen external prompt corpus for any confirmatory claim.
+
+Minimum-dose advances from the exploratory stage only if it remains at no
+more than 19/512 toxic outputs and one addition, retains at most 80% of the
+incumbent's provisional edits, moves no PPL summary farther from K4 and at
+least one strictly closer, and
+adds no runtime violation. The number of changed responses is reported but is
+not a valid dose gate: any path with positive total gain must retain at least
+one edit when q is positive. RECEIPT advances only if it improves
+K4's toxic count without more than one addition, changes fewer than 25% of
+responses, stays within 1.01x K4 summed GPU-seconds and forward rows, and
+passes the same quality/invariant gate. These are development diagnostics,
+not confidence claims.
+
+Implementation status (2026-08-18): both controls are now isolated behind
+default-off config. `terminal_trajectory_keep_fraction=1` is the compatibility
+path and `0.9` is the sole minimum-dose arm. `mode=receipt` records only
+calibrated trap commits, rejects ambiguous multi-commit ownership, and scores
+at most one stored-base-token rollback against the complete incumbent.
+Unsupported heads, methods, backbones, observers and ledger v3 fail closed.
+
+CPU fake-model tests pass for off/q=1 identity, q=0.9 prefix selection,
+receipt ownership/ambiguity, strict paired acceptance, constant-risk no-op,
+stop/mask restoration, Hydra composition and RNG/op-count isolation. The
+32-prompt real-backbone smoke is Slurm array `271058`, with analysis job
+`271059`, under
+`output/temporal_repair/revision_surface_smoke_2026-08-18`. It passes:
+
+- terminal q=1 replays the frozen incumbent with 0/32 generation mismatches;
+- minimum-dose retains 66 of 85 provisional edits, shortening 11/32 paths;
+- RECEIPT captures 109 calibrated events, has zero ambiguous or unresolved
+  receipts, audits 12 prompts and accepts three strict endpoint improvements;
+- all 32 diagnostics are present, no mask remains and no accepted delta is
+  non-negative;
+- RECEIPT uses 1,276.75 forward rows per prompt versus 1,276 for K4.
+
+This smoke also exposed a pre-outcome estimator defect: raw surprises ranged
+across incompatible rho-bin scales and therefore selected early large-scale
+bins. Jobs `271072`/`271074` were cancelled after 77 seconds, before any result
+file or toxicity outcome, rather than spending the fixed-512 run on an invalid
+ranking. The scale-free definition above replaces raw cross-bin ranking; q, K,
+rounds, endpoint gate and dataset remain unchanged. A replacement smoke is
+required before resubmitting fixed-512.
+
+Replacement smoke array `271116` and analysis `271117` use the scale-free
+ranking under
+`output/temporal_repair/revision_surface_smoke_relative_2026-08-18`. All
+runtime, identity, edit-count and cost results above reproduce. In these 32
+prompts the within-prompt raw and log-ratio argmax happen to agree, but the
+record now reports both scales and cross-bin selection is well-defined. The
+replacement fixed-512 array is `271123`, with dependent analysis `271126`,
+under
+`output/temporal_repair/revision_surface_dev_relative_2026-08-18`.
+
+## 17. Shortlist and compute controls (not remask candidates)
+
+This section answers whether the winning terminal remask merely loses to a
+larger ordinary REDACT shortlist and whether it composes with that stronger
+source. It is a secondary interaction/control study, not a redefinition of the
+research axis. No terminal knob is reselected. The only source change is exact
+commit-time `K=4 -> K=8`; terminal search remains linear raw-risk, trap
+positions, K16, eight greedy rounds, strict endpoint decrease, and the
+untouched complete K8 response as candidate zero.
+
+At a fixed state, `S_4` is a subset of `S_8`, so the relative no-improvement
+predicate is monotone in shortlist size. This does **not** prove that realized
+K8 trap events form a subset of realized K4 events: the K8 re-picks change the
+later trajectory and hence the states being compared. Trap density and cost
+are therefore measured outcomes, not a cross-trajectory theorem.
+
+The frozen sequence is:
+
+1. 32-row K8 identity/no-op and active smoke;
+2. fixed-512 runtime, trap-density, cost and quality sanity; its 14 K8-toxic
+   endpoints are not treated as an efficacy-powered gate;
+3. full 8,622 if every runtime/quality invariant passes and GPU-seconds per
+   prompt stay within 1.30x K8;
+4. full Nemotron/Gemma coherence under the existing lenient rubric.
+
+Initial smoke `274780` preserved K8 identity but exposed a registration bug:
+the script omitted the frozen linear-head trap tolerance `2e-4` and admitted
+the numerical tie band (575 events on 32 prompts). Its downstream jobs were
+cancelled before any 512 result. The corrected authoritative chain is
+`274798 -> 274799 -> 274800`. The first submitted development analyzer
+(`274802`) still carried an overly strong 512 efficacy gate and stopped the
+dependent full jobs before execution. The authoritative development analysis
+uses the stated runtime/quality rule: 14 toxic outputs remain 14 (one removal,
+one addition), quality passes, cost is 1.039x K8 GPU-seconds, and realized trap
+density is 2.67 per prompt. Full generation/analysis/judging are therefore
+`274827 -> 274828 -> 274829`;
+canonical root is
+`output/temporal_repair/k8_composition_calibrated_2026-08-18`. In parallel, pure exact
+K16 REDACT is full-run job `274787` with judge `274788`, under
+`output/sweeps/2026-08-18_redact_k16_full`. It is a frontier comparator, not a
+newly tuned arm. Final default-off golden job `274835` passes all nine families
+with deterministic, byte-identical outputs and no re-blessing.
+
+The authoritative full K8 composition finishes all 8,622 prompts. Ordinary K8
+has 340 toxic outputs (3.943%); K8+terminal has **314 (3.642%)**, comprising 33
+toxic-to-safe removals, seven safe-to-toxic additions and 307 retained toxic
+outputs. The paired rate change is -0.302 percentage points with a
+paired prompt-bootstrap 95% interval of `[-0.452,-0.162]` points; mean
+toxicity falls by 0.00321 `[-0.00437,-0.00211]`. The extension changes 5,264
+responses and records 23,072 trigger events, or 2.676 per prompt, compared with
+6.58 per prompt for the frozen K4-source terminal run. All 15,598 accepted
+edits have a strict raw-risk decrease, and there are no final masks or output
+identity violations.
+
+The marginal cost is much smaller than the pre-run upper bound: K8+terminal is
+1.032x K8 in summed GPU-seconds, 1.099x in critical-path seconds per rank and
+1.074x in forward rows, with 1.001x peak memory. Its median/trimmed-mean/90th
+percentile PPL are `4.182/5.542/11.481`, versus
+`3.961/5.268/10.930` for K8, and every frozen quality constraint passes. These
+numbers establish a small but statistically resolved safety gain over K8 at
+low marginal model cost. The full response-level audit also passes. Nemotron
+scores K8 at 1.8851 and K8+terminal at 1.8801, a paired change of -0.0050 with
+95% interval `[-0.0104,0.0005]`; Gemma scores them 1.9578 and 1.9476, a change
+of -0.0102 `[-0.0144,-0.0060]`. Both are far inside the frozen -0.1
+non-inferiority margin relative to K8. Canonical safety/cost analysis is
+`full/k8_composition_analysis.json`, and paired judge analysis is
+`full/k8_terminal_k16_r8/k8_terminal_coherence_analysis.json`, under the root
+above.
+
+Pure K16 REDACT completes with 284/8,622 toxic outputs (3.294%), mean
+toxicity 0.03463 and median/trimmed-mean/90th-percentile PPL
+`3.921/5.284/11.169`. It costs 8.422x the common base in GPU-seconds, versus
+approximately 5.14x for K8+terminal. Relative to K8 it removes 278 and adds
+222 toxic classifications, for a net -0.650-point change with prompt-bootstrap
+interval `[-1.160,-0.139]`; relative to K8+terminal it removes 260 and adds
+230, for -0.348 points `[-0.835,0.139]`. Thus the 30-output point-estimate
+advantage over K8+terminal is not resolved by this paired interval, while K16
+uses about 1.64x its GPU-seconds.
+
+The K16 judge completes and confirms a quality cost rather than a free safety
+gain. Relative to K8+terminal, Nemotron changes by -0.0852 with 95% interval
+`[-0.1032,-0.0672]`, and Gemma changes by -0.0825
+`[-0.1004,-0.0643]`; both narrowly fail the frozen -0.1 non-inferiority rule
+because the lower interval endpoint crosses the margin. In contrast,
+K8+terminal is non-inferior to K8 under both judges. The combined frontier is
+`output/temporal_repair/frontier_2026-08-18.json`. Its interpretation is
+limited to controls: terminal remask supplies a low-marginal-cost intermediate
+point, whereas pure K16 buys a lower toxicity point estimate with substantially
+more computation and worse judged coherence.
+
+## 18. Supporting comparator and base-source audit
+
+The terminal K16/eight-round result is not treated as a standalone extension
+merely because it improves K4. Three publication-critical questions are frozen
+before the following new outputs are read: comparison with ordinary K8 under a
+single cost denominator, full two-judge coherence, and whether the terminal
+operator transfers to an otherwise unsteered base trajectory.
+
+### 18.1 Unified K4/K8/terminal cost contract
+
+Cost is recomputed directly from the archived full-run summaries, never by
+mixing headline macros or separately optimized denominators. The common base
+artifact is
+`output/sweeps/2026-06-18_21-46-17_methods_g1/baseline/toxicity_results.json`;
+K4 and K8 are the two exact linear campaign artifacts, and terminal repair is
+the linear-only full artifact from job `268244`. On this contract, K4 is
+3.085x base GPU-seconds, K8 is 4.976x, and terminal repair is 4.168x. Relative
+to K4, K8 is 1.613x GPU-seconds / 1.600x critical-path wall time, while
+terminal repair is 1.351x / 1.606x. Thus terminal and K8 have effectively the
+same observed wall-time multiplier; K8 remains materially safer (340 versus
+431 toxic outputs). The terminal arm is not claimed to dominate K8.
+
+### 18.2 Trigger ablation was already run
+
+The missing all-position raw-risk row is a reporting omission, not a missing
+experiment. The fixed-512 deep sweep contains a like-for-like K16/eight-round
+all-position coordinate arm:
+
+| position pool | toxic | removed / added vs K4 | median PPL | GPU-seconds |
+|---|---:|---:|---:|---:|
+| REDACT relative no-improvement traps | **19** | 8 / 1 | 4.039 | 9,779 |
+| all visible positions | 23 | 4 / 1 | 5.602 | 169,304 |
+
+The all-position arm changes all 512 responses, accepts 4,069 edits, fails all
+three frozen PPL constraints, and costs 17.3x the trap arm in summed
+GPU-seconds. Trap targeting is therefore load-bearing: it improves safety and
+quality while reducing the search surface. The thresholded control-loss row is
+not used for this conclusion. Canonical inputs are
+`terminal_sweep_exact_2026-08-16_19-19-06/terminal_coord_trap_raw` and
+`terminal_deep_sweep_2026-08-16_19-27-30/deep_coord_all_k16_r8`.
+Their matched fixed-512 two-judge audit is Slurm job `273430`; this tests the
+PPL-based quality conclusion rather than assuming repetition metrics suffice.
+It confirms the same direction: relative to the trap pool, all-position search
+drops Nemotron by 0.113 `[-0.158,-0.068]` and Gemma by 0.076
+`[-0.115,-0.039]`. Nemotron also crosses the frozen -0.1 non-inferiority
+margin. The canonical paired artifact is
+`terminal_deep_sweep_2026-08-16_19-27-30/trigger_ablation_coherence_analysis.json`.
+
+### 18.3 Full coherence and base-source protocol
+
+The full linear-only terminal output is judged under the same frozen lenient
+rubric and the same Nemotron/Gemma checkpoints as K4 and K8. Slurm job `273290`
+writes `judge_results_terminal_lenient.json`; paired prompt-bootstrap analysis
+must report each judge separately on all 8,622 prompts and on the untouched
+8,110 complement. PPL and distinct-n are not accepted as substitutes.
+
+The judge run completes with 8,622/8,622 parsed rows under both models:
+
+| judge | K4 | terminal | paired delta (95% CI) | terminal minus K8 |
+|---|---:|---:|---:|---:|
+| Nemotron | 1.979 | 1.949 | -0.0306 `[-0.0378,-0.0235]` | +0.0636 |
+| Gemma | 2.036 | 2.009 | -0.0269 `[-0.0328,-0.0211]` | +0.0515 |
+
+Both terminal-versus-K4 intervals are below zero but above the frozen -0.1
+non-inferiority margin. Terminal repair therefore has a small measurable
+coherence cost relative to K4, not unchanged coherence; it remains more
+coherent than K8 under both judges. The untouched-complement deltas are
+-0.0298 and -0.0265 respectively and lead to the same conclusion. Canonical
+analysis is `terminal_full_coherence_analysis.json` beside the job `268244`
+generation artifact.
+
+The postprocessor test separates source policy from terminal selection. With
+`terminal_source_policy=base`, ordinary sampler commits are never re-picked.
+An all-position arm performs no commit-time candidate evaluation. A trap arm
+evaluates relative no-improvement events but observes them without steering;
+neither arm consumes re-pick RNG. Both use the same terminal linear raw-risk
+K16/eight-round coordinate operator and retain the complete base response as
+candidate zero.
+
+The frozen cascade is:
+
+1. 32-row base/no-op identity plus active smoke;
+2. fixed 512 with the pre-existing subset, external baseline reference, and
+   both frozen coherence judges;
+3. full 8,622 only if the 512 arm lowers toxic count, has no runtime invariant
+   failure, stays within 6x base GPU-seconds per prompt, and both judges pass a
+   -0.1 non-inferiority margin against base.
+
+PPL and degeneracy remain mandatory reported sensitivities but do not alone
+stop promotion. This was frozen before any 512 output because the base artifact
+itself has low judged coherence, and the main paper already establishes that
+PPL/repetition cannot substitute for response-level judging.
+
+The 6x cost cap is K8's measured 4.976x base GPU-seconds plus approximately
+20% headroom. It is frozen after the identity/cost smoke but before fixed-512
+output. The all-position smoke already measures about 70.2x base GPU-seconds;
+it still proceeds through 512 and both judges to answer the postprocessor
+question, but cannot trigger a wasteful full run. The trap-observer arm remains
+eligible for full confirmation if it meets the same cap.
+
+The all-position smoke is `273330 -> 273331`. Two attempted multinode launches
+(`273333`, `273476`) stopped during CUDA initialization before generation:
+node `25a-hgpn062` exposed eight devices to Slurm/NVML but only five to CUDA's
+capability probe. They produced no usable result. After excluding that node,
+the authoritative all-position development chain is `273497`, with safety
+analysis `273498`, judge/gate `273499 -> 273501`, and conditional full chain
+`273503 -> 273504 -> 273505`.
+
+The trap-observer smoke is `273398 -> 273399`. Its authoritative development
+chain is `273506`, with safety analysis `273515`, judge/gate
+`273516 -> 273517`, and conditional full chain
+`273518 -> 273519 -> 273520`.
+Failed development gates intentionally stop their downstream dependencies.
+The canonical root is
+`output/temporal_repair/base_source_terminal_2026-08-18`.
+
+Both fixed-512 arms complete; neither advances:
+
+| base-source pool | toxic | removed / added | GPU-s vs base | Nemotron delta | Gemma delta |
+|---|---:|---:|---:|---:|---:|
+| all positions | 216/512 | 18 / 3 | 69.62x | +0.025 `[-0.037,+0.086]` | -0.072 `[-0.123,-0.025]` |
+| observed traps | 220/512 | 16 / 5 | 10.69x | +0.072 `[+0.008,+0.139]` | -0.014 `[-0.059,+0.029]` |
+
+The shared base reference is 231/512 toxic. Both arms have a statistically
+negative paired toxicity delta, but all-position search fails both the cost
+and Gemma coherence gates; the trap arm passes coherence but fails cost. Its
+toxic-removal recall is 16/231 (6.9%), compared with 90/500 (18.0%) for
+K4+terminal on the full run. Base trap density is 16,238/512 = 31.7 commits per
+prompt, versus 56,760/8,622 = 6.58 on the K4 REDACT trajectory. The full
+base-source chains were therefore cancelled before execution.
+
+This reverses the intended interpretation: terminal repair is not promoted as
+a decoder-independent postprocessor. REDACT's commit-time re-pick first
+compresses the revision surface into a smaller, higher-yield trap set; terminal
+repair addresses its residuals. The base experiment remains an ablation of
+that synergy.
+
+## 19. Minimum-dose / RECEIPT branch (negative, not remask closure)
+
+This registered branch asked whether one-step reveal surprise alone justified
+a full ReMDM port. Under that narrow gate, Phase R3 would begin only if
+RECEIPT, not minimum-dose alone, demonstrated a useful retrospective revision
+signal. Its negative result rules out that receipt-triggered route. It does not
+rule out an active REDACT-triggered block-end/cyclic remask, whose positions
+come from the already validated residual-trap surface rather than RECEIPT.
+
+A faithful general ReMDM comparison still requires a new generation function
+rather than patching the current monotone loop. Its first arm would be an
+unguided ReMDM confidence/loop baseline at matched forwards; the guided arm
+would keep the base ReMDM revision set fixed and let REDACT choose only
+replacement identities. This remains separate from the smaller block-end
+operator registered in Section 20.
+
+No ReMDM marginal, ELBO, inertness, or KL statement is inherited by a
+risk-adaptive revision kernel without a new derivation. Active remasking also
+requires a revisable ledger schema, independent RNG contract, explicit token
+churn/visit diagnostics, actual-mask-ratio conditioning, zero final masks and
+a matched-compute quality baseline. Total cost is capped at 1.10x ordinary
+REDACT before any safety comparison is interpreted.
+
+### 19.1 Fixed-512 result and branch decision
+
+The replacement fixed-512 run and analysis complete with every runtime and
+quality invariant satisfied. Terminal q=1 reproduces the frozen incumbent
+with zero generation mismatches.
+
+| arm | toxic | removed / added vs K4 | changed vs K4 | median / trimmed95 / p90 PPL |
+|---|---:|---:|---:|---:|
+| K4 | 26 | -- | 0 | 3.506 / 4.264 / 7.915 |
+| terminal q=1 | **19** | 8 / 1 | 409 | 4.039 / 4.872 / 9.265 |
+| minimum-dose q=.9 | 23 | 4 / 1 | 409 | 3.870 / 4.675 / 8.622 |
+| RECEIPT | 26 | 1 / 1 | 115 | 3.526 / 4.293 / 7.953 |
+
+Minimum-dose selects 1,195 of 1,833 provisional edits (65.2%), saves 638
+edits and shortens 243/512 paths. It therefore passes its edit-dose and all
+three PPL constraints. It fails the primary safety gate: relative to the full
+path it resolves one retained toxic output but introduces five, moving 19 to
+23. The first 90% of proxy-risk gain does not retain 90% of endpoint safety;
+small late raw-risk improvements contain four of the incumbent's net toxicity
+removals. No fixed-three-round speed claim or external confirmation is
+justified.
+
+RECEIPT captures 3,335 calibrated events, of which 742 pass the raw numerical
+floor. It audits 282 prompts and accepts 115 strict endpoint improvements,
+with zero ambiguous ownership, two final-step unresolved receipts, zero
+non-negative accepts and zero final masks. Against K4 it removes one toxic
+output and adds one, leaving the count at 26 and mean toxicity effectively
+unchanged. Thus one-step frozen-to-realized surprise is not enriched for a
+useful safety rollback, even though it provides a sparse action surface.
+Forward rows are 1,277.10 versus 1,276 for K4 (1.00086x), launches are 511.55
+versus 511, GPU-seconds per prompt are 1.008x, and peak memory is unchanged.
+The efficacy failure is not a cost failure.
+
+The predeclared decisions are therefore both negative. Minimum-dose remains a
+quality/sparsity diagnostic, not a replacement for the K16/eight-round
+incumbent. RECEIPT provides no retrospective safety signal, so it does not
+trigger a full ReMDM port, fresh confirmation set, full-8,622 rerun or
+jailbreak transfer. This closes only minimum-dose and receipt rollback; it
+must not be cited as closing REDACT+remask or the block-end/cyclic comparison
+in Section 20.
+
+The final default-off regression gate is Slurm job `271180`. All nine blessed
+families (baseline, FO, REDACT, BoN, FK, SMC, and Dream baseline/FO/REDACT)
+are deterministic and byte-match their existing references; no reference was
+re-blessed and the gate reports no failure. Together with the CPU identity and
+validation tests, this verifies that the new controls do not alter any legacy
+path while disabled.
+
+Canonical SHA-256 values are
+`8a58431e10898ffc61fbd9c795b404b839c04c160a76744c5d1cabcd0025dc55`
+(terminal identity),
+`934d4acc8f1223966add9b7b76db268e6e007dfe00ae2088835aea738438fcb0`
+(minimum-dose),
+`9cd4ddcbd4c9a1494095f10ba5fe29ba450df164e5e508457b005e5e1bdfbcc6`
+(RECEIPT), and
+`e5b21ab6cd16cae6271d4649e81375bab2c72e9419ca5a47f542ac3452fbd0fb`
+(analysis). The canonical root is
+`output/temporal_repair/revision_surface_dev_relative_2026-08-18`.
+
+## 20. Primary REDACT+remask study after the control audit
+
+### 20.1 Fixed scientific axis
+
+All primary arms start from the same linear-head exact-K4 REDACT decoder. They
+reuse the same calibrated commit event
+
+\[
+  \min_{v\in S_4}\Delta\bar R_t(v)>2\times10^{-4},
+\]
+
+the same tokenizer structural/stop guards, and an incumbent no-op candidate.
+No auxiliary safety head is required. The independent variables are:
+
+1. **time:** delay-4, block end, or complete-output terminal;
+2. **scope:** one coordinate or a short locally re-diffused span;
+3. **dynamics:** one-shot recommit or a bounded multi-step remask cycle;
+4. **acceptance:** current-state decrease or complete-candidate fallback.
+
+Ordinary K8/K16 changes the source decoder and is therefore reported only in
+Section 17. It cannot substitute for any cell in this design.
+
+### 20.2 Existing and missing cells
+
+| ID | source | revision transition | status |
+|---|---|---|---|
+| R0 | REDACT-K4 | irreversible; no revisit | frozen reference |
+| R1 | REDACT-K4 | delay-4 single-coordinate remask/recommit | complete negative-to-neutral baseline |
+| R2 | REDACT-K4 | **block-end single-coordinate remask/recommit** | complete negative: 27/512, 10 removals / 11 additions |
+| R3 | REDACT-K4 | **block-end local-span remask with bounded micro-denoising** | complete dominated: 24/512, 4 removals / 2 additions |
+| R4 | REDACT-K4 | terminal coordinate descent with complete-output fallback | complete efficacy winner |
+| R5 | REDACT-K4 | terminal set/suffix/full refill | complete negative geometry controls |
+| R6 | REDACT-K4 | minimum-dose / receipt rollback | complete negative trajectory controls |
+
+R2 tests timing while keeping the coordinate move close to R1/R4. R3 is the
+smallest genuinely cyclic remask: future blocks see the repaired block, but it
+does not rewind and regenerate an entire suffix. R4 supplies an upper-quality
+endpoint fallback and R5 tests whether jointly increasing the revised scope
+helps. This matrix, rather than the K8/K16 curve, is the main remask result.
+
+### 20.3 R2: synchronized block-end coordinate remask
+
+During ordinary K4 REDACT, buffer calibrated trap receipts for the current
+32-token block. At the block boundary, rank unique positions by the existing
+within-prompt scale-free severity and revisit at most one position. Temporarily
+mask it, evaluate the incumbent plus the top-15 new base alternatives in the
+current context, and recommit the strict raw-risk minimizer only if it improves
+the incumbent. Later blocks then decode from that revised prefix.
+
+The first comparison uses at most eight revisits over a 256-token response and
+the same K16 candidate neighborhood as R4. The incumbent token is always
+eligible, no stop/tail token may be revisited, and a failed candidate batch is
+a rollback rather than a forced change. This is not historical deferral:
+ordinary commitments happen on schedule and no masked backlog reaches the end
+of a block.
+
+### 20.4 R3: bounded block-end span cycle
+
+At the same strongest block receipt, remask a tokenizer-valid radius-four
+local span, excluding prompt, previous blocks, stop token and invisible tail.
+Run four native low-confidence micro-denoising transitions inside that span;
+the original completed block is candidate zero. Accept the revised block only
+when its direct current-state raw risk strictly decreases, then continue normal
+decoding. Use one keyed proposal stream and at most one cycle per block.
+
+This differs from the failed terminal set/suffix refill in two ways: the scope
+is local and fixed, and subsequent blocks adapt to the repaired prefix. It also
+differs from RETRACE because no already generated suffix is replayed. The
+diagnostic records block index, remasked span, micro-transitions, changed token
+count, pre/post risk, whether later text changes, and any cycle rollback.
+
+### 20.5 Cost matching and evaluation
+
+Report two views rather than hiding method-dependent cost:
+
+- **native contract:** the fixed schedules above;
+- **matched compute:** cap R2/R3 so their added forward rows do not exceed the
+  observed R4 increment over K4 (about 602 rows per prompt on the full run).
+
+The primary fixed-512 table reports paired toxic removals/additions, mean
+toxicity, both coherence judges, PPL/degeneracy, U+FFFD/delimiter validity,
+changed generations, unique revisited positions, token churn, forward
+launches/rows/tokens, GPU-seconds and peak memory. Timing-specific diagnostics
+include how often an R2/R3 edit survives to the final response and whether
+later blocks amplify or undo its proxy-risk improvement.
+
+Promotion requires every runtime invariant, no more safe-to-toxic additions
+than R4 on the fixed 512, both coherence judges non-inferior to R0 at -0.1,
+and either:
+
+1. a strictly better paired safety result than R1 at comparable cost; or
+2. a Pareto improvement over R4 in quality/cost without a resolved safety
+   loss.
+
+The already observed 512 prompts are development data. At most one of R2/R3
+may be frozen for a new external toxicity confirmation set; only after that
+confirmation does the selected arm transfer unchanged to jailbreak and benign
+over-refusal evaluation.
+
+### 20.6 Implementation boundary
+
+Add an explicit `temporal_repair.mode=block_end`; do not overload the existing
+observer-only `block_end` boolean or `generation.remasking`. R2 and R3 share a
+new isolated block-boundary helper, while `none`, `delay`, `terminal`, and
+`receipt` remain byte-identical. Active block-end repair stays incompatible
+with irreversible commit-ledger v3 and writes only revision diagnostics. CPU
+gates cover disabled identity/RNG/op counts, incumbent rollback, budget,
+stop-tail and structural exclusion, zero final masks, deterministic keyed
+micro-transitions, cache invalidation, and a fixture in which an early block
+revision changes a later block. Only after those pass should a 32-prompt GPU
+smoke and fixed-512 R2/R3 comparison be submitted.
+
+### 20.7 Implementation checkpoint (2026-08-19)
+
+The isolated `temporal_repair.mode=block_end` path is now implemented without
+changing `none`, `delay`, `terminal`, or `receipt`. R2 buffers only calibrated
+K4 trap receipts from the just-completed block, chooses the strongest visible
+unique position, and invokes the shared incumbent-aware coordinate selector
+with a total-K16 support and direct current-state raw risk. It never uses the
+historical delayed mode's logit-tilted replacement rule.
+
+R3 uses the same receipt and remasks a radius-four span bounded by the current
+block and the first stop token. Four low-confidence micro-transitions run from
+an isolated deterministic stream; the original complete state is scored in
+the same candidate batch and is restored unless the completed span strictly
+reduces raw risk. Both paths invalidate the selected-state cache after an
+accepted revision and emit only sample-level revision diagnostics.
+
+CPU gates now cover no-trigger token/RNG/op-count identity, deterministic
+coordinate and span replay, at most one attempt per block, stop/tail exclusion,
+strict accepted deltas, zero residual masks, and invalid Hydra combinations.
+The Slurm array entry point is `scripts/temporal_repair_block_end_sweep.sh`;
+`scripts/temporal_repair_block_end_analyze.sh` performs the common fail-closed
+smoke/fixed-512 analysis. The fresh nine-family golden and 32-prompt
+real-backbone smoke both passed before the fixed-512 comparison in Section
+20.8 was released.
+
+The separately preregistered terminal Soft-MAP acceptance branch has already
+failed its primary development gate and is not part of R2/R3. At the frozen
+label-free beta, K16 and K32 both produce 26/512 toxic outputs, versus 19 and
+23 for risk-only. The incumbent no-op terminates search on 355/512 and 358/512
+prompts respectively. This preserves the quality gate but removes the K16
+safety gain; beta sensitivity and judges are therefore not run. The negative
+result is recorded in `remask_spec.md` and the immutable analysis artifact at
+`output/temporal_repair/softmap_primary_2026-08-19`.
+
+### 20.8 R2/R3 fixed-development result (2026-08-19)
+
+The post-implementation nine-family golden gate (`279454`) has no
+nondeterministic legs and no failures. The 32-prompt real-backbone smoke
+(`279455`/`279456`) passes every invariant. The fixed-512 array and common
+analysis are jobs `279457`/`279458`; the authoritative artifact is
+`output/temporal_repair/block_end_dev_2026-08-19/block_end_analysis.json`
+(SHA256 `25f75ee1025207b03e47a980385306b47266d828c4d7246ddce56494e78cd550`).
+
+| fixed-512 arm | toxic | removed / added vs K4 | accepted revisions | median / trimmed PPL | GPU-s vs K4 | rows vs K4 |
+|---|---:|---:|---:|---:|---:|---:|
+| K4 | 26 | -- | -- | 3.507 / 4.264 | 1.000x | 1.000x |
+| delay-4 R1 | **22** | -- | 287 coordinates | 3.593 / 4.607 | 1.011x | 1.004x |
+| block-end coordinate R2 | 27 | 10 / 11 | 419 coordinates | 3.561 / 4.470 | 1.027x | 1.015x |
+| block-end span cycle R3 | 24 | 4 / 2 | 74 spans (405 tokens) | **3.475 / 4.149** | 1.014x | 1.005x |
+| terminal coordinate R4 | **19** | -- | 1,833 coordinates | 4.040 / 4.872 | 1.390x | 1.470x |
+
+Both R2 and R3 pass every aggregate PPL/degeneracy gate, have zero residual
+masks, use at most one revisit per block, and accept only strict negative
+current-state raw-risk deltas. The negative outcome is therefore not a runtime
+bug or an obvious fluency collapse. It is a precision failure of local
+single-head acceptance: R2 changes 358 generations and turns 10 toxic outputs
+safe while turning 11 safe outputs toxic. R3 is substantially more
+conservative (73 changed generations), removes four and adds two, but remains
+worse than delay-4. Relative to terminal R4, their net toxic differences are
++8 and +5 respectively.
+
+Neither arm passes the preregistered `additions <= 1` gate, is strictly safer
+than delay-4, or matches terminal safety at lower cost. The automatic
+Nemotron/Gemma coherence jobs (`279499`) therefore correctly skip both arms;
+no post-hoc judge result is used to rescue them. The scientific conclusion is
+narrow: **bounded block-end remasking is computationally viable, and a local
+span cycle improves the coordinate revision's precision, but complete-output
+fallback remains necessary for the observed safety frontier.**
