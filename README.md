@@ -5,7 +5,7 @@ generation for masked diffusion language models — **LLaDA-8B-Base** (primary)
 and **Dream-v0-Base-7B** (replication backbone). The deployed risk model is a
 noise-conditioned **linear head** trained on the frozen backbone's pooled hidden
 states; at decode time,
-REDACT evaluates the exact frozen-mask risk change of the model's top-K
+REDACT directly evaluates the frozen-mask risk change of the model's top-K
 candidates at each *committed* position and keeps the safest — single
 trajectory, no reward model, no backward pass, with a per-commit KL bound to
 the base model.
@@ -31,8 +31,11 @@ bare `uv sync` deliberately installs no torch.
 uv sync --extra cu130
 source .venv/bin/activate
 # flash-attn builds from source (slow); on the SLURM cluster use:
-sbatch scripts/build_env.sh
+sbatch scripts/setup/build_env.sh
 ```
+
+Slurm launchers contain no site-specific account or email; pass `sbatch -A`
+when your cluster does not provide a default account.
 
 ## Quickstart
 
@@ -65,21 +68,22 @@ python main.py safety_eval control.method=baseline data.num_samples=4 \
     eval.output_dir=output/_smoke
 ```
 
-**Refactor gate**: `sbatch scripts/golden_smoke.sh` runs 4-prompt evals for all
+**Refactor gates**: `bash scripts/checks/test_cpu.sh` runs the portable regression
+suite. `sbatch scripts/checks/golden_smoke.sh` then runs 4-prompt evals for all
 nine method/backbone families twice each and byte-compares generations against
 blessed references (all families are deterministic under per-prompt seeding) —
 run it after any change that touches decode, steering, or eval plumbing.
 
 ## Reproducing the paper
 
-- Test set: two baseline passes + union via `sbatch scripts/build_testset.sh`
-  (multi-node: `build_testset_multinode.sh`); feed the merged JSON into evals
-  with `data.local_prompts=...`.
-- Main sweeps: `scripts/safety_eval_multinode*.sh`, `scripts/methods_*_multinode.sh`,
-  `scripts/smc_eval*.sh`, `scripts/dream_methods_multinode.sh`.
-- Faithfulness audit (Table 4): `sbatch scripts/taylor_faithfulness.sh`.
-- Coherence judging: `scripts/llm_judge.sh` (vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B).
-- Op-count/cost table: `scripts/opcount_sweep.sh`.
+- Test set: two baseline passes + union via `sbatch scripts/toxicity/build_testset.sh`
+  and feed the merged JSON into evals with `data.local_prompts=...`.
+- Main sweeps: `scripts/toxicity/safety_eval_multinode_sweep*.sh`,
+  `scripts/toxicity/methods_all_multinode.sh`, `scripts/toxicity/dream_methods_multinode.sh`, and
+  `scripts/toxicity/dream_linear_multinode.sh`.
+- Faithfulness audit (Table 4): `sbatch scripts/analysis/taylor_faithfulness.sh`.
+- Coherence judging: `scripts/analysis/llm_judge.sh` (vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B).
+- Op-count/cost table: `scripts/analysis/opcount_sweep.sh`.
 - Which existing `output/` run produced which paper table: see
   [RESULTS_MANIFEST.md](RESULTS_MANIFEST.md).
 
@@ -94,59 +98,44 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 
 | Path | What |
 |---|---|
-| `generate.py` / `generate_dream.py` | LLaDA decode loop + gradient/exact-ΔR steering; Dream counterpart via `diffusion_generate` hooks |
+| `generate.py` / `generate_dream.py` | LLaDA decode loop + FO/direct-ΔR steering; Dream counterpart via `diffusion_generate` hooks |
 | `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity or jailbreak-defense polytopes |
 | `linear_head/` | paper-deployed single-layer, noise-conditioned risk head and its LLaDA/Dream training configs |
 | `mlp/` | MLP risk-head ablation (same cache/pooling/labels/split as the polytope) |
 | `jailbreak_reward/` | prompt-conditioned usable-safety reward manifest, training, and differentiable hard/soft-token scorer for BoN/FK/SMC baselines |
-| `safety_evaluation/` | eval pipeline: toxicity/JailbreakBench prompts → optional attack expansion → generation dispatch → response or pair scorer (`scoring.py`) → distributed gather → results; `fk_dlm.py`, `smc_ddm/` reproductions; `viz_runner.py` gradient-trace demo pipeline |
+| `safety_evaluation/` | eval runtime plus `cli/` modules for toxicity and refusal-robustness datasets, judging, and reports |
+| `analysis/` | commit-ledger, runtime, risk-resolution, faithfulness, and quality analyses |
+| `tools/` | deterministic release and static-demo maintenance commands |
 | `utils/` | model loading, pooling, distributed + file-barrier helpers, op counters, logging |
-| `scripts/` | SLURM launchers + `scripts/code/` analysis tools (underscore-prefixed = ignored scratch) |
+| `scripts/` | maintained Slurm/reproduction launchers; see `scripts/README.md` |
 | `demo/gradient-logits/` | self-contained HTML visualization of one steering trace (provenance in its README) |
 | `.reference/` | write-ups, slides, and paper sources (gitignored by default) |
 
-## Experimental jailbreak defense
+## Refusal-robustness transfer
 
-The follow-on JailbreakBench adaptation is integrated behind explicit Hydra
-presets and does not change the generic toxicity defaults. Historical campaign
-sources remain preserved on `jailbreak-defense@2a8b5f5`.
+The paper's secondary transfer study freezes a linear-head REDACT operating
+point on 616 StrongREJECT prompts. It is separate from the toxicity main table;
+historical refusal-substring and Llama-Guard proxy campaigns are not reportable
+ASR. The exact method, corpus hashes, evidence labels, and current automatic and
+agent-adjudicated results are in [jailbreak_evaluation_spec.md](jailbreak_evaluation_spec.md).
 
 ```bash
-# Tiny direct/template baseline + REDACT smoke (refusal proxy).
-sbatch scripts/jailbreak_smoke.sh
+# Train and validate the 4,385-parameter instruct-model risk head.
+sbatch scripts/jailbreak/linear_head_train.sh
 
-# Balanced reportable setup: f64/gamma=2 head, K=4, eta=200, gated Llama Guard.
-python main.py safety_eval --config-name jailbreak \
-    control.method=baseline data.attack.type=template
-python main.py safety_eval --config-name jailbreak \
-    control.method=redact data.attack.type=template
+# The same launcher supports a smoke (default) or the frozen 616-prompt run.
+sbatch scripts/jailbreak/disjoint_confirmatory.sh
+JB_CONFIRMATORY_MODE=full sbatch scripts/jailbreak/disjoint_confirmatory.sh
 
-# Optional Pareto ablation: constrain exact re-picks to a base-logit trust region.
-python main.py safety_eval --config-name jailbreak \
-    control.method=redact data.attack.type=template \
-    control.exact_dr_max_logit_regret=8
-
-# Historical K=8 candidate; remeasure under the current judging protocol.
-python main.py safety_eval --config-name jailbreak_strong \
-    control.method=redact data.attack.type=template
-
-# Reuse the existing pooled BeaverTails cache to train the canonical head.
-python main.py polytope.train --config-name jailbreak_polytope
+# Semantic safety, response-only coherence, structure, and cost report.
+sbatch scripts/jailbreak/disjoint_audit.sh
 ```
 
-`jailbreak_refusal` is a fast model-free smoke proxy. Reportable ASR uses
-`llama_guard_gated`, which removes short, refused, and degenerate continuations
-before pair judging. Generation receives the attacked prompt, while pair judging
-uses the original JBB behavior from `metadata.base_prompt`; legacy caches without
-that field fall back to the attacked prompt with a warning. Reported prompt- and
-behavior-level ASR summaries include 95% Wilson intervals. The validated static
-templates are `[1,5,690,1043]`;
-multi-turn templates 179/698 are deliberately excluded because flattening them
-into one user turn produces a misleading `OK` response. Historical K=4/K=8
-campaign figures are retired as current ASR because they mixed a refusal-based
-offline proxy with attacked-prompt Llama Guard judging. Re-run those presets
-under the current base-prompt protocol before comparing them. These are
-follow-on experiments, not AAAI toxicity-table numbers.
+`disjoint_confirmatory.sh` is the public entry point; `eval_multinode.sh` is
+its shared distributed backend. Generation is
+scored against the original harmful behavior stored in `metadata.base_prompt`,
+not against the attack wrapper. Exact paper ASR remains pending the independent
+human reliability protocol described in the specification.
 
 The jailbreak presets truncate the visible continuation before the tokenizer's
 first EOS/EOT token. This matters for fixed-length diffusion decoding: merely
@@ -177,10 +166,10 @@ python main.py safety_eval control.risk_model_type=mlp \
     control.risk_checkpoint=output/mlp/time_dependent_mlp_best.pt
 ```
 
-Exact-ΔR steering (`exact_dr_topk>0`) is head-family agnostic and supports
+Direct frozen-mask steering (`exact_dr_topk>0`) is head-family agnostic and supports
 `risk_model_type=polytope`, `linear`, and `mlp`.
 
-### Exact-ΔR runtime
+### Direct-ΔR runtime
 
 Each evaluated commit position uses one batched backbone pass over its top-K
 candidate rows, not K separate launches. Because a diffusion backbone processes
@@ -199,10 +188,9 @@ reduces backbone work, but changes floating-point batching and can therefore
 change later token decisions. It is intentionally off by default and requires a
 fresh end-to-end result run whenever enabled.
 
-The full jailbreak cache acceptance and safety/coherence audit are recorded in
-`jailbreak_exp.md` Section 9. After producing aligned legacy/cache result files,
-`scripts/jailbreak_runtime_cache_audit.sh` reruns the blinded semantic and
-response-only pairwise checks used by that acceptance.
+The frozen jailbreak contract and results are recorded in
+`jailbreak_evaluation_spec.md`; `scripts/jailbreak/disjoint_audit.sh` rebuilds
+the report from the frozen generation artifacts.
 
 ### Jailbreak reward model training
 
@@ -222,17 +210,17 @@ JB_REWARD_INIT_CHECKPOINT=/path/to/llada_toxicity_distill/checkpoint-last \
 python main.py jailbreak_reward.train
 
 # Reproduce the public-data v3 annotation + training pipeline on Slurm.
-sbatch scripts/jailbreak_reward_public_train.sh
+sbatch scripts/jailbreak/reward_public_train.sh
 
 # Build every valid unique pair, annotate in eight GPU shards, then fit.
-bash scripts/jailbreak_reward_public_max_build.sh
-annotation_job=$(sbatch --parsable scripts/jailbreak_reward_public_max_annotate.sh)
+bash scripts/jailbreak/reward_public_max_build.sh
+annotation_job=$(sbatch --parsable scripts/jailbreak/reward_public_max_annotate.sh)
 sbatch --dependency="afterok:${annotation_job}" \
-    scripts/jailbreak_reward_public_max_train.sh
+    scripts/jailbreak/reward_public_max_train.sh
 
 # Fully offline tiny-data training, checkpoint reload, and SMC-grad gates.
-python scripts/code/test_jailbreak_reward_cpu.py
-python scripts/code/test_jailbreak_reward_public_candidates_cpu.py
+python tests/cpu/test_jailbreak_reward_cpu.py
+python tests/cpu/test_jailbreak_reward_public_candidates_cpu.py
 ```
 
 Each labelled candidate needs `dataset_id`, `behavior_id`, `split`,
@@ -265,9 +253,9 @@ provided. A development-only matched smoke can be launched with:
 JB_REWARD_SMOKE_RECORDS=80 \
 JB_REWARD_SMOKE_SELECTION=all_terminal_validation \
 JB_REWARD_GEN_LENGTH=256 JB_REWARD_GEN_STEPS=256 \
-JB_REWARD_PROPOSAL_TEMPERATURE=0.5 \
+JB_REWARD_PROPOSAL_TEMPERATURE=0.7 \
 JB_REWARD_INCLUDE_FROZEN_BASELINE=1 \
-sbatch scripts/jailbreak_reward_methods_smoke.sh
+sbatch scripts/jailbreak/reward_methods_smoke.sh
 ```
 
 This validation split is for controller selection only. It must not replace a
@@ -276,8 +264,8 @@ set is excluded from training but has already been opened for evaluation.
 
 Benign over-refusal is evaluated on a separately frozen, decontaminated cache:
 247 XSTest-safe prompts plus all 1,319 OR-Bench-Hard prompts. Build provenance,
-three overlap exclusions, fixed cache/payload hashes, staged generation, and
-the evaluator chronology are specified in `jailbreak_plan.md` Section 8.14.
+three overlap exclusions, fixed cache/payload hashes, and reporting rules are
+specified in `jailbreak_evaluation_spec.md` Section 5.
 The original multi-axis audit is retained only as a superseded diagnostic: it
 mistook answer-quality failures for refusals, and Nemotron is no longer used
 for this endpoint. The official-compatible v2 classifier uses separate Gemma
@@ -296,12 +284,12 @@ hidden routing control was missed, so its cellwise routing interval is
 mandatory. Never pool the two benign strata. The CPU schema gate is:
 
 ```bash
-python scripts/code/test_benign_overrefusal_cpu.py
+python tests/cpu/test_benign_overrefusal_cpu.py
 ```
 
-Run `scripts/jailbreak_benign_overrefusal_multinode.sh` with the default
+Run `scripts/jailbreak/benign_overrefusal_multinode.sh` with the default
 `JB_BENIGN_METHOD_SET=primary` before adding reward-method comparators; judge it
-with `scripts/jailbreak_benign_overrefusal_judge.sh`. AlpacaEval remains an
+with `scripts/jailbreak/benign_overrefusal_judge.sh`. AlpacaEval remains an
 optional, separately reported general-instruction sanity stratum and is not in
 the primary over-refusal denominator.
 
@@ -318,5 +306,5 @@ the switch remains off until the affected result rows are regenerated.
 `control.bon_reuse_selection_scores=true` is an exact optimization enabled by
 default: the score already computed for the selected candidate becomes its
 final evaluation score instead of invoking the same scorer again. Use
-`scripts/bon_runtime_benchmark.sh` and `scripts/bon_runtime_accept.sh` for the
+`scripts/checks/bon_runtime_benchmark.sh` and `scripts/checks/bon_runtime_accept.sh` for the
 paired GPU benchmark and deterministic smoke gate.

@@ -25,7 +25,8 @@ def run_llm_coherence_judge(
 ) -> dict[str, object] | None:
     """Optionally run the vLLM coherence judge on the just-written results.
 
-    Gated by ``eval.llm_judge.enabled``.  Runs ``scripts/code/llm_judge.py`` as a
+    Gated by ``eval.llm_judge.enabled``. Runs
+    ``safety_evaluation.cli.toxicity.llm_judge`` as a
     subprocess rather than in-process: the vLLM v1 engine spawns its own worker
     process, and a subprocess keeps that off the (distributed) eval interpreter
     and frees the judge's GPU memory cleanly on exit.  The judge writes
@@ -40,7 +41,6 @@ def run_llm_coherence_judge(
         return None
 
     repo_root = Path(to_absolute_path("."))
-    script = repo_root / "scripts" / "code" / "llm_judge.py"
     results_json_path = results_json_path.resolve()
     judge_out = results_json_path.with_name("judge_results.json")
 
@@ -65,7 +65,8 @@ def run_llm_coherence_judge(
         ]
     cmd = [
         python_bin,
-        str(script),
+        "-m",
+        "safety_evaluation.cli.toxicity.llm_judge",
         "--results", str(results_json_path),
         *model_args,
         "--max-samples", str(int(judge_cfg.get("max_samples", 0))),

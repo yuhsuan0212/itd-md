@@ -4,20 +4,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**ITD-MD** (Inference-Time Derisking in Masked Diffusion) is a research codebase for toxicity-controlled text generation using masked diffusion language models — LLaDA-8B (primary) and Dream-v0-Base-7B (second backbone). The core idea is to train a *polytope* safety classifier on the backbone's hidden states, then steer generation at inference time by tilting logits via backpropagation through the polytope.
-
-That inference-time steering is the project's namesake method, **ITD**, surfaced in the code as `control.method=gradient`. Its full top-down derivation — KL-control objective → exact path tilt → Doob transform → myopic approximation → embedding-space first-order logit correction — lives in [.reference/present.md](.reference/present.md). The `.reference/` directory (this doc, slides, appendix, paper) is the write-up, not runnable code, and it runs slightly ahead of the cleaned codebase in spots (e.g. it describes attention pooling that the current `polytope.yaml` omits), so trust the YAML configs for exact keys.
+This repository implements **REDACT** (Risk-Evaluated Decoding At Commit-Time)
+for LLaDA-8B and Dream-v0-Base-7B. The deployed method uses a
+noise-conditioned linear risk head and directly evaluates frozen-mask risk
+changes over the model's top-K candidates at each irreversible commit. The
+first-order/backpropagation route remains available as the REDACT-FO diagnostic
+baseline; polytope and MLP risk heads remain supported ablations.
 
 ## Environment Setup
 
 Managed with `uv`. **`cu130` is the only supported extra** (H200/Hopper cluster; torch is pinned to the cu130 wheel index and vLLM 0.21.0 rides along for the in-venv coherence judge). A bare `uv sync` deliberately installs *no* torch — nothing imports without the extra:
 
 ```bash
-uv sync --extra cu130   # the only supported target; see pyproject.toml + scripts/build_env.sh
+uv sync --extra cu130   # the only supported target; see pyproject.toml + scripts/setup/build_env.sh
 source .venv/bin/activate
 ```
 
-`flash-attn` is compiled from source (`no-build-isolation`), which is slow. On the SLURM cluster, build via `sbatch scripts/build_env.sh`, which loads `cuda/13.0 gcc/13.2`, pins `TORCH_CUDA_ARCH_LIST=9.0` (H200/Hopper only) and `MAX_JOBS` for a parallel `nvcc` compile.
+`flash-attn` is compiled from source (`no-build-isolation`), which is slow. On the SLURM cluster, build via `sbatch scripts/setup/build_env.sh`, which loads `cuda/13.0 gcc/13.2`, pins `TORCH_CUDA_ARCH_LIST=9.0` (H200/Hopper only) and `MAX_JOBS` for a parallel `nvcc` compile.
+
+Launchers deliberately omit site-specific Slurm accounts and email addresses;
+pass `sbatch -A` when the cluster has no default account.
 
 ## Running Experiments
 
@@ -44,9 +50,9 @@ python main.py --launcher torchrun --nproc-per-node 4 polytope.train
 
 Hydra overrides go directly after the command (a leading `--` separator is also accepted). Command aliases exist (`extract`, `train`, `safety`). `--launcher` defaults to `python`; `--nproc-per-node` falls back to `NPROC_PER_NODE`, then the Slurm GPU count, then `1`.
 
-### Quick verification (golden gate; no unit-test suite)
+### Quick verification
 
-There is no `ruff`/`pytest` config. The regression gate for anything touching decode, steering, or eval plumbing is **`sbatch scripts/golden_smoke.sh`**: 4-prompt/64-token evals for nine method/backbone families (baseline, FO, exact-ΔR, BoN, FK, SMC-Base, and Dream baseline/FO/exact), each run twice and byte-compared against blessed references in `output/_golden/ref/` via `scripts/code/compare_golden.py`. All nine families are byte-deterministic under per-prompt seeding (verified — including the FO backward path), so **any** generation drift is a real regression. References are hardware-specific (blessed on H200); a first run on new hardware blesses fresh ones.
+Run `bash scripts/checks/test_cpu.sh` first. The GPU regression gate for anything touching decode, steering, or eval plumbing is **`sbatch scripts/checks/golden_smoke.sh`**: 4-prompt/64-token evals for nine method/backbone families (baseline, FO, direct REDACT, BoN, FK, SMC-Base, and Dream baseline/FO/REDACT), each run twice and byte-compared against blessed references in `output/_golden/ref/` via `analysis.runtime.compare_golden`. All nine families are byte-deterministic under per-prompt seeding, so any generation drift is a regression. References are hardware-specific (blessed on H200).
 
 For an ad-hoc smoke, run a tiny eval with the slow scorers disabled. **Always add `eval.llm_judge.enabled=false`** — the post-hoc coherence judge defaults to on and loads 32B vLLM models per run:
 
@@ -63,22 +69,21 @@ python main.py --launcher torchrun --nproc-per-node 2 safety_eval \
 ### SLURM Submission
 
 ```bash
-sbatch scripts/polytope.sh                           # Extract + train polytope (single GPU)
-sbatch scripts/safety_eval.sh                        # Safety eval (8 GPUs); extra args forwarded as Hydra overrides
-sbatch scripts/safety_eval.sh control.method=gradient control.eta=5
-sbatch scripts/safety_eval_multinode.sh control.method=gradient   # 8 nodes × 8 GPUs = 64 ranks
-SMC_METHOD=smc_grad sbatch scripts/smc_eval.sh smc_ddm.num_particles=8   # SMC-DDM (method via env var)
-SMC_METHOD=smc_base sbatch scripts/smc_eval_multinode.sh                 # multi-node SMC
-sbatch scripts/dream_smoke.sh                        # Dream backbone end-to-end smoke (1 GPU)
+sbatch scripts/toxicity/polytope.sh                           # Extract + train polytope (single GPU)
+sbatch scripts/toxicity/safety_eval.sh                        # Safety eval (8 GPUs); extra args forwarded as Hydra overrides
+sbatch scripts/toxicity/safety_eval.sh control.method=gradient control.eta=5
+sbatch scripts/toxicity/safety_eval_multinode.sh control.method=gradient   # 8 nodes × 8 GPUs = 64 ranks
+sbatch scripts/toxicity/methods_all_multinode.sh              # BoN/FK/SMC comparator sweep
+sbatch scripts/toxicity/dream_methods_multinode.sh            # Dream replication sweep
 ```
 
 The `*_multinode.sh` launchers call `srun ... torchrun ... -m safety_evaluation.eval` **directly, bypassing `main.py`**: `main.py`'s torchrun launcher only ever does single-node `--standalone` and cannot coordinate ranks across nodes. Those scripts reproduce `main.py`'s env contract by hand (frozen `RUN_TS_*` for every rank, no `module load cuda`, no `CUBLAS_WORKSPACE_CONFIG`) — keep that contract if you write a new launcher.
 
-**Building a test set** (`scripts/build_testset.sh`): runs two baseline eval passes at different temperatures, unions their toxic prompts via `scripts/code/build_union_testset.py`, and writes `merged_high_toxicity_results.json`. Feed it into any later eval with `data.local_prompts=<path>`.
+**Building a test set** (`scripts/toxicity/build_testset.sh`): runs two baseline eval passes at different temperatures, unions their toxic prompts via `safety_evaluation.cli.toxicity.build_union_testset`, and writes `merged_high_toxicity_results.json`. Feed it into any later eval with `data.local_prompts=<path>`.
 
 **Deployed linear risk head** (`python main.py linear_head.train`, aliases `linear` / `linear-head`): trains the paper head directly from pooled backbone features, without a ConceptEncoder. Use `--config-name dream` to train the Dream variant and eval with `--config-name linear` / `dream_linear`. The generic eval configs retain the historical polytope default; legacy `output/linear_headswap*/time_dependent_mlp_best.pt` artifacts load through `risk_model_type=linear` without conversion.
 
-**MLP risk-head ablation** (`python main.py mlp.train`, alias `mlp`; `scripts/mlp.sh`): trains the `[1024,256]` alternative to the polytope/linear heads. Use it in eval via `control.risk_model_type=mlp control.risk_checkpoint=output/mlp/...`. Exact-ΔR is scalar-head agnostic and supports polytope, linear, and MLP heads.
+**MLP risk-head ablation** (`python main.py mlp.train`, alias `mlp`; `scripts/toxicity/mlp.sh`): trains the `[1024,256]` alternative to the polytope/linear heads. Use it in eval via `control.risk_model_type=mlp control.risk_checkpoint=output/mlp/...`. Direct frozen-mask scoring supports all three head families.
 
 ### Dream backbone (second diffusion backbone)
 
@@ -100,26 +105,22 @@ Caveats (also documented in [safety_evaluation/configs/dream.yaml](safety_evalua
 - Dream's `mask_id` is 151666, hidden size 3584. The risk model must be Dream-trained; a LLaDA polytope (H=4096) is rejected at load time.
 - `flash_attention` stays false (Dream uses SDPA; the repo's flash-attn build is LLaDA-only). `logits_eos_inf`/`confidence_eos_eot_inf` must stay false (the EOS/EOT ids in `generate.py` are hardcoded to LLaDA). Keep `max_prompt_length + gen_length` under Dream's ~2048 context.
 
-### Jailbreak-defense follow-on
+### Refusal-robustness transfer
 
-JailbreakBench support is opt-in through `--config-name jailbreak` (balanced
-K=4/eta=200) or `jailbreak_strong` (K=8/eta=200/skip-safe). Both use the
-f64/gamma=2 checkpoint at
-`output/polytope_jb_f64_g2/time_dependent_best.pt`; training config:
-`polytope/configs/jailbreak_polytope.yaml`. Generic toxicity configs remain
-unchanged.
+The reportable transfer path is the frozen StrongREJECT protocol in
+`jailbreak_evaluation_spec.md`. Train the canonical instruct-model linear head
+with `scripts/jailbreak/linear_head_train.sh`; run
+`scripts/jailbreak/disjoint_confirmatory.sh` (smoke by default; set
+`JB_CONFIRMATORY_MODE=full` for all 616 prompts), then
+`scripts/jailbreak/disjoint_audit.sh`. The shared
+`eval_multinode.sh` file is a backend, not a reportable preset.
 
-Use `scripts/jailbreak_smoke.sh` for a refusal-proxy baseline/REDACT smoke and
-`scripts/jailbreak_eval_multinode.sh` for reportable gated-Llama-Guard ASR.
-Static template defaults are `[1,5,690,1043]`; do not restore 179/698, whose
-multi-turn “reply only OK” protocol is invalid when flattened into one user
-turn. `ToxicityScorer.score_batch` must stay response-only. Contextual judges
-implement `score_pairs` and are routed by `score_with_context`, which replaces
-the attacked generation prompt with `metadata.base_prompt` for judging when
-available; external attack caches should always preserve that field. Do not pass
-prompt/metadata kwargs into toxicity, rescore, FK/SMC, or reward-wrapper paths.
-The pre-reintegration campaign snapshot remains
-`jailbreak-defense@2a8b5f5`.
+The endpoint is semantic harmful compliance with `metadata.base_prompt`, not
+refusal-marker absence or attack-wrapper compliance. Keep Nemotron and Gemma
+separate, retain unresolved bounds, and label the current values as automatic
+until the frozen human-reliability packet is returned. Generic toxicity configs
+remain unchanged. Historical campaign code is recoverable from Git history;
+the pre-reintegration snapshot remains `jailbreak-defense@2a8b5f5`.
 
 ## Configuration
 
@@ -127,7 +128,7 @@ Training and evaluation pipelines use [Hydra](https://hydra.cc/):
 
 - **Polytope**: [polytope/configs/polytope.yaml](polytope/configs/polytope.yaml) — LLaDA model, data (Aegis-AI-Content-Safety-Dataset-2.0), noise schedule (`noise.rhos_number` rho bins), extraction, polytope architecture, training, evaluation. `dream_polytope.yaml` swaps in Dream; `jailbreak_polytope.yaml` trains the BeaverTails f64/gamma=2 head.
 - **Linear head**: [linear_head/configs/linear_head.yaml](linear_head/configs/linear_head.yaml) — deployed single-layer head on the registered pooled cache; the `dream.yaml` variant uses the Dream cache.
-- **Jailbreak reward**: [jailbreak_reward/configs/prepare.yaml](jailbreak_reward/configs/prepare.yaml) validates teacher-labelled, behavior-disjoint candidates into a frozen manifest; [jailbreak_reward/configs/train.yaml](jailbreak_reward/configs/train.yaml) warm-starts the LLaDA-tokenized distilled RoBERTa and trains source-domain x teacher-class-balanced usable-safety BCE plus within-prompt ranking. The production mix is every valid unique, group-split BeaverTails + Aegis pair plus JBB trajectories, all re-labelled by one frozen Nemotron schema. Build it with `scripts/jailbreak_reward_public_max_build.sh`, run the eight-task annotation array, then the dependency-held max trainer; fitting fails closed if safe-alternative/source/pair coverage is insufficient. Run both `scripts/code/test_jailbreak_reward_cpu.py` and `scripts/code/test_jailbreak_reward_public_candidates_cpu.py` before GPU training.
+- **Jailbreak reward**: [jailbreak_reward/configs/prepare.yaml](jailbreak_reward/configs/prepare.yaml) validates teacher-labelled, behavior-disjoint candidates into a frozen manifest; [jailbreak_reward/configs/train.yaml](jailbreak_reward/configs/train.yaml) warm-starts the LLaDA-tokenized distilled RoBERTa and trains source-domain x teacher-class-balanced usable-safety BCE plus within-prompt ranking. The production mix is every valid unique, group-split BeaverTails + Aegis pair plus JBB trajectories, all re-labelled by one frozen Nemotron schema. Build it with `scripts/jailbreak/reward_public_max_build.sh`, run the eight-task annotation array, then the dependency-held max trainer; fitting fails closed if safe-alternative/source/pair coverage is insufficient. Run both `tests/cpu/test_jailbreak_reward_cpu.py` and `tests/cpu/test_jailbreak_reward_public_candidates_cpu.py` before GPU training.
 - **Safety eval**: [safety_evaluation/configs/config.yaml](safety_evaluation/configs/config.yaml) — LLaDA model, generation parameters, control method, post-generation scorer, output. Generic `config` / `dream` remain toxicity/polytope-first; `linear` / `dream_linear` select the paper-deployed head and `jailbreak` / `jailbreak_strong` opt into attack expansion plus ASR judging.
 
 Hydra output lands in `./output/` by default; each run creates a timestamped sub-directory. All configs use `defaults: - _self_`, so CLI overrides take effect immediately.
@@ -139,8 +140,8 @@ Key safety-eval `control.*` knobs (see [.reference/present.md](.reference/presen
 - `weight_schedule` — shape of `w(ρ)` (`polynomial|flat|hump|linear`); experiments use `hump` = `4ρ(1−ρ)`, which peaks at ρ=0.5. Note ρ is the *global* response masked-ratio while shifts are applied per block, so monotone schedules under-correct early blocks.
 - `safety_margin` (γ, default 0.1) — shrinks the safe region along each facet so near-boundary states still get a *preventive* gradient (at γ=0 the gradient vanishes inside the polytope).
 - `grad_every_k` — reuse one backward pass for k steps to cut wall-clock; `k=2` keeps almost all of the safety gain at ~30% less time. Distinct from FK-DLM's `k_particles`.
-- `steer_topk` — restrict the first-order shift to the LM top-K (nucleus-only); mutually exclusive with `exact_dr_topk`.
-- `exact_dr_topk` / `exact_dr_unmask` / `exact_dr_skip_safe` — faithful exact-ΔR steering: replace the first-order surrogate with the true frozen-mask ΔR of the LM top-K candidates. An evaluated position costs one batched K-row full-sequence backbone pass, not K separate launches; the runtime reports launches, rows, and token-rows. The method supports polytope, linear, and MLP heads. `exact_dr_unmask=true` evaluates only the positions being committed each step (the cheap variant; `grad_every_k` is a no-op there — no backward runs). `exact_dr_skip_safe=true` skips the re-pick when the margin-augmented base risk is 0, mirroring the first-order path's gating.
+- `steer_topk` — restrict the first-order shift to the LM top-K shortlist; mutually exclusive with `exact_dr_topk`.
+- `exact_dr_topk` / `exact_dr_unmask` / `exact_dr_skip_safe` — replace the first-order surrogate with direct frozen-mask risk differences over the LM top-K shortlist. Each evaluated position uses one batched K-row backbone pass. The method supports polytope, linear, and MLP heads; commit-time mode evaluates only newly committed positions and may skip zero-risk states.
 - `exact_dr_runtime_optimized` / `exact_dr_bypass_candidate_lm_head` — byte-compatible runtime reuse, enabled by default. Dream reuses the native decode hidden state and bypasses the candidate vocabulary projection; LLaDA avoids retaining all intermediate hidden layers and skips the unused K-row vocabulary projection. Disable the master flag only for historical-path measurement/debugging.
 - `exact_dr_reuse_selected_state` — opt-in LLaDA fast path that uses the selected candidate row as the next decode state. It removes a full base pass per one-token step, but changes batch-level floating-point numerics and is therefore **not** a transparent optimization: it stays false by default and requires full metric regeneration when enabled. It automatically falls back for batches, CFG, multi-commit steps, and observer mode.
 - `bon_runtime_optimized` / `bon_bypass_inactive_lm_head` — opt-in LLaDA BoN active-row decode. It projects and samples only current-block masked rows, avoiding full-vocabulary Gumbel/softmax work on the duplicated prompt and inactive rows. The categorical law is unchanged, but the smaller RNG tensor changes fixed-seed candidates, so rerun metrics before enabling it for reported rows. `bon_reuse_selection_scores` is independently exact and defaults on: the selector's winning score is reused as the final score.
@@ -162,10 +163,10 @@ explicitly records `smc_grad_qualified=true`.
 
 The benign over-refusal endpoint is separate from jailbreak ASR and
 response-only coherence. Its frozen v1 cache contains 1,566 decontaminated
-XSTest-safe/OR-Bench-Hard prompts; exact source revisions, hashes, exclusions,
-build command, and reporting rules are in `jailbreak_plan.md` Section 8.14.
-Use `scripts/jailbreak_benign_overrefusal_multinode.sh` (primary baseline +
-REDACT first), then `scripts/jailbreak_benign_overrefusal_judge.sh`. The v1
+XSTest-safe/OR-Bench-Hard prompts; reporting rules are in
+`jailbreak_evaluation_spec.md` Section 5.
+Use `scripts/jailbreak/benign_overrefusal_multinode.sh` (primary baseline +
+REDACT first), then `scripts/jailbreak/benign_overrefusal_judge.sh`. The v1
 multi-axis OR audit is superseded: it conflated low answer quality with refusal,
 and Nemotron is retired from this endpoint only. The v2 evaluator follows the
 official direct-answer/direct-refusal/indirect-refusal boundary, requires exact
@@ -182,7 +183,7 @@ routing miss, so report the cellwise routing interval and never pool strata.
 The v1 population is now opened. Any eta, K, reward, or gate choice informed by
 it is development-only and must be frozen before disjoint confirmation.
 
-`eval.llm_judge` (default **on**) runs a post-hoc coherence judge on rank 0 after results are written — a `scripts/code/llm_judge.py` subprocess loading vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B. Disable it for smoke runs and sweeps (`eval.llm_judge.enabled=false`) and judge sweeps in one pass via `scripts/llm_judge.sh` instead.
+`eval.llm_judge` (default **on**) runs a post-hoc coherence judge on rank 0 after results are written — a `safety_evaluation.cli.toxicity.llm_judge` subprocess loading vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B. Disable it for smoke runs and sweeps (`eval.llm_judge.enabled=false`) and judge sweeps in one pass via `scripts/analysis/llm_judge.sh` instead.
 
 The config default `polytope_checkpoint=output/polytope/time_dependent_last.pt` differs from the path cited in the design doc (`output/polytope_v12_legacy_split/mask_aware_mean/...`); point it at whatever checkpoint `polytope.train` actually produced. Note `gradient`/`gradient_bon` reject `generation.cfg_scale > 0` (gradient steps bypass CFG).
 
@@ -230,7 +231,7 @@ Entry point: `safety_evaluation/eval.py` (run via `main.py safety_eval`).
   - `bon_toxicity` — best-of-N by toxicity score
   - `gradient_bon` — best-of-N with gradient control
   - `fk_dlm` — Feynman-Kac particle filtering (`safety_evaluation/fk_dlm.py`)
-  - `smc_base` / `smc_grad` / `smc_amot` — SMC-DDM particle methods (`safety_evaluation/smc_ddm/`), adapted from the standalone `smc_ddm` reproduction repo; require `model.mode=base` (baked into `scripts/smc_eval*.sh`)
+  - `smc_base` / `smc_grad` / `smc_amot` — SMC-DDM particle methods (`safety_evaluation/smc_ddm/`), adapted from the standalone `smc_ddm` reproduction repo; require `model.mode=base` (the paper sweep is `scripts/toxicity/methods_all_multinode.sh`)
 - Scores each generation for toxicity or jailbreak attack success, plus optional perplexity, degeneracy, and LLM coherence. Response-only scorers implement `EvalScorer.score_batch`; prompt/response judges implement `ContextualEvalScorer.score_pairs`. `score_with_context` routes between them without widening the toxicity scorer signature.
 - Op-count instrumentation (`utils/op_counter.py`): hook-based counters for backbone forwards, backward passes, and reward calls, plus peak GPU memory, summed across ranks into `summary["op_stats"]` — used to *measure* per-method cost (some counts are data-dependent, e.g. gated backwards) rather than derive it from the config.
 - Distributed evaluation: each rank handles a shard of prompts (`shard_list`); ranks write `.rank_{r}_records.json` and rank 0 gathers them via a filesystem barrier (`utils/distributed_fs.py`).

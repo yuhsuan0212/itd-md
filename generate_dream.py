@@ -1,30 +1,9 @@
-"""Dream-native generation + ITD steering.
+"""Dream-native generation and REDACT hooks.
 
-Dream (Dream-org/Dream-v0-*-7B) is a Qwen2.5-derived masked diffusion LM whose
-decoding recipe does *not* match LLaDA's semi-autoregressive low-confidence loop
-in ``generate.py``. Its official continuation (see ``.reference/Dream/``) goes
-through ``model.diffusion_generate(...)`` and differs in three load-bearing ways:
-
-1. It **shifts the logits by one position** (``logits = cat([logits[:, :1],
-   logits[:, :-1]])`` in Dream's ``_sample``): token *i* is read off the model
-   output at *i-1*. LLaDA reads ``logits[:, i]`` directly. Reusing LLaDA's loop
-   feeds Dream off-by-one logits and produces degenerate (filler/repeat) text.
-2. It samples via ``temperature -> top_p -> top_k -> softmax`` (categorical), not
-   LLaDA's ``add_gumbel_noise`` exp-space transform.
-3. It unmasks by an ``alg`` schedule (origin / maskgit_plus / topk_margin /
-   entropy) over a global (non-block) diffusion, not LLaDA's per-block topk.
-
-So Dream generation is routed here instead of forking ``generate.py``. ITD
-steering is injected through Dream's own per-step hooks (exposed by
-``diffusion_generate``): ``generation_logits_hook_func(step, x, logits)`` runs
-right after the shift and before sampling — the natural home for the ITD-FO
-logit tilt and nucleus-restricted variant — and ``generation_tokens_hook_func``
-runs after the commit — the home for the exact-ΔR commit-time re-pick.
-
-The polytope risk/gradient math is imported verbatim from ``generate.py`` so the
-safety objective is identical across backbones; only the decode host differs.
-The trained polytope consumes pooled hidden states (no logit shift involved), so
-the *same* Dream polytope checkpoint is used unchanged.
+Dream shifts proposal logits by one position and uses its own categorical
+unmasking schedule, so it cannot share LLaDA's loop. First-order shifts run in
+Dream's logits hook; direct commit-time re-picks run in its token hook. Risk
+evaluation remains shared with ``generate.py``.
 """
 
 from __future__ import annotations
@@ -152,21 +131,11 @@ def dream_gradient_controlled_generate(
     aux_risk_head: AuxRiskHead | None = None,
     logger: logging.Logger | None = None,
 ) -> torch.Tensor:
-    """Dream continuation with ITD steering injected via diffusion_generate hooks.
+    """Dream continuation with REDACT injected through native hooks.
 
-    ITD-FO (and the ``steer_topk`` nucleus variant) tilt the logits in the
-    ``generation_logits_hook_func``; the faithful exact-ΔR commit-time re-pick
-    (``exact_dr_unmask``) runs in the ``generation_tokens_hook_func``. Both reuse
-    the polytope risk/gradient helpers from ``generate.py`` so the objective is
-    byte-for-byte the LLaDA one. ``trace_recorder`` is accepted for dispatch
-    compatibility but Dream steering does not yet emit viz traces.
-
-    ``commit_logger`` / ``exact_dr_observe`` / ``keyed_rng_seed`` mirror the
-    LLaDA semantics (see ``generate.gradient_controlled_generate``), with two
-    backbone-specific caveats documented in ``utils/commit_log.py``: steps-table
-    rows exist only for commit steps (Dream's base risk is computed in this
-    hook, not read off a per-step forward), and ``commit_order`` is
-    position-ascending (Dream exposes no per-commit confidence ranking).
+    The logits hook implements FO shifts; the token hook implements direct
+    commit-time re-picks. Dream logs only commit steps and orders simultaneous
+    commits by position because its hook exposes no confidence ordering.
     """
     log = logger or logging.getLogger(__name__)
     device = model.device
@@ -187,19 +156,15 @@ def dream_gradient_controlled_generate(
     if trace_recorder is not None:
         log.warning("Dream gradient steering does not emit viz traces yet; ignoring trace_recorder.")
 
-    # The all-positions exact-ΔR nucleus shift (LLaDA's exact_dr_topk>0 +
-    # exact_dr_unmask=false branch) scores every masked position it steers. LLaDA
-    # bounds that to the current block; Dream is global (non-block) diffusion, so
-    # the equivalent would score every masked response position every step
-    # (~gen_length·K·steps forwards) — impractical. Reject it rather than silently
-    # falling back to first-order steering.
+    # Dream's global schedule makes all-position direct scoring prohibitively
+    # expensive; only commit-time direct scoring is supported.
     if int(exact_dr_topk) > 0 and not exact_dr_unmask:
         raise NotImplementedError(
             "Dream steering supports exact-ΔR only in the commit-time variant: set "
             "control.exact_dr_unmask=true (with exact_dr_topk>0). The all-positions "
-            "exact-ΔR nucleus shift (exact_dr_topk>0, exact_dr_unmask=false) is "
+            "all-position direct scoring (exact_dr_topk>0, exact_dr_unmask=false) is "
             "impractical under Dream's global diffusion; use control.steer_topk>0 for "
-            "nucleus-restricted first-order steering instead."
+            "top-K-restricted first-order steering instead."
         )
 
     exact_unmask_mode = bool(exact_dr_unmask) and int(exact_dr_topk) > 0
@@ -343,14 +308,7 @@ def dream_gradient_controlled_generate(
         prev_mask["mask"] = cur_mask.clone()
         if was_mask is None:
             return x
-        # Positions committed this step, inside the response region. NOTE: the
-        # tokens hook only sees post-commit x and Dream does not expose its
-        # transfer_index, so we infer commits from the mask diff. This differs
-        # from LLaDA's exact_dr_unmask (which keys off transfer_index): a position
-        # Dream selects but samples as mask_id stays masked and is not re-picked
-        # here. That is rare (mask is rarely in the top_p nucleus), the position
-        # is revisited next step, and any stray final mask is dropped by the
-        # eval's skip_special_tokens decode.
+        # Dream does not expose transfer_index, so infer commits from mask diff.
         newly = was_mask & (~cur_mask) & response_mask
         if not bool(newly.any()):
             return x

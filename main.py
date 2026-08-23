@@ -97,11 +97,7 @@ def _runtime_env(module: str, nproc_per_node: str | None = None) -> dict[str, st
     if module == "safety_evaluation.eval":
         env.setdefault("TOKENIZERS_PARALLELISM", "false")
         env.setdefault("PYTHONHASHSEED", "0")
-        # NOTE: CUBLAS_WORKSPACE_CONFIG is intentionally NOT forced here.
-        # It is only needed for torch.use_deterministic_algorithms(True), which
-        # eval.py keeps disabled; on CUDA 13 cuBLAS the ":4096:8" value is
-        # rejected and crashes the first bf16 GEMM with CUBLAS_STATUS_INVALID_VALUE.
-        # Reproducibility comes from per-prompt manual_seed, not from this var.
+        # Per-prompt seeds provide reproducibility; deterministic cuBLAS is off.
 
         now = datetime.now()
         env.setdefault("RUN_TS_DATE", now.strftime("%Y-%m-%d"))

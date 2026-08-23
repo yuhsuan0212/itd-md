@@ -16,8 +16,7 @@ from pathlib import Path
 import matplotlib
 import numpy as np
 
-# AAAI PDF requirements: no Type 3 fonts anywhere, including figures.
-# Matplotlib's default pdf.fonttype=3 violates this; 42 embeds TrueType.
+# Embed TrueType rather than Matplotlib's default Type 3 fonts.
 matplotlib.rcParams["pdf.fonttype"] = 42
 import pandas as pd
 
@@ -77,14 +76,7 @@ def write_csv(df: pd.DataFrame, outdir: Path, name: str) -> Path:
 
 
 def fig_to_outlined_pdf(fig) -> bytes:
-    """Render a figure with ALL text converted to vector paths.
-
-    AAAI forbids Type 3 fonts and CID/Identity-H encodings even inside
-    figures; matplotlib's pdf backend emits one or the other (fonttype 3 or
-    42). Routing through SVG with svg.fonttype='path' (matplotlib outlines
-    the glyphs itself) and converting via cairosvg yields a PDF 1.5 with no
-    font objects at all — outlines are explicitly sanctioned.
-    """
+    """Render a PDF with text converted to portable vector paths."""
     import io
 
     import cairosvg
@@ -98,9 +90,7 @@ def fig_to_outlined_pdf(fig) -> bytes:
     try:
         return render()
     except ValueError:
-        # cairosvg caps <use> references at 100k; dense marker clouds (e.g.
-        # the 2.2M-point b3 scatters) blow past it. Rasterize the heavy
-        # artists (embedded PNG — allowed) and keep text/axes as paths.
+        # Rasterize dense artists when CairoSVG exceeds its reference limit.
         for ax in fig.get_axes():
             for coll in ax.collections:
                 coll.set_rasterized(True)

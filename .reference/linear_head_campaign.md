@@ -363,10 +363,8 @@ was requested for this follow-up.
    above, same collapse regime (disclosed above; kill-switch branch clearly
    not met).
 3. eps=0.044 tie floor is polytope-calibrated; linear-head floor unmeasured.
-4. Reward-free BoN-8 selection by linear head: prepared
-   (`scripts/code/_bon_linear_select.py`) but cancelled by user; candidates +
-   per-candidate rewards are stored in `bon_n8`, so it stays a ~30-min dev job
-   if wanted.
+4. Reward-free BoN-8 selection by linear head was prepared but cancelled. The
+   one-off prototype is preserved in pre-cleanup commit `7327e4c`.
 
 ## What this changes in the paper
 

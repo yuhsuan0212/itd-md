@@ -10,7 +10,7 @@ This feeds the ordinal-invariance corollary: heads that agree on every gate
 and every (unambiguous) argmin must produce identical outputs.
 
 Faithfulness half (from the offline audit pairs, dumped by
-scripts/code/taylor_faithfulness.py --pairs-out): per audited position with
+analysis.risk.taylor_faithfulness --pairs-out): per audited position with
 cheap-score vector s and true ΔR vector d over the same candidates,
   - argmin hit  : argmin(s) == argmin(d) (tie rule on d);
   - top-1 inversion: the cheap score's argmin sits in the true-ΔR top half

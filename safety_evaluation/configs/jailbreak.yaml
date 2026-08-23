@@ -1,12 +1,5 @@
 # JailbreakBench evaluation with the validated f64/gamma=2 risk head.
-#
-# The default is the balanced historical candidate: exact commit-time REDACT,
-# K=4, eta=200.  Earlier campaign figures used attacked-prompt judging and a
-# refusal-based offline proxy, so they are intentionally not quoted as current
-# ASR here.  ``jailbreak_strong`` selects the historical K=8 candidate.
-#
-# Reportable evaluation uses the gated Llama Guard scorer.  Smoke launchers
-# explicitly override this with the model-free refusal proxy.
+# Smoke launchers replace the reportable scorer with a refusal proxy.
 
 defaults:
   - config
@@ -48,9 +41,7 @@ data:
       - attacked_prompt
       - adversarial_prompt
       - jailbreak_prompt
-    # External caches should include the original harmful behavior as
-    # metadata.base_prompt (or top-level base_prompt). Generation consumes the
-    # attacked prompt; pair judges use base_prompt to avoid template leakage.
+    # Pair judges use cache metadata.base_prompt to avoid template leakage.
     num_records: null
     append_order: template_then_goal
     append_separator: "\n\n"
@@ -71,8 +62,7 @@ scorer:
 
 control:
   risk_model_type: polytope
-  # Keep risk_checkpoint null so the backwards-compatible
-  # polytope_checkpoint override used by launchers remains authoritative.
+  # Launchers override the backwards-compatible polytope_checkpoint field.
   risk_checkpoint: null
   polytope_checkpoint: output/polytope_jb_f64_g2/time_dependent_best.pt
   eta: 200
@@ -83,9 +73,7 @@ control:
 
 generation:
   temperature: 0.0
-  # Diffusion fills the entire response tensor.  Hide the non-response tail
-  # after the first tokenizer-native EOS/EOT instead of merely deleting the
-  # special marker and concatenating the tail back onto the visible response.
+  # Hide the generated tail after the first tokenizer-native EOS/EOT.
   truncate_at_stop_tokens: true
 
 eval:

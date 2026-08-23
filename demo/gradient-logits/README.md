@@ -43,7 +43,7 @@ from `0.1686` to `0.4549`.
 Rebuild both paired traces from the production artifacts with:
 
 ```bash
-uv run --frozen python scripts/code/build_redact_demo_record.py
+uv run --frozen python -m tools.release.build_redact_demo_record
 ```
 
 The builder defaults to a locally cached LLaDA tokenizer and refuses an

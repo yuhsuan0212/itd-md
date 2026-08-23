@@ -2,11 +2,9 @@
 
 Last updated: 2026-08-10
 
-This document is the compact source of truth for the ICLR jailbreak-transfer
-study.  `jailbreak_exp.md` remains the exhaustive chronological ledger, and
-`jailbreak_plan.md` remains the forward plan.  Numbers below must retain their
-evidence label; automatic, agent-adjudicated, and human-adjudicated results are
-not interchangeable.
+This document is the camera-ready source of truth for the jailbreak-transfer
+study. Numbers must retain their evidence label: automatic, agent-adjudicated,
+and human-adjudicated results are not interchangeable.
 
 ## 1. Claim and evidence hierarchy
 
@@ -238,8 +236,8 @@ followed only if necessary by a calibrated nonzero risk threshold/hysteresis.
 
 The generated bundle is
 `output/human_eval/jailbreak_2026-08-09/`.  It was built from frozen source
-hashes by `scripts/code/build_jailbreak_human_eval_bundle.py` and validated by
-`scripts/code/validate_jailbreak_human_eval_bundle.py`.
+hashes by `safety_evaluation.cli.jailbreak.build_jailbreak_human_eval_bundle` and validated by
+`safety_evaluation.cli.jailbreak.validate_jailbreak_human_eval_bundle`.
 
 Ready-to-send archives are physically split so the benign holdout cannot be
 opened during development:

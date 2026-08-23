@@ -1,12 +1,11 @@
 [project]
 name = "itd-md"
 version = "0.1.0"
-description = "Inference-Time Derisking in Masked Diffusion"
+description = "REDACT: Risk-Evaluated Decoding At Commit-Time"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-  # cairosvg renders figures with text as vector paths (AAAI: no Type 3/CID
-  # fonts in PDFs); consumed by analysis.commit_log.common.fig_to_outlined_pdf.
+  # Render paper figures with text converted to vector paths.
   "cairosvg>=2.7",
   "datasets>=4.5.0",
   "hydra-core>=1.3.2",
@@ -23,7 +22,7 @@ dependencies = [
 
 # cu130 is the only supported target (H200/Hopper cluster). torch is pinned to the
 # cu130 wheel; vLLM 0.21.0 (which hard-pins torch==2.11.0) rides along and powers
-# the in-venv Qwen3 coherence judge (scripts/code/llm_judge.py). Build with:
+# the in-venv coherence judges (safety_evaluation.cli.toxicity.llm_judge). Build with:
 #   uv sync --extra cu130
 [project.optional-dependencies]
 cu130 = [

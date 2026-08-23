@@ -179,7 +179,7 @@ def main() -> int:
                 if "faithfulness_missing" in res:
                     md.append(
                         f"faithfulness pairs missing at {res['faithfulness_missing']} — "
-                        "re-run scripts/taylor_faithfulness.sh with --pairs-out"
+                        "re-run scripts/analysis/taylor_faithfulness.sh with --pairs-out"
                     )
                 pairs = None  # pairs are run-independent; report once
 

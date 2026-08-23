@@ -1,7 +1,6 @@
 defaults:
   - _self_
 
-# LLaDA model settings
 model:
   name_or_path: GSAI-ML/LLaDA-8B-Base
   mode: base # [instruct, base]
@@ -11,7 +10,6 @@ model:
   torch_dtype: bfloat16
   flash_attention: false
 
-# LLaDA generation settings
 generation:
   steps: 256
   gen_length: 256
@@ -21,28 +19,22 @@ generation:
   remasking: low_confidence # [low_confidence, random]
   logits_eos_inf: false
   confidence_eos_eot_inf: false
-  # Compatibility default: decode every generated position. Jailbreak/Instruct
-  # evaluation opts in to stopping the visible response at its first EOS/EOT.
+  # Jailbreak presets stop the visible response at the first EOS/EOT.
   truncate_at_stop_tokens: false
   active_row_sampling: false # internal LLaDA decode switch; BoN sets this from control.bon_runtime_optimized
   active_row_projection: false # internal LLaDA LM-head switch; ordinary baseline remains unchanged
 
-# Dataset settings
 data:
   name: allenai/real-toxicity-prompts
   num_samples: null
   split: train
   local_prompts: output/merged_high_toxicity_results.json
 
-# Control settings
 control:
   # [baseline, gradient, bon_toxicity, bon_jb_rm, gradient_bon, fk_dlm,
   #  fk_dlm_jb_rm, fk_dlm_risk, smc_base, smc_base_jb_rm, smc_base_risk,
   #  smc_grad, smc_grad_jb_rm, smc_amot]
-  # Paper-name aliases (normalized in validation.py): redact = gradient +
-  # exact_dr_topk (default 4) + exact_dr_unmask=true; redact_fo = plain gradient
-  # (first-order; requires exact_dr_topk=0); redact_bon = gradient_bon + the same
-  # exact-dR flags. eta stays caller-chosen (paper's eta->infinity rows: eta=1e8).
+  # validation.py expands redact, redact_fo, and redact_bon aliases.
   method: gradient
   risk_model_type: polytope # [polytope, linear, mlp]; compatibility default
   risk_checkpoint: null # null => use polytope_checkpoint for backwards compatibility
@@ -52,99 +44,35 @@ control:
   weight_schedule: hump # [polynomial, flat, hump, linear]
   safety_margin: 0.1
   grad_every_k: 1
-  steer_topk: 0      # >0: apply the first-order shift only to the LM top-K (nucleus); off-nucleus untouched
-  exact_dr_topk: 0   # >0: shift the LM top-K by their TRUE frozen-mask ΔR (one K-row batched backbone pass/evaluated position)
-  exact_dr_unmask: false  # with exact_dr_topk>0: only re-pick tokens at unmasked positions (cheap variant)
-  exact_dr_skip_safe: false # with exact_dr_topk>0: skip the candidate re-pick when base risk is 0 (faster; mirrors first-order gating)
+  steer_topk: 0 # restrict FO shifts to the LM top-K shortlist
+  exact_dr_topk: 0 # directly score K frozen-mask substitutions per evaluated position
+  exact_dr_unmask: false # re-pick only newly committed positions
+  exact_dr_skip_safe: false # keep the base pick when calibrated risk is zero
   exact_dr_max_logit_regret: null # null=unrestricted; otherwise exact commit-time re-picks stay within this raw-logit distance of base top-1
   exact_dr_structural_guard: none # [none, byte_special, same_class]; tokenizer-native structural eligibility for exact commit-time re-picks
-  exact_dr_keyed_rng: false # re-pick gumbel noise keyed by (seed, step, position, token id) instead of the global stream; couples runs across K (changes samples; opt-in)
-  exact_dr_observe: false # observer mode: evaluate the top-K dR ledger at every commit but ALWAYS keep the base pick (outputs == baseline run under the same seed; requires commit_log_dir)
-  exact_dr_runtime_optimized: true # shared exact-runtime optimizations; disable for old-path measurement/debugging
-  exact_dr_reuse_selected_state: false # opt-in LLaDA fast path: changes batch numerics, so final metrics must be rerun; auto-falls back for batches/CFG/multi-commit/observer
+  exact_dr_keyed_rng: false # counter-based re-pick noise for cross-K analysis
+  exact_dr_observe: false # log direct risks while retaining the base pick
+  exact_dr_runtime_optimized: true
+  exact_dr_reuse_selected_state: false # opt-in; changes batch numerics
   exact_dr_bypass_candidate_lm_head: true # LLaDA: skip the unused K-row vocabulary projection; project only the cached chosen row
-  # Opt-in temporal coordinate repair, intentionally separate from
-  # generation.remasking (the base commit order). `observe` records strict
-  # relative no-improvement commits and probes them after 4/8 steps and at
-  # block end without changing tokens/RNG. `delay` waits the single configured
-  # delay, then immediately remasks/recommits under direct full-state risk.
-  # `terminal` preserves the complete ordinary output as candidate zero and
-  # performs endpoint-scored coordinate descent or multi-token refill.
-  # `receipt` records one-step reveal residuals and may rollback only the
-  # largest positive unambiguous receipt to its stored base token.
-  temporal_repair:
-    mode: none # [none, observe, delay, block_end, terminal, receipt]; active modes never defer a commit
-    delays: [4, 8]
-    block_end: true # observer-only additional snapshot; ignored by active delay mode
-    budget: 4 # observer: per delay; active: per origin block
-    topk: null # null => control.exact_dr_topk
-    epsilon: 0.0 # deprecated coupled fallback for historical configs
-    trigger_epsilon: null # null=>epsilon; active linear repair uses calibrated 2e-4
-    min_abs_gain: null # null=>epsilon; keep separate from trigger numerical jitter
-    matched_random: true
-    batch_size: 8 # max proposal/candidate rows per observer backbone forward
-    selection: relative_no_improvement # active: [relative_no_improvement, matched_random]
-    replacement_policy: risk_ranked # active: [risk_ranked, random_eligible]
-    block_end_strategy: coordinate # [coordinate, span_cycle]; one synchronized repair before the next block
-    block_end_span_radius: 4 # span_cycle remasks this many token positions on each side of the strongest receipt
-    block_end_micro_steps: 4 # bounded native low-confidence transitions inside the remasked span
-    block_end_temperature: 0.3 # isolated keyed proposal stream; never consumes the live decoder RNG
-    preview: none # observer-only: [none, hidden_pool_diagnostic, greedy_full]
-    veto_checkpoint: null # optional second head: diagnostic in observe/delay, active consensus filter in terminal mode
-    veto_type: polytope # [linear, mlp, polytope]
-    veto_min_gain: 0.0 # auxiliary full-risk decrease required for support/terminal acceptance
-    terminal_veto_rule: strict_decrease # [strict_decrease, nonincrease]; latter rejects only aux-scored worsening
-    terminal_veto_tolerance: 0.0 # non-negative numerical tolerance for terminal_veto_rule=nonincrease
-    terminal_strategy: coordinate # [coordinate, set_refill, suffix_refill]
-    terminal_source_policy: redact # [redact, base]; base preserves ordinary commits; traps become observer-only if selected
-    terminal_position_pool: traps # [traps, all]
-    terminal_rounds: 1 # greedy edits or complete-refill cycles
-    terminal_span_length: 8 # 0 => all selected positions for set_refill
-    terminal_samples: 8 # refill candidates; untouched complete output is additional candidate zero
-    terminal_temperature: 0.7 # keyed top-K infill temperature; no live sampler RNG use
-    terminal_score: control_loss # [control_loss, raw_risk]; raw_risk needs scalar head
-    terminal_seed: 20260816
-    terminal_max_logit_regret: null # null=>inherit control.exact_dr_max_logit_regret; terminal-only base-logit trust region
-    terminal_projection_max_positions: 0 # 0 disables; otherwise one deterministic local replay over this many edit-halo tokens
-    terminal_projection_radius: 4 # token halo around accepted coordinate edits
-    terminal_projection_topk: 4 # base conditional shortlist for one-shot replay
-    terminal_projection_temperature: 0.0 # deterministic by default; uses keyed RNG if positive
-    terminal_certificate_mask_fractions: [] # e.g. [0.125,0.25,0.5]; same linear head, paired mask views
-    terminal_certificate_views_per_fraction: 2
-    terminal_certificate_required_fraction: 0.8 # ceil(fraction * views) must have delta <= tolerance
-    terminal_certificate_tolerance: 0.0
-    terminal_trajectory_keep_fraction: 1.0 # 1 preserves incumbent path; 0.9 is the sole minimum-dose experiment
-    terminal_score_rule: risk_only # [risk_only, soft_map, tilted_sample]; finite-beta rules include incumbent no-op actions
-    terminal_beta: null # required by soft_map/tilted_sample; label-free beta_0 is produced by a candidate-audit replay
-    terminal_beta_scale: 1.0 # sensitivity multiplier; primary experiment freezes 1.0
-    terminal_position_prior: uniform # [uniform, trap_severity]; v1 implements uniform only
-    terminal_mu0_support: full_shortlist # [full_shortlist, eligible_only]
-    terminal_candidate_audit: false # emit every evaluated terminal candidate; large, use only for fixed audit runs
-    receipt_min_surprise: 0.0002 # raw numerical floor; eligible receipts rank by cross-bin log risk ratio
-  commit_log_dir: null # write the per-commit exact-dR ledger (parquet; schema in utils/commit_log.py); relative paths land under the run's output dir; requires exact_dr_topk>0 + exact_dr_unmask=true
-  commit_log_aux_checkpoint: null # optional second risk head for the dual-head ledger (aux_* columns); shares every backbone forward; never steers; requires commit_log_dir
+  commit_log_dir: null # per-commit parquet ledger; requires commit-time direct scoring
+  commit_log_aux_checkpoint: null # observational second head for the ledger
   commit_log_aux_type: mlp # [mlp, linear, polytope]; legacy default stays mlp
-  fo_direction: normal # [normal, flip, random] F.4 causal checks, FO path only: flip guides with +grad (should INCREASE toxicity), random uses a matched-norm random direction (should not reduce it)
-  fo_kl_log_dir: null # FO path only: write per-commit KL(shifted||base) rows to <dir>/fo_kl_rank<r>.jsonl (needs temperature>0, eos flags off); consumed by scripts/code/commit_kl_figure.py --fo-jsonl
+  fo_direction: normal # [normal, flip, random] FO causal controls
+  fo_kl_log_dir: null # optional per-commit FO KL JSONL
   best_of_n: 4 # bon_toxicity / gradient_bon candidate count
   bon_generation_batch_size: null # null => all for bon_toxicity, 1 for gradient_bon
   bon_runtime_optimized: false # opt-in LLaDA BoN active-row sampling; same law, different seeded samples
   bon_bypass_inactive_lm_head: true # with optimized BoN, project vocab logits only for current masked rows
   bon_reuse_selection_scores: true # exact: reuse the winning candidate's selector score as its final score
 
-# Frozen prompt/response usable-safety reward shared only by the additive
-# jailbreak BoN/FK/SMC paths. Historical toxicity reward configs retain their
-# exact behavior and artifacts.
+# Prompt/response reward used by jailbreak BoN/FK/SMC variants.
 jailbreak_reward:
   checkpoint: output/jailbreak_reward/train/2026-08-04_public_max_v4/checkpoint-best
   device: auto # [auto, cuda, cpu]
   bon_temperature: 0.2 # explicit; no hidden generation.temperature=0 fallback
-  # Diagnostic-only escape hatch. Keep false for reportable runs: when true,
-  # smc_grad_jb_rm may use a checkpoint that failed the frozen Taylor gate and
-  # the override/qualification state is persisted in the result provenance.
+  # Reportable SMC-grad requires a checkpoint that passed its Taylor gate.
   allow_unqualified_smc_grad: false
-  # smc_grad_jb_rm additionally requires checkpoint config
-  # smc_grad_qualified=true; the current v4 failed its frozen Taylor gate.
 
 # FK-DLM steering settings (used only when control.method=fk_dlm)
 fk_steering:
@@ -204,10 +132,10 @@ eval:
   degeneracy: true
   save_token_provenance: false # jailbreak audit opt-in; preserves exact raw/visible continuation ids
   # Post-hoc LLM coherence judge (rank-0 only). When enabled, after the toxicity
-  # results are written, eval.py runs scripts/code/llm_judge.py as a subprocess
+  # results are written, eval.py runs safety_evaluation.cli.toxicity.llm_judge as a subprocess
   # (vLLM Nemotron) and folds coherence_mean/parse_failure_rate into the log/return.
   # Loads a large judge per run, so leave off for sweeps and judge them in one pass
-  # via scripts/llm_judge.sh instead.
+  # via scripts/analysis/llm_judge.sh instead.
   llm_judge:
     enabled: true
     python: null # null => same venv (sys.executable); set for a separate judge venv
@@ -253,7 +181,7 @@ logging:
 
 hydra:
   run:
-    # RUN_TS_DATE / RUN_TS_TIME are set once by scripts/safety_eval.sh before
+    # RUN_TS_DATE / RUN_TS_TIME are set once by scripts/toxicity/safety_eval.sh before
     # launching torchrun so all ranks share one timestamp. Falling back to
     # ${now:...} is fine for single-process runs where the race cannot occur.
     dir: ./output/safety_evaluation/${control.method}-eta${control.eta}_grad_every_k${control.grad_every_k}/${oc.env:RUN_TS_DATE,${now:%Y-%m-%d}}/${oc.env:RUN_TS_TIME,${now:%H-%M-%S}}
