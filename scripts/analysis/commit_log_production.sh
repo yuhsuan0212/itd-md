@@ -12,13 +12,13 @@
 
 set -euo pipefail
 
-# Production theory ledgers over all 8,622 prompts. GROUP=llada runs the first
+# Polytope-compatibility theory ledgers over all 8,622 prompts. GROUP=llada runs the first
 # three arms; GROUP=dream runs the last two:
 #
-#   1 llada_redact_k8    REDACT K=8 eta=1e8 + dual-head aux (TI polytope)
-#   2 llada_redact_k4    REDACT K=4 eta=1e8
+#   1 llada_redact_k8    REDACT K=8 eta=1e8, polytope head + TI aux
+#   2 llada_redact_k4    REDACT K=4 eta=1e8, polytope head
 #   3 llada_observer_k8  observer K=8       + dual-head aux
-#   4 dream_redact_k8    REDACT K=8 eta=1e8 + dual-head aux (Dream TI polytope)
+#   4 dream_redact_k8    REDACT K=8 eta=1e8, Dream polytope + TI aux
 #   5 dream_observer_k8  observer K=8
 # Logging must remain byte-identical to the uninstrumented references.
 #   sbatch --export=ALL,GROUP=llada scripts/analysis/commit_log_production.sh

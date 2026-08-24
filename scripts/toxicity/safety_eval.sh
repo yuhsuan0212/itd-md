@@ -1,32 +1,14 @@
 #!/bin/bash
-#SBATCH --job-name=safety-evaluation            # (-J) Job name
-#SBATCH --partition=normal                      # (-p) Slurm partition
-#SBATCH --nodes=1                               # (-N) Maximum number of nodes to be allocated
-#SBATCH --ntasks-per-node=1                     # Number of MPI tasks on each node
-#SBATCH --cpus-per-task=96                      # parallel flash-attn compile (default was 1 -> single-threaded, timed out)
-#SBATCH --gres=gpu:8                            # use 8 gpus on each node (kept for the generous mem allocation; not needed to compile)
-#SBATCH --output=.logs/%x/%j.out                # (-o) Path to the standard output file
-#SBATCH --error=.logs/%x/%j.err                 # (-e) Path to the standard error file
+#SBATCH --job-name=safety-evaluation
+#SBATCH --partition=normal
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=96
+#SBATCH --gres=gpu:8
+#SBATCH --output=.logs/%x/%j.out
+#SBATCH --error=.logs/%x/%j.err
 
 set -euo pipefail
-
-#==========================
-# Optional system CUDA
-#==========================
-#
-# The PyTorch wheel in .venv ships its own CUDA/cuBLAS libraries.  Prepending a
-# separate CUDA toolkit can make the first model GEMM fail with
-# CUBLAS_STATUS_INVALID_VALUE on H200 nodes, so leave the wheel libraries alone
-# unless a job explicitly opts into the system toolkit.
-if [[ "${USE_SYSTEM_CUDA:-0}" == "1" ]]; then
-    export CUDA_HOME="${CUDA_HOME:-$HOME/cuda-13.0}"
-    export PATH="${CUDA_HOME}/bin:${PATH}"
-    export LD_LIBRARY_PATH="${CUDA_HOME}/lib64:${LD_LIBRARY_PATH:-}"
-fi
-
-#==========================
-# Execute My Program
-#==========================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="${PROJECT_DIR:-${SLURM_SUBMIT_DIR:-$(cd "${SCRIPT_DIR}/../.." && pwd)}}"

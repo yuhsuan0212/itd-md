@@ -8,7 +8,6 @@ wheels/
 
 # Virtual environments
 .venv/
-.venv-judge/
 
 # Local dot-directories (explicit — do NOT blanket-ignore `.*/`,
 # it would silently swallow a future .github/ etc.)

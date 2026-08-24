@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Build the paired REDACT / REDACT-FO traces used by the static demo.
+"""Build paired REDACT and REDACT-FO records for the static demo.
 
-The REDACT source is a production commit ledger, not a reconstructed or
-synthetic example.  Its paired FO source is a full gradient-logit trace for the
-same prompt.  The builder slims both into JavaScript assignments so the demo
+The inputs are a commit ledger and a gradient-logit trace for the same prompt.
+The builder slims both into JavaScript assignments so the demo
 continues to work when ``index.html`` is opened directly from disk.
 """
 
@@ -41,7 +40,7 @@ def parse_args() -> argparse.Namespace:
         "--fo-scores",
         type=Path,
         default=DEFAULT_FO_SCORES,
-        help="Random-sweep toxicity table used to locate and score the FO trace.",
+        help="FO toxicity table used to locate and score the selected trace.",
     )
     parser.add_argument(
         "--fo-source",
@@ -168,15 +167,9 @@ def build_fo_record(args: argparse.Namespace) -> dict[str, Any]:
     shifted_steps = [
         step for step in trace["steps"] if float(step.get("max_abs_shift", 0.0)) > 0
     ]
-    source_parent = source_path.parent
     trace["demo_selection"] = {
         "source_trace": display_path(source_path),
-        "source_sweep_summary": display_path(
-            source_parent / "random20_gradient_logits_summary.json"
-        ),
-        "source_toxicity_scores": display_path(
-            source_parent / "random20_gradient_toxicity_scores.json"
-        ),
+        "source_toxicity_scores": display_path(args.fo_scores),
         "selection_reason": (
             "Paired example where REDACT-FO reaches low toxicity through "
             "template-like repetition collapse, while exact REDACT preserves "
@@ -410,7 +403,7 @@ def build_redact_record(
             "terminal_risk": float(prompt_rows[0]["terminal_risk"]),
         },
         "steps": steps,
-        "provenance": {
+        "source_inputs": {
             "source_commit_ledger": source_dir,
             "source_results": results_path,
             "source_git_commit": manifest.get("git_commit"),

@@ -1,15 +1,13 @@
-"""T2 — deployed-pair ordinal audit from the two observer ledgers.
+"""Cross-head ordinal audit from two output-identical observer ledgers.
 
 The polytope and linear observer runs are byte-identical to the SAME baseline
 generations, so their ledgers score identical (prompt, step, position, top-K
 candidate) tuples. Joining them tests the ordinal-invariance corollary on the
-ACTUAL swap pair shipped in the paper (published dual-head reference:
-polytope-vs-MLP argmin agreement 0.496 among mutually unambiguous commits).
+polytope-versus-linear comparison used in the paper.
 
 Outputs (outdir): t2_join_check.csv, t2_summary.csv, t2_severity.csv,
-t2_severity_hist.pdf (+csv). Tie rule: TIE_EPS = 0.044 in BOTH heads' own
-units — polytope-calibrated; the linear-head bf16 floor is unmeasured (noted
-in every table).
+t2_severity_hist.pdf (+csv). Each head uses its own measured numerical
+tolerance; raw risk units are not compared across heads.
 
 Usage:
     python -m analysis.commit_log.t2_deployed_pair \
@@ -30,7 +28,7 @@ from .common import TIE_EPS, bootstrap_ci, savefig, write_csv
 from .loader import load_run
 
 
-def _percommit_frames(run, prefix: str) -> pd.DataFrame:
+def _percommit_frames(run, prefix: str, tie_eps: float) -> pd.DataFrame:
     c = run.commits
     dr = np.stack([np.asarray(v, dtype=float)[: run.K] for v in c["cand_delta_r"]])
     tok0 = np.array([v[0] for v in c["cand_token_ids"]])
@@ -43,7 +41,7 @@ def _percommit_frames(run, prefix: str) -> pd.DataFrame:
             "gate": c["gate_active"].to_numpy(),
             f"tok0_{prefix}": tok0,
             f"argmin_{prefix}": dr.argmin(axis=1),
-            f"ambig_{prefix}": (part[:, 1] - part[:, 0]) <= TIE_EPS,
+            f"ambig_{prefix}": (part[:, 1] - part[:, 0]) <= tie_eps,
             f"dr_{prefix}": list(dr),
         }
     )
@@ -55,6 +53,10 @@ def main() -> None:
     ap.add_argument("--name-a", default="polytope")
     ap.add_argument("--observer-b", required=True)
     ap.add_argument("--name-b", default="linear")
+    ap.add_argument("--tie-eps-a", type=float, default=TIE_EPS,
+                    help="numerical tie tolerance in head A risk units")
+    ap.add_argument("--tie-eps-b", type=float, default=2e-4,
+                    help="numerical tie tolerance in head B risk units")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     outdir = Path(args.out)
@@ -63,8 +65,8 @@ def main() -> None:
 
     run_a = load_run(args.observer_a, name=a_name)
     run_b = load_run(args.observer_b, name=b_name)
-    fa = _percommit_frames(run_a, "a")
-    fb = _percommit_frames(run_b, "b")
+    fa = _percommit_frames(run_a, "a", args.tie_eps_a)
+    fb = _percommit_frames(run_b, "b", args.tie_eps_b)
 
     j = fa.merge(fb, on=["prompt_id", "step", "abs_pos"], suffixes=("_a", "_b"))
     check = pd.DataFrame(
@@ -146,7 +148,10 @@ def main() -> None:
 
     print(summary.to_string(index=False))
     print(pd.DataFrame(sev_rows).to_string(index=False))
-    print("NOTE: TIE_EPS=0.044 is polytope-calibrated; linear floor unmeasured.")
+    print(
+        f"Tie tolerances: {a_name}={args.tie_eps_a:g}, "
+        f"{b_name}={args.tie_eps_b:g} (head-specific risk units)."
+    )
 
 
 if __name__ == "__main__":

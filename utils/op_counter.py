@@ -1,28 +1,10 @@
-"""Process-wide operation counters for decode-time cost accounting.
+"""Process-local counters for decode-time operation accounting.
 
-``safety_evaluation.eval`` resets the counter before its generation loop and
-snapshots it afterwards, persisting per-rank totals next to the wall-clock
-summary (rank 0 sums them into ``summary["op_stats"]``). This lets the
-per-method operation breakdown (forwards, backwards, reward calls, peak
-memory) be *measured* on a small prompt subset instead of derived from the
-config -- which matters for the data-dependent counts (first-order backward
-passes, ``exact_dr_skip_safe`` candidate forwards).
-
-Counting is deliberately non-invasive so no generation code path (and no
-wall-clock semantics) changes:
-
-- Backbone forwards: a ``register_forward_pre_hook`` on the generation model
-  (and the SMC proposal model), covering ``generate.py``, FK-DLM, SMC-DDM and
-  Dream paths without touching them.
-- Reward-model forwards: the same hook on the reward scorer's ``.model``
-  (also catches SMC-Grad's differentiable one-hot scoring, which bypasses the
-  text-level scoring methods' typical use).
-- Reward calls: the scorer's public scoring methods are wrapped in place
-  (text-level accounting: one call = one scoring API invocation).
-- Backwards: explicit ``count_backward()`` at the few autograd sites
-  (``generate.py``, ``generate_dream.py``, ``smc_grad.py``).
-
-Single-threaded per rank; each rank snapshots its own counter.
+Module hooks count observed backbone and reward-model launches and infer rows
+and token-rows from input shapes. Public scorer wrappers count outermost API
+calls, while backward launches are marked explicitly at autograd sites. These
+are execution counters, not FLOP estimates; attaching hooks and wrappers adds
+instrumentation overhead but must not change model outputs or RNG state.
 """
 
 from __future__ import annotations
@@ -61,12 +43,9 @@ OP_COUNTER = OpCounter()
 def generation_counter_module(module: torch.nn.Module) -> torch.nn.Module:
     """Return the module whose calls correspond to backbone executions.
 
-    Dream exposes a Hugging Face wrapper and risk-only optimized forwards call
-    its ``.model`` core directly, so the hook belongs on that core.  LLaDA's
-    remote-code wrapper, however, invokes ``self.model.forward(...)`` instead
-    of ``self.model(...)``; a module hook on its core would therefore never
-    fire.  All current LLaDA paths traverse the wrapper, so it retains the
-    historical wrapper-level hook.
+    Dream's optimized paths call its ``.model`` core directly, so the hook
+    belongs on that core. Other supported backbones are counted at the wrapper
+    traversed by their generation paths.
     """
     model_type = str(getattr(getattr(module, "config", None), "model_type", "")).lower()
     core = getattr(module, "model", None)
@@ -93,7 +72,7 @@ def _batch_shape(args, kwargs) -> tuple[int, int]:
 
 
 def attach_forward_counter(module: torch.nn.Module, *, kind: str = "generation"):
-    """Count forward launches/rows on ``module``; returns the hook handle."""
+    """Count launches, rows, and token-rows; return the hook handle."""
     if kind not in {"generation", "reward"}:
         raise ValueError(f"Unknown forward-counter kind: {kind!r}")
 
@@ -129,8 +108,8 @@ def wrap_reward_scorer(scorer) -> None:
     Only the *outermost* wrapped call counts: scoring methods nest (e.g. the
     SMC scorer's ``score_text -> score_texts -> score_token_ids``), and
     counting every level would double/triple the totals. A per-instance depth
-    guard shared across the wrapped methods keeps text-level accounting 1:1
-    with the rows the reward model actually sees.
+    guard shared across the wrapped methods records one outer API call. Actual
+    reward-model launches and rows are counted independently by the model hook.
 
     Idempotent: a second call on the same instance is a no-op.
     """

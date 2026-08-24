@@ -1,84 +1,25 @@
-"""Commit-level instrumentation for exact-ΔR (REDACT) decoding.
+"""Commit-level instrumentation for REDACT's frozen-mask risk differences.
 
-Records, per run, everything needed to reconstruct the commit-time theory
-quantities offline: per-step base-state risks, per-commit candidate shortlists
-with their exact frozen-mask ΔR, gate decisions, re-pick RNG, and (for
-multi-commit steps) the ordered prefix / joint substitution risks that make the
-telescoping cross-term χ_t measurable.
+``commit_log_dir`` contains a run manifest and sharded parquet tables for
+steps, commits, multi-commit steps, and prompt terminals.  Part files are
+self-contained so readers can consume every completed flush.
 
-Storage layout (``commit_log_dir``):
+Candidates use a total order of base logit descending, then token id ascending.
+``cand_logits`` are post-mask, pre-Gumbel logits; ``logsumexp`` is computed at
+the sampling temperature (with the existing τ=1 convention when τ=0).
+``committed_index`` is -1 when a base-sampled token lies outside the shortlist.
 
-- ``manifest.json`` — one per run (written by rank 0): schema_version, backbone,
-  method, K, eta, temperature, steps, gen_length, block_length, w_schedule,
-  skip_safe, gamma, risk_model_type, risk_checkpoint, seed, git_commit,
-  dataset_path, n_prompts, plus free-form extras. ``polytope_path`` remains a
-  deprecated alias for schema-v3 consumers.
-- ``rank{r}_steps.part*.parquet`` — one row per (prompt, decode step) in
-  exact-unmask mode. For the Dream backbone only commit steps have rows (its
-  base risk is computed in the commit hook, not read off a per-step forward).
-- ``rank{r}_commits.part*.parquet`` — one row per committed position.
-- ``rank{r}_multicommits.part*.parquet`` — one row per (prompt, step) with
-  m_t ≥ 2.
-- ``rank{r}_prompts.part*.parquet`` — one terminal row per prompt.
+Risks hold the step's pooling mask and noise bin fixed. ``prefix_risks`` apply
+multi-commit substitutions cumulatively, and ``joint_risk`` repeats the final
+prefix value for direct access.  ``gate_active`` records whether REDACT may
+re-pick; ``chosen_by`` records whether REDACT or the base sampler selected the
+token.
 
-Each flush writes a self-contained part file (footer included), so a crashed
-run keeps everything flushed so far; read a table with
-``pyarrow.parquet.read_table`` over the glob (or ``pyarrow.dataset``).
-
-All floats are fp32. Parquet (pyarrow, zstd); pyarrow ships transitively via
-``datasets``.
-
-Conventions
------------
-Candidate order (the *documented total order*): candidates are logged sorted by
-(base logit descending, token id ascending). ``committed_index`` refers to this
-order; it is -1 when the committed token is not in the logged shortlist (only
-possible for base-chosen commits at temperature > 0, whose ΔR is then logged in
-``committed_delta_r`` via an extra evaluated substitution).
-
-``cand_logits`` are the logits actually consumed by the sampler at that step
-(i.e. post ``logits_eos_inf`` masking, pre Gumbel noise), stored RAW (no
-temperature scaling). ``logsumexp`` is the full-vocab logsumexp at the
-SAMPLING temperature, ``logsumexp(o/τ)`` (τ=1 fallback when τ=0), because the
-sampler's categorical is softmax(o/τ): sampling log-probabilities are
-``cand_logits/τ − logsumexp``, and the off-shortlist base mass is
-``δ = 1 − Σ_S exp(cand_logits/τ − logsumexp)``. (Schema v2 logged the τ=1
-logsumexp, from which δ at τ≠1 is NOT computable — hence v3.)
-
-Gate reasons: ``w_zero`` (w(ρ) ≤ 1e-6), ``skip_safe`` (``exact_dr_skip_safe``
-and margin-augmented base risk ≤ 0), ``active``. In instrumented runs ΔR is
-evaluated regardless of the gate (the gate still controls the intervention);
-``gate_active`` records whether the re-pick was allowed to run, ``chosen_by``
-whether it actually decided the token (``redact``) or the base sampler did
-(``base``; always the case in observer mode and at gated commits).
-
-Frozen-mask convention: every risk in these tables is the margin-augmented
-polytope risk R̄ evaluated with the *step's* pooling mask and noise bin held
-fixed (the paper's frozen-mask form). ``prefix_risks`` are cumulative: entry
-j is R̄ of the base state with the first j+1 committed tokens (in commit
-order) substituted; ``joint_risk`` equals the last entry and is kept explicit
-for convenience. Commit order is confidence-descending on LLaDA and
-position-ascending on Dream (whose sampler exposes no per-commit ranking).
-
-Re-pick RNG: ``gumbel_uniforms`` are the uniforms u (candidate-order aligned)
-behind the Gumbel noise ``-log(-log(u))`` used by the re-pick, so any commit is
-exactly replayable offline. With keyed RNG (``exact_dr_keyed_rng``) the
-uniforms are instead derived from ``keyed_uniforms`` below and never touch the
-global torch RNG stream, making runs with different K couplable by
-construction (a shared candidate at the same (seed, step, position) gets the
-same noise).
-
-Dual-head columns (schema v2): with ``control.commit_log_aux_checkpoint`` set,
-a second risk head reads the *same* pooled features off the *same* backbone
-forwards (no extra model work) and fills the nullable ``aux_*`` columns:
-``steps.aux_base_state_risk``, ``commits.aux_cand_delta_r`` /
-``aux_committed_delta_r`` / ``aux_gate_active`` (the gate verdict had the aux
-head been primary, under the same w(ρ)/skip_safe rules — the intervention
-itself never consults the aux head), ``multicommits.aux_prefix_risks`` /
-``aux_joint_risk``, ``prompts.aux_terminal_risk``. All aux columns are null
-when no aux head is configured. This feeds the ordinal-invariance corollary
-(heads agreeing on gates + argmins must produce identical outputs) and the
-risk-head ablation.
+``gumbel_uniforms`` permit offline replay. Keyed RNG derives them without
+advancing the global generator, allowing coupled comparisons across K.
+Nullable ``aux_*`` columns evaluate a second head on the same features but
+never affect generation. ``polytope_path`` remains a deprecated manifest alias.
+All numeric table columns use fp32 and parquet shards use zstd compression.
 """
 
 from __future__ import annotations

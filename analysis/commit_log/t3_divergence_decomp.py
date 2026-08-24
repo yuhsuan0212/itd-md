@@ -1,6 +1,6 @@
 """T3 — observational decomposition of the head gap (no causal claims).
 
-From the two REDACT K=4 ledgers (polytope prod / linear campaign): per commit,
+From paired polytope-head and linear-head REDACT K=4 ledgers, per commit,
 flag divergence-from-base = committed token != base top-logit candidate
 (canonical cand[0]); per prompt and head, count them, their step-timing, and
 the share inside the first 6 commits (the decisive window). Stratify each

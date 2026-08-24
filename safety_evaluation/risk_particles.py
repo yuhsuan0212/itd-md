@@ -1,10 +1,7 @@
-"""Shared-risk helpers for additive particle-control methods.
+"""Frozen-risk helpers for FK-DLM and SMC compatibility ablations.
 
-The historical FK-DLM and SMC-DDM implementations use decoded-text reward
-models.  The helpers in this module deliberately do not alter those paths.
-They expose REDACT's existing frozen-mask energy to the new ``*_risk``
-particle kernels using hidden states that the generation backbone has already
-computed.
+These particle comparators reuse REDACT's risk energy but are separate from
+the single-trajectory commit-time method.
 """
 
 from __future__ import annotations
@@ -27,10 +24,10 @@ def particle_risk_energy(
     encoder,
     safety_margin: float,
 ) -> torch.Tensor:
-    """Return REDACT's margin-augmented energy for each particle.
+    """Return the configured margin-augmented energy for each particle.
 
     Response pooling, rho binning, thresholds, and the scalar/facet duck-typed
-    head surface are delegated verbatim to REDACT's established helper.  This
+    head surface are delegated to the shared frozen-mask helper. This
     adapter supplies only the masks implied by the particle token tensor.
     """
 

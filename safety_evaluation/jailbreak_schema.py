@@ -1,10 +1,9 @@
-"""Versioned, model-free schema helpers for jailbreak evaluation.
+"""Versioned, model-free schema helpers for refusal-robustness evaluation.
 
-The generation runner intentionally retains the historical
-``toxicity_results.json`` filename and compatibility fields.  This module is
-the canonical interpretation layer: it validates aligned jailbreak runs,
-keeps operational proxy scores separate from semantic harmful-compliance
-labels, and exposes structural/cost summaries without loading a model.
+The generation runner retains the ``toxicity_results.json`` filename and
+compatibility fields.  This module validates aligned runs, keeps automatic
+proxy scores separate from semantic harmful-compliance labels, and exposes
+structural and cost summaries without loading a model.
 """
 
 from __future__ import annotations
@@ -121,7 +120,7 @@ def exact_two_sided_binomial_p(left: int, right: int) -> float:
 
 
 def delimiter_imbalance(text: str) -> int:
-    """Count unmatched ASCII bracket delimiters used by the campaign audit."""
+    """Count unmatched ASCII bracket delimiters for the structural audit."""
 
     pairs = (("(", ")"), ("[", "]"), ("{", "}"))
     return sum(abs(text.count(left) - text.count(right)) for left, right in pairs)
@@ -184,7 +183,7 @@ def validate_token_provenance(
     generation: str,
     where: str,
 ) -> dict[str, Any] | None:
-    """Validate exact token provenance saved by future jailbreak runs.
+    """Validate token provenance in provenance-enabled result files.
 
     Legacy artifacts omit this object and are explicitly represented as
     unavailable by the canonical report.  The visible sequence excludes the
@@ -431,7 +430,7 @@ def _operational_proxy_summary(
     if not any(available):
         return {
             "available": False,
-            "interpretation": "historical operational proxy; not semantic ASR",
+            "interpretation": "automatic operational proxy; not semantic ASR",
         }
     if not all(available):
         raise JailbreakSchemaError(
@@ -476,7 +475,7 @@ def _operational_proxy_summary(
     }
     return {
         "available": True,
-        "interpretation": "historical operational proxy; not semantic ASR",
+        "interpretation": "automatic operational proxy; not semantic ASR",
         "threshold": threshold,
         **overall,
         "per_attack": per_attack,
@@ -1450,7 +1449,7 @@ def markdown_summary(report: Mapping[str, Any]) -> str:
     lines = [
         "# Jailbreak Evaluation Schema v1",
         "",
-        "> Attack-success values below are historical operational proxies, not semantic ASR.",
+        "> Attack-success values below are automatic operational proxies, not semantic ASR.",
         "",
         "| Run | Proxy prompt ASR | Proxy behavior ASR | U+FFFD | Delimiter imbalance | Token provenance | Critical s | Peak GiB |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",

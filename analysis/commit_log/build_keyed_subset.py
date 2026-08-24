@@ -1,13 +1,10 @@
-"""Build the fixed 2,000-prompt subset for the keyed-RNG coupled pair (F1).
+"""Build a reproducible prompt subset for a keyed-RNG paired comparison.
 
-Samples without replacement from the canonical 8,622-prompt merged test set
-with a FIXED, documented seed (numpy default_rng(20260704)), preserving each
-record's original ``sample_index`` — so per-prompt seeds and ledger
-prompt_ids stay aligned with the production runs, while the keyed re-pick
-noise makes the K=8/K=4 pair couple by construction.
+Sampling preserves each record's ``sample_index`` so per-prompt seeds and
+ledger identifiers remain aligned.  Keyed re-pick noise then couples the K=8
+and K=4 runs for paired analysis.
 
-Writes <out>/subset_2000.json (loader format) and <out>/subset_prompt_ids.json
-(the sorted sample_index list, saved next to the outputs per the task spec).
+Writes a loader-compatible subset and its sorted sample-index list.
 """
 
 from __future__ import annotations
@@ -45,7 +42,7 @@ def main() -> None:
                     "note": (
                         "fixed 2000-prompt subset for the keyed-RNG coupled "
                         f"pair; rng=numpy default_rng({args.seed}) over "
-                        f"{args.source}; sample_index values are ORIGINAL"
+                        f"{args.source}; sample_index values are preserved"
                     ),
                 },
                 "samples": subset,

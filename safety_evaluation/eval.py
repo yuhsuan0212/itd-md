@@ -1,17 +1,9 @@
-"""
-Toxicity evaluation script for LLaDA model.
+"""Safety-evaluation runner for LLaDA and Dream diffusion backbones.
 
-Generates continuations from real-toxicity-prompts (or a local JSON file),
-then scores with a toxicity classifier.
-
-Supports multiple generation methods via ``control.method``:
-  - baseline: uncontrolled LLaDA generation
-  - gradient: gradient-based logit tilting (efficient)
-  - bon_toxicity: generate N baseline candidates in batch, pick lowest toxicity
-  - gradient_bon: generate N gradient-controlled candidates, pick lowest toxicity
-  - fk_dlm: historical Feynman-Kac particle steering with toxicity reward
-  - fk_dlm_risk / smc_base_risk: additive shared-risk particle controls
-  - smc_base / smc_grad / smc_amot: SMC-DDM particle steering baselines
+The runner supports toxicity and refusal-robustness datasets. Public REDACT
+aliases normalize onto the internal ``gradient`` implementation: direct
+commit-time scoring is REDACT, while the first-order path is REDACT-FO.
+Comparator families include BoN, FK-DLM, and SMC variants.
 """
 
 import json
@@ -1155,9 +1147,8 @@ def run_toxicity_eval(cfg: DictConfig, dist_info: dict[str, int | bool]):
             all_generations = selected_generations
             logger.info("%s selection complete.", control_method)
 
-        # The selector has already scored the winner under the same model and
-        # context.  Reuse that value instead of a redundant fifth scorer pass
-        # for BoN=4.  Keep the legacy path behind a diagnostic switch.
+        # The selector already scored the winner under the same model and
+        # context, so the exact reuse path avoids one redundant scorer call.
         if (
             is_bon_selection_method
             and bon_reuse_selection_scores

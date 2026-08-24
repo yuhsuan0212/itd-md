@@ -1,4 +1,4 @@
-"""Acceptance checks for the exact-ΔR commit ledger on real-backbone runs.
+"""Acceptance checks for the direct-ΔR commit ledger on real-backbone runs.
 
 Expects a run root produced by scripts/analysis/commit_log_accept.sh:
 
@@ -141,13 +141,8 @@ def main(root: Path) -> int:
             f"median={statistics.median(xchecks):.3e} max={max(xchecks):.3e} (n={len(xchecks)})"
         )
     check(max(errs) < 5e-3, "4. telescoping reproduces terminal - first base", f"max_err={max(errs):.3e}")
-    # Tolerance rationale (measured on H200, 2026-07): the same substitution
-    # state evaluated in two different batch shapes (K-row candidate batch vs
-    # m_t-row prefix batch) is bit-identical in ~94% of commits; the rest
-    # differ by up to ~0.05 absolute — bf16 kernel tiling noise through the
-    # relu^2 risk head, i.e. the intrinsic fp noise floor of one frozen-risk
-    # forward. Median must stay ~0 (systematic bugs would shift it), max is
-    # bounded by that observed floor with headroom.
+    # Candidate and prefix batches use different BF16 kernel shapes. Require a
+    # near-zero median and bound the resulting per-row numerical deviation.
     check(
         not xchecks or (statistics.median(xchecks) < 1e-3 and max(xchecks) < 0.1),
         "4b. prefix risk agrees with committed dR across independent forwards",

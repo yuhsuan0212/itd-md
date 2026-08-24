@@ -8,7 +8,7 @@ from polytope.model import ConceptEncoder
 
 
 class RuntimeMLPRisk:
-    """Adapter matching the runtime surface used by gradient steering."""
+    """Adapter exposing MLP risk heads to decoding-time control."""
 
     model_type = "mlp"
 

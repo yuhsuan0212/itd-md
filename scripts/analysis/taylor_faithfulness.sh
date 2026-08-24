@@ -9,11 +9,8 @@
 #SBATCH -o .logs/%x/%j.out
 #SBATCH -e .logs/%x/%j.err
 
-# Linearization-base-point faithfulness diagnostic (single process, 1 GPU).
-# Compares the predicted ΔR of ITD's first-order surrogate under three base
-# points -- mask embedding (deployed ITD), greedy top-1 token, soft predictive
-# mean -- against the true discrete ΔR, per noise bin. Tells us whether
-# re-centering the expansion recovers faithfulness at the SAME deployment cost.
+# REDACT-FO linearization diagnostic (single process, one GPU). It compares
+# three expansion points with direct discrete candidate evaluation by noise bin.
 #
 # Forward / Hydra overrides pass through, e.g.:
 #   sbatch scripts/analysis/taylor_faithfulness.sh --num-states 48 --top-k 8
@@ -21,7 +18,7 @@ set -euo pipefail
 
 PROJECT_DIR="${PROJECT_DIR:-${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
 cd "${PROJECT_DIR}"
-source .venv/bin/activate            # MAIN venv (LLaDA); NOT the judge venv
+source .venv/bin/activate
 
 export TOKENIZERS_PARALLELISM=false
 export PYTHONHASHSEED=0

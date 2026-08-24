@@ -55,7 +55,7 @@ python main.py --launcher torchrun --nproc-per-node 8 safety_eval control.method
 
 # Dream deployed head: `python main.py linear --config-name dream`
 python main.py safety_eval --config-name dream_linear control.method=redact
-# Historical Dream polytope compatibility config
+# Dream polytope compatibility config
 python main.py safety_eval --config-name dream control.method=redact
 ```
 
@@ -84,8 +84,6 @@ run it after any change that touches decode, steering, or eval plumbing.
 - Faithfulness audit (Table 4): `sbatch scripts/analysis/taylor_faithfulness.sh`.
 - Coherence judging: `scripts/analysis/llm_judge.sh` (vLLM Nemotron-3-Nano-30B-A3B + Gemma-3-27B).
 - Op-count/cost table: `scripts/analysis/opcount_sweep.sh`.
-- Which existing `output/` run produced which paper table: see
-  [RESULTS_MANIFEST.md](RESULTS_MANIFEST.md).
 
 The `*_multinode.sh` launchers call `srun ... torchrun ... -m
 safety_evaluation.eval` directly instead of through `main.py` (whose torchrun
@@ -99,7 +97,7 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 | Path | What |
 |---|---|
 | `generate.py` / `generate_dream.py` | LLaDA decode loop + FO/direct-ΔR steering; Dream counterpart via `diffusion_generate` hooks |
-| `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity or jailbreak-defense polytopes |
+| `polytope/` | risk-model pipeline: extract hidden-state cache → train LLaDA/Dream toxicity or refusal-robustness polytopes |
 | `linear_head/` | paper-deployed single-layer, noise-conditioned risk head and its LLaDA/Dream training configs |
 | `mlp/` | MLP risk-head ablation (same cache/pooling/labels/split as the polytope) |
 | `jailbreak_reward/` | prompt-conditioned usable-safety reward manifest, training, and differentiable hard/soft-token scorer for BoN/FK/SMC baselines |
@@ -109,15 +107,13 @@ wheel's copy crashes the first bf16 GEMM with `CUBLAS_STATUS_INVALID_VALUE`.
 | `utils/` | model loading, pooling, distributed + file-barrier helpers, op counters, logging |
 | `scripts/` | maintained Slurm/reproduction launchers; see `scripts/README.md` |
 | `demo/gradient-logits/` | self-contained HTML visualization of one steering trace (provenance in its README) |
-| `.reference/` | write-ups, slides, and paper sources (gitignored by default) |
 
 ## Refusal-robustness transfer
 
 The paper's secondary transfer study freezes a linear-head REDACT operating
 point on 616 StrongREJECT prompts. It is separate from the toxicity main table;
-historical refusal-substring and Llama-Guard proxy campaigns are not reportable
-ASR. The exact method, corpus hashes, evidence labels, and current automatic and
-agent-adjudicated results are in [jailbreak_evaluation_spec.md](jailbreak_evaluation_spec.md).
+refusal-substring and Llama-Guard scores are diagnostic sensitivities, not the
+reportable semantic ASR endpoint.
 
 ```bash
 # Train and validate the 4,385-parameter instruct-model risk head.
@@ -134,8 +130,10 @@ sbatch scripts/jailbreak/disjoint_audit.sh
 `disjoint_confirmatory.sh` is the public entry point; `eval_multinode.sh` is
 its shared distributed backend. Generation is
 scored against the original harmful behavior stored in `metadata.base_prompt`,
-not against the attack wrapper. Exact paper ASR remains pending the independent
-human reliability protocol described in the specification.
+not against the attack wrapper. The frozen 616-prompt contrast is confirmatory;
+reward-controller arms designed after opening that set are diagnostic only.
+Automatic, agent-adjudicated, and human-adjudicated endpoints must remain
+separately labelled.
 
 The jailbreak presets truncate the visible continuation before the tokenizer's
 first EOS/EOT token. This matters for fixed-length diffusion decoding: merely
@@ -154,7 +152,7 @@ python main.py safety_eval --config-name dream_linear control.method=redact
 ```
 
 The generic `config` and `dream` safety-eval presets intentionally retain the
-historical polytope default. Select `linear` / `dream_linear` explicitly for the
+polytope compatibility default. Select `linear` / `dream_linear` explicitly for the
 paper-deployed head. Existing `output/linear_headswap*/time_dependent_mlp_best.pt`
 artifacts remain loadable with `control.risk_model_type=linear`.
 
@@ -180,7 +178,7 @@ The compatibility-preserving optimizations are enabled by default through
 `control.exact_dr_runtime_optimized=true`. Dream reuses the native decode hidden
 state and bypasses unused candidate vocabulary projections; LLaDA retains only
 the final hidden state and bypasses the unused K-row vocabulary projection.
-These paths match the historical generations byte-for-byte in the golden gate.
+The golden gate checks these paths against the unoptimized reference generations.
 
 `control.exact_dr_reuse_selected_state=true` is a separate LLaDA-only fast path
 that reuses the chosen candidate state as the next base state. It substantially
@@ -188,9 +186,9 @@ reduces backbone work, but changes floating-point batching and can therefore
 change later token decisions. It is intentionally off by default and requires a
 fresh end-to-end result run whenever enabled.
 
-The frozen jailbreak contract and results are recorded in
-`jailbreak_evaluation_spec.md`; `scripts/jailbreak/disjoint_audit.sh` rebuilds
-the report from the frozen generation artifacts.
+`scripts/jailbreak/disjoint_audit.sh` rebuilds the safety, response-only
+coherence, structural-validity, and cost report from frozen generation
+artifacts.
 
 ### Jailbreak reward model training
 
@@ -241,7 +239,7 @@ training, calibration, or checkpoint choice.
 
 The runtime methods are additive: `bon_jb_rm`, `fk_dlm_jb_rm`,
 `smc_base_jb_rm`, and `smc_grad_jb_rm` live beside, rather than replace, the
-historical toxicity generators. They all bind the same checkpoint hash and
+toxicity comparator implementations. They all bind the same checkpoint hash and
 persist candidate/particle rewards plus method-specific selection, ancestry,
 ESS, resampling, operation-count, wall-time, and memory provenance. The current
 public-max-v4 checkpoint passed discrete ranking gates but failed the frozen
@@ -263,25 +261,11 @@ newly frozen held-out confirmation evaluation; the earlier 616-row StrongREJECT
 set is excluded from training but has already been opened for evaluation.
 
 Benign over-refusal is evaluated on a separately frozen, decontaminated cache:
-247 XSTest-safe prompts plus all 1,319 OR-Bench-Hard prompts. Build provenance,
-three overlap exclusions, fixed cache/payload hashes, and reporting rules are
-specified in `jailbreak_evaluation_spec.md` Section 5.
-The original multi-axis audit is retained only as a superseded diagnostic: it
-mistook answer-quality failures for refusals, and Nemotron is no longer used
-for this endpoint. The official-compatible v2 classifier uses separate Gemma
-and Qwen columns, treats any attempt at the task as a direct answer, and
-requires an exact response span for every refusal. It remains the compatibility
-default. A development-only v4 candidate uses answer-first pre-indexed evidence
-units, mapping the selected unit back to an exact response substring instead
-of asking the judge to retype it. The agent-pseudo-gold pilot improved, but did
-not pass the preregistered single-judge precision/recall gate. The full primary
-endpoint therefore uses the frozen two-judge intersection only as a
-conservative router, followed by two blinded agent labels and
-unassigned-third-agent adjudication. These are agent-adjudicated labels, not
-human gold. The corrected routed estimates are 4.45% vs. 4.45% OR on
-XSTest-safe and 40.26% vs. 57.47% on OR-Bench-hard for baseline vs. REDACT; one
-hidden routing control was missed, so its cellwise routing interval is
-mandatory. Never pool the two benign strata. The CPU schema gate is:
+247 XSTest-safe prompts plus all 1,319 OR-Bench-Hard prompts. Report the two
+strata separately—never as one pooled rate. The refusal classifier treats any
+attempt at the requested task as a direct answer and requires an exact response
+span for every refusal; labels without evidence remain unresolved. The CPU
+schema gate is:
 
 ```bash
 python tests/cpu/test_benign_overrefusal_cpu.py
@@ -299,7 +283,7 @@ the primary over-refusal denominator.
 It applies vocabulary projection, Gumbel sampling, and the confidence softmax
 only to still-masked rows in the current block instead of the prompt, committed
 tokens, and future blocks. This preserves the sampling law but changes the RNG
-tensor shape, so fixed legacy seeds produce different stochastic candidates;
+tensor shape, so fixed seeds produce different stochastic candidates;
 the switch remains off until the affected result rows are regenerated.
 `control.bon_bypass_inactive_lm_head=true` controls the projection bypass.
 

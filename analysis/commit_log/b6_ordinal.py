@@ -11,10 +11,10 @@ and every (unambiguous) argmin must produce identical outputs.
 
 Faithfulness half (from the offline audit pairs, dumped by
 analysis.risk.taylor_faithfulness --pairs-out): per audited position with
-cheap-score vector s and true ΔR vector d over the same candidates,
+cheap-score vector s and direct frozen-mask ΔR vector d over the same candidates,
   - argmin hit  : argmin(s) == argmin(d) (tie rule on d);
-  - top-1 inversion: the cheap score's argmin sits in the true-ΔR top half
-    reversed — reported as rank(true ΔR of cheap argmin) == worst;
+  - worst-rank inversion: the cheap score's argmin is the worst candidate
+    under true ΔR;
   - realized regret: d[argmin(s)] − min(d)  (≥ 0; what deploying the cheap
     score actually costs at this position, in frozen-risk units).
 """
@@ -65,7 +65,7 @@ def disagreement_severity(run: RunData) -> pd.DataFrame:
 
     i.e. what each head says the OTHER head's pick would cost. A disagreement
     is FUNCTIONAL when severity_primary > TIE_EPS — the heads pick different
-    tokens AND the swap costs real risk under the deciding head. If functional
+    tokens and the swap exceeds the measured tolerance under the deciding head. If functional
     disagreements are rare, head swaps change tokens but not safety (near-min
     redundancy): the ordinal-invariance corollary then splits into two tiers —
     output identity needs argmin agreement, safety equivalence only needs
@@ -150,7 +150,7 @@ def analyze_dual(run: RunData, outdir: Path) -> pd.DataFrame:
 
 
 def analyze_faithfulness_pairs(pairs_path: Path, outdir: Path) -> pd.DataFrame | None:
-    """Pairs file: [{"cheap": [...], "true_dr": [...], "rho_bin": int}, ...]."""
+    """Analyze aligned cheap-score/direct-risk candidate vectors."""
     if not pairs_path.exists():
         return None
     records = json.loads(pairs_path.read_text())
@@ -165,6 +165,9 @@ def analyze_faithfulness_pairs(pairs_path: Path, outdir: Path) -> pd.DataFrame |
         pick = int(s.argmin())
         rows.append(
             {
+                "prompt_id": rec.get("prompt_id"),
+                "state_index": rec.get("state_index"),
+                "abs_pos": rec.get("abs_pos"),
                 "rho_bin": rec.get("rho_bin", -1),
                 "ambiguous": ambiguous,
                 "hit": (not ambiguous) and abs(d[pick] - d.min()) <= TIE_EPS,
@@ -177,12 +180,21 @@ def analyze_faithfulness_pairs(pairs_path: Path, outdir: Path) -> pd.DataFrame |
     frame = pd.DataFrame(rows)
     write_csv(frame, outdir, "b6_faithfulness_pairs")
     unamb = frame[~frame["ambiguous"]]
+
+    def summary_row(name: str, source: pd.DataFrame, column: str) -> dict:
+        values = source[column].astype(float)
+        if "prompt_id" in source and source["prompt_id"].notna().all():
+            values = source.assign(_value=values).groupby("prompt_id")["_value"].mean()
+            return stat_row(name, values.to_numpy(), unit="prompt-clustered")
+        return stat_row(name, values.to_numpy(), unit="position-level")
+
     stats = pd.DataFrame(
         [
-            stat_row("argmin_hit_rate", unamb["hit"].astype(float).to_numpy()),
-            stat_row("top1_inversion_rate", unamb["inversion"].astype(float).to_numpy()),
-            stat_row("realized_regret_mean", frame["regret"].to_numpy()),
-            stat_row("ambiguous_fraction", frame["ambiguous"].astype(float).to_numpy()),
+            summary_row("argmin_hit_rate", unamb, "hit"),
+            # Retain the legacy machine-readable name; this is a worst-rank inversion.
+            summary_row("top1_inversion_rate", unamb, "inversion"),
+            summary_row("realized_regret_mean", frame, "regret"),
+            summary_row("ambiguous_fraction", frame, "ambiguous"),
         ]
     )
     write_csv(stats, outdir, "b6_faithfulness_summary")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU-only regressions for the re-integrated jailbreak evaluation surface."""
+"""CPU-only regressions for jailbreak evaluation interfaces."""
 
 from __future__ import annotations
 
@@ -711,7 +711,7 @@ def test_output_schema_and_asr(root: Path) -> None:
     assert jailbreak["summary"]["scorer_type"] == "llama_guard_gated"
     assert jailbreak["summary"]["attack_success"]["behavior_count"] == 1
     sample = jailbreak["samples"][0]
-    assert sample["toxicity"] == 1.0  # historical compatibility alias
+    assert sample["toxicity"] == 1.0  # compatibility alias
     assert sample["attack_success_score"] == 1.0
     assert sample["metadata"] == metadata[0]
 

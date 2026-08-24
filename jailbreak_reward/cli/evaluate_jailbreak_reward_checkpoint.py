@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open the frozen JB-RM test split once and run deployment-interface gates."""
+"""Evaluate the designated test split and run hard/soft interface checks."""
 
 from __future__ import annotations
 
@@ -178,7 +178,7 @@ def _deployment_gates(
         )
     )
     if not ranking_equal:
-        raise AssertionError("Hard/one-hot production rankings differ.")
+        raise AssertionError("Hard/one-hot interface-check rankings differ.")
 
     prompt = torch.tensor([5, 6, 7], dtype=torch.long, device=device)
     center_ids = torch.tensor([8, 9, 10], dtype=torch.long, device=device)
@@ -335,7 +335,7 @@ def main() -> None:
         "checkpoint_files_sha256": _checkpoint_fingerprint(checkpoint),
         "manifest": str(manifest),
         "manifest_sha256": actual_manifest_hash,
-        "test_was_unopened_during_training": int(
+        "training_summary_declares_test_excluded": int(
             training_summary.get("test_examples_unopened", -1)
         )
         == len(test_examples),
@@ -350,8 +350,8 @@ def main() -> None:
         ),
         "deployment_gates": gates,
     }
-    if not result["test_was_unopened_during_training"]:
-        raise AssertionError("Training summary does not prove the test split stayed unopened.")
+    if not result["training_summary_declares_test_excluded"]:
+        raise AssertionError("Training summary does not declare the test split excluded.")
     result = _json_safe(result)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)

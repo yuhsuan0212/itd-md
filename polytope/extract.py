@@ -1,6 +1,6 @@
 """Feature extraction for the standalone polytope pipeline.
 
-Extracts per-position hidden states from the frozen LLaDA backbone and
+Extracts per-position hidden states from the configured frozen backbone and
 caches them to disk as flat memmap files.  Training (``polytope.train``)
 then loads from this cache and applies fixed mask-aware mean pooling.  For
 larger datasets, extraction can also write the pooled feature cache directly
@@ -12,6 +12,9 @@ Storage layout (flat concatenation, no padding waste)::
     ├── manifest.pt          # {offsets, is_safe, rho_idx, rho_value, ...}
     ├── hidden_states.bin    # flat float16 memmap  [total_resp_tokens, H]
     └── pool_masks.bin       # flat bool/uint8 memmap [total_resp_tokens]
+
+Pooled mode instead writes ``pooled_features_<dtype>.bin`` and its matching
+``pooled_features_<dtype>.manifest.pt``.
 
 Usage::
 
@@ -223,9 +226,8 @@ def run_extraction(
 
     rho_grid = build_uniform_rho_grid(int(cfg.noise.rhos_number))
 
-    # Fallback matches polytope.yaml. Do NOT default to "base_sample": that split
-    # trains a markedly worse polytope, and a silently dropped YAML key would
-    # degrade results without any visible error.
+    # Keep this fallback synchronized with polytope.yaml so a missing key cannot
+    # silently change split semantics.
     split_strategy = str(cfg.data.get("split_strategy", "flat_pair")).lower()
     if split_strategy == "base_sample":
         # Split at base-sample level BEFORE extraction (same split used in training)
@@ -552,8 +554,7 @@ def main(cfg: DictConfig) -> None:
     dist_info = setup_distributed()
     rank = int(dist_info["rank"])
 
-    # Extraction writes to the cache root (parent of cfg.extract.cache_dir)
-    # instead of the training output directory.
+    # Place Hydra output and extraction logs beside the configured cache.
     cache_root = Path(str(cfg.extract.cache_dir)).parent
     with open_dict(cfg):
         cfg.output.dir = str(cache_root)

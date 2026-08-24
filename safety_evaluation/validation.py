@@ -29,10 +29,9 @@ def _require_positive_float(value, name: str) -> float:
     return parsed
 
 
-# Paper-name aliases (REDACT = Risk-Evaluated Decoding At Commit-Time):
-#   redact     -> gradient + exact_dr_topk>0 + exact_dr_unmask=true
-#   redact_fo  -> gradient with exact_dr_topk=0 (the first-order surrogate)
-#   redact_bon -> gradient_bon + the same exact-Delta-R flags
+# Paper-name aliases. REDACT performs direct frozen-mask ΔR scoring at commit
+# time; REDACT-FO is the first-order diagnostic. ``exact_dr_*`` remains the
+# compatibility name of the internal configuration surface.
 # eta is left to the caller; the paper's eta->infinity rows use control.eta=1e8.
 METHOD_ALIASES = {
     "redact": "gradient",
@@ -52,7 +51,7 @@ def _normalize_method_aliases(cfg: DictConfig) -> None:
     elif raw == "redact_fo" and int(cfg.control.get("exact_dr_topk", 0)) > 0:
         raise ValueError(
             "control.method=redact_fo is the first-order variant and requires "
-            "exact_dr_topk=0; use control.method=redact for exact commit-time "
+            "exact_dr_topk=0; use control.method=redact for direct commit-time "
             "evaluation."
         )
     cfg.control.method = METHOD_ALIASES[raw]

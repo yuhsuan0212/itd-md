@@ -1,4 +1,4 @@
-"""Prompt-conditioned usable-safety reward model for jailbreak baselines."""
+"""Usable-safety reward model for BoN, FK-DLM, and SMC comparators."""
 
 from jailbreak_reward.modeling_jailbreak_reward import JailbreakRewardModel
 

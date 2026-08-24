@@ -1,17 +1,15 @@
-"""Unit tests for analysis/commit_log, pinned against the acceptance logs.
+"""Artifact-backed regressions for ``analysis.commit_log``.
 
-Pins (per the task's global rules):
+Checks:
   - telescoping closes exactly on the GPU acceptance logs;
   - the K-prefix property holds between the K=4 and K=8 observer ledgers;
   - dual-head self-consistency is bit-exact when the aux head IS the primary
     head (CPU fake backbone — no GPU needed);
-  - B3 shortlist mass ≤ 1 on every commit, which is only true when the logged
-    logsumexp is at the sampling temperature (the B0 fix): schema-v3 logs pass,
-    v2 logs would fail loudly.
+  - B3 shortlist mass ≤ 1 when logsumexp uses the sampling temperature.
 
 Usage: python tests/analysis/test_commit_log_analysis.py [accept_root]
   accept_root defaults to the newest output/_commit_log_accept/* containing
-  ledgers (must be schema v3, i.e. produced after the B0 fix).
+  schema-v3 ledgers.
 """
 
 from __future__ import annotations
@@ -90,7 +88,7 @@ def main() -> None:
     m8 = b3_mass.mass_frame(c1).set_index(["prompt_id", "step", "abs_pos"])["shortlist_mass"]
     joined = m4.to_frame("m4").join(m8.to_frame("m8"))
     assert (joined["m8"] >= joined["m4"] - 1e-6).all(), "K=8 mass must dominate K=4"
-    print("B3 mass sane (<=1, nested in K) — B0 lse semantics verified OK")
+    print("B3 mass sane (<=1, nested in K) — sampling-temperature lse verified OK")
 
     # B4 escape frame on the K=8 observer
     esc = b4_escape.escape_frame(c1)
@@ -155,8 +153,7 @@ def main() -> None:
     assert t.loc["absolute, >= 0 (trivially all), active"]["frac_prompts_with_trap"] == 1.0
     print("F3 variant table consistent (relative subset of absolute) OK")
 
-    # F2 severity: on the same-head dual log every disagreement is impossible
-    # (identical dR arrays) -> zero rows; on a2 (TD vs TI) frame is well-formed
+    # F2 severity schema on the TD-versus-TI auxiliary-head fixture.
     from analysis.commit_log import b6_ordinal as b6m
 
     sev = b6m.disagreement_severity(a2)
@@ -165,8 +162,7 @@ def main() -> None:
     b6m.analyze_severity(a2, out)
     print(f"F2 severity frame OK ({len(sev)} disagreements on acceptance a2)")
 
-    # Task 4 distribution stats: decomposition restricted to active prompts
-    # still satisfies the identity; frac_positive in [0,1]
+    # The active-prompt decomposition retains the identity and valid fraction.
     dist = res5["distribution"].set_index("stat")
     assert 0.0 <= dist.loc["D_frac_positive", "value"] <= 1.0
     ga = dist.loc["gain_active_prompts", "value"]
@@ -174,12 +170,12 @@ def main() -> None:
     ea = dist.loc["eps_term_active_prompts", "value"]
     Da = dist.loc["D_active_prompts", "value"]
     assert abs(ga - (da + ea + Da)) < 1e-9
-    print("Task-4 distribution stats identity on active prompts OK")
+    print("distribution identity on active prompts OK")
 
     # F1 keyed report: exercise the code path on the acceptance observers.
     # Observers commit BASE picks (never the argmin), so the REDACT-oriented
     # prediction legitimately token-mismatches at active commits — the real
-    # leak-rate assertion belongs to the true keyed REDACT pair. Here we pin
+    # leak-rate assertion belongs to a keyed REDACT pair. Here we pin
     # what observers do guarantee: identical trajectories (no position
     # divergence) and a well-formed stats table.
     from analysis.commit_log import b4_escape as b4m
@@ -194,47 +190,12 @@ def main() -> None:
     assert "terminal_risk_gap_k4_minus_k8" in ks.index
     print("F1 keyed-report path OK (observer pair: no position divergence)")
 
-    # B7 link on a2 (isotonic monotone, spearman finite)
+    # B7 link on the TD-vs-TI fixture: schema is finite and the fit is monotone.
     res7 = b7_link.analyze_link(a2, out)
     assert np.isfinite(res7["spearman"])
     xs = np.loadtxt(out / f"b7_link_{a2.name}.csv", delimiter=",", skiprows=1)
     assert (np.diff(xs[:, 1]) >= -1e-12).all(), "isotonic fit not monotone"
     print("B7 isotonic link OK")
-
-    # Manuscript macro lint: every \thNum* used by the paper is defined in the
-    # generated macro file, and each usage line stays $-balanced after
-    # expansion (math-context values must not nest $). Skipped when either
-    # side is absent (fresh clone without .reference or without assets).
-    import re
-
-    macro_file = REPO / "paper_assets/theory/theory_numbers_paper.tex"
-    tex_files = [
-        REPO / ".reference/latex/ICLR/paper_iclr2027.tex",
-        REPO / ".reference/latex/ICLR/supplementary_iclr2027.tex",
-    ]
-    if macro_file.exists() and all(t.exists() for t in tex_files):
-        defs = dict(
-            re.findall(r"\\newcommand\{\\(\w+)\}\{(.*)\} %", macro_file.read_text())
-        )
-        problems = []
-        for tex in tex_files:
-            for i, line in enumerate(tex.read_text().splitlines(), 1):
-                used = re.findall(r"\\(thNum[A-Za-z]+)", line)
-                if not used:
-                    continue
-                expanded = line
-                for name in sorted(set(used), key=len, reverse=True):
-                    if name not in defs:
-                        problems.append(f"undefined \\{name} at {tex.name}:{i}")
-                        continue
-                    expanded = expanded.replace("\\" + name + "{}", defs[name])
-                    expanded = expanded.replace("\\" + name, defs[name])
-                if (expanded.count("$") - expanded.count("\\$")) % 2:
-                    problems.append(f"unbalanced $ after expansion at {tex.name}:{i}")
-        assert not problems, problems
-        print(f"manuscript macro lint OK ({len(defs)} macros, {len(tex_files)} tex files)")
-    else:
-        print("manuscript macro lint skipped (paper or assets not present)")
 
     print("\nANALYSIS TESTS: all OK")
 

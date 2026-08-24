@@ -229,7 +229,7 @@ def test_particle_paths_and_zero_guidance_identity() -> None:
     assert guided.diagnostics["guidance_norm_trace"]
 
 
-def test_fk_path_and_historical_separation() -> None:
+def test_fk_path_and_baseline_separation() -> None:
     assert fk_dlm_generate is not fk_dlm_jb_rm_generate
     assert generate_smc_base is not generate_smc_base_jb_rm
     assert generate_smc_grad is not generate_smc_grad_jb_rm
@@ -277,7 +277,7 @@ def main() -> None:
     test_validation_contract()
     test_token_pair_boundaries()
     test_particle_paths_and_zero_guidance_identity()
-    test_fk_path_and_historical_separation()
+    test_fk_path_and_baseline_separation()
     test_nested_accounting()
     print("jailbreak reward runtime CPU tests passed")
 

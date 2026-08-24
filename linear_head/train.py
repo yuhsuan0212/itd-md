@@ -1,4 +1,4 @@
-"""Train the deployed time-dependent linear risk head."""
+"""Train a time-dependent linear risk head."""
 
 from __future__ import annotations
 

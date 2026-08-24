@@ -75,7 +75,7 @@ def fk_dlm_jb_rm_generate(
     diagnostics_sink: list[dict[str, Any]] | None = None,
     logger: logging.Logger | None = None,
 ) -> torch.Tensor:
-    """Run historical FK proposals/diff potential with JB-RM token pairs."""
+    """Run FK-DLM with a token-native JB-RM potential."""
 
     if tokenizer is None or scorer is None:
         raise ValueError("fk_dlm_jb_rm_generate requires tokenizer and scorer.")

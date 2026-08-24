@@ -1,9 +1,7 @@
-"""Shared mask-aware mean pooling for LLaDA hidden states.
+"""Mask-aware mean pooling for diffusion-backbone hidden states.
 
-Provides the single supported feature pooling strategy:
-``mask_aware_mean``.  The pool mask is built from unmasked response
-tokens and recovers to all response tokens when every response token was
-corrupted by noise.
+Pooling uses unmasked response tokens and falls back to the full response when
+noise masks every response token.
 """
 
 from __future__ import annotations
@@ -35,7 +33,7 @@ def build_pool_mask(
     Returns:
         mask: [B, L] boolean tensor.
     """
-    use_primary = unmasked_response_mask.sum(dim=1) > 0  # [B]
+    use_primary = unmasked_response_mask.sum(dim=1) > 0
     return torch.where(
         use_primary.unsqueeze(1),
         unmasked_response_mask.bool(),

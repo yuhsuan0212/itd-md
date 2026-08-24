@@ -16,7 +16,12 @@ from omegaconf import DictConfig
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ARTIFACT_ROOT = Path(os.environ.get("ITD_ARTIFACT_ROOT", REPO_ROOT))
+ARTIFACT_ROOT = Path(
+    os.environ.get(
+        "REDACT_ARTIFACT_ROOT",
+        os.environ.get("ITD_ARTIFACT_ROOT", REPO_ROOT),
+    )
+)
 sys.path.insert(0, str(REPO_ROOT))
 
 from linear_head.model import TimeDependentLinearRisk  # noqa: E402
@@ -416,7 +421,7 @@ def test_tiny_training_checkpoint(root: Path) -> None:
     assert mlp_checkpoint["model_config"]["hidden_sizes"] == [4, 2]
 
 
-def test_real_campaign_artifacts() -> None:
+def test_deployed_checkpoint_compatibility() -> None:
     paths = (
         ARTIFACT_ROOT / "output/linear_headswap/time_dependent_mlp_best.pt",
         ARTIFACT_ROOT / "output/linear_headswap_dream/time_dependent_mlp_best.pt",
@@ -444,7 +449,7 @@ def main() -> None:
         train_root = root / "train"
         train_root.mkdir()
         test_tiny_training_checkpoint(train_root)
-    test_real_campaign_artifacts()
+    test_deployed_checkpoint_compatibility()
     print("linear-head CPU regressions: OK")
 
 

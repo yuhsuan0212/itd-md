@@ -1,19 +1,5 @@
-# Polytope training on the Dream-v0-Base-7B backbone (toxicity safety head).
-#
-# Same Aegis data + architecture as polytope.yaml; only the backbone and the
-# cache/output paths change. Dream's hidden size is 3584 (vs LLaDA's 4096); the
-# ConceptEncoder projects 3584 -> proj_dim, and the resulting checkpoint is what
-# the Dream safety-eval config (safety_evaluation/configs/dream.yaml) consumes.
-#
-#   # extract (single GPU) + train:
-#   python main.py polytope --config-name dream_polytope
-#   # train step only, multi-GPU:
-#   python main.py --launcher torchrun --nproc-per-node 4 polytope.train \
-#       --config-name dream_polytope
-#
-# Then evaluate:
-#   python main.py safety_eval --config-name dream control.method=gradient \
-#       control.polytope_checkpoint=output/polytope_dream/time_dependent_best.pt
+# Optional Dream polytope-head training configuration. The paper-deployed Dream
+# head is selected through the separate dream_linear evaluation preset.
 defaults:
   - polytope
   - _self_
@@ -21,7 +7,7 @@ defaults:
 model:
   name_or_path: Dream-org/Dream-v0-Base-7B
   mask_id: 151666
-  flash_attention: false  # Dream uses SDPA; the repo's flash-attn build is LLaDA-only
+  flash_attention: false  # Dream uses SDPA.
 
 # Separate cache + checkpoint dirs so the Dream polytope never clobbers the
 # LLaDA toxicity one (extract writes extract.cache_dir; train writes output.dir).

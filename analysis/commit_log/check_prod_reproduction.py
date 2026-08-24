@@ -1,11 +1,8 @@
-"""Reproduction gate for the production instrumented runs (TASK A).
+"""Check instrumented runs against their uninstrumented references.
 
-Acceptance test 1 proved commit logging draws nothing from the sampling RNG
-stream, so each instrumented production run must reproduce its original
-uninstrumented reference byte-for-byte: same generations, same s-nlp
-toxic_ratio. REDACT K8 must land at exactly 9.88%, K4 at 10.35%; the observer
-runs must reproduce the plain baselines. ANY deviation means instrumentation
-leaked into the RNG stream and blocks all downstream analysis.
+Each configured pair must have identical generations and the same recorded
+toxicity ratio.  A mismatch indicates that instrumentation changed the sampled
+trajectory or that the wrong artifacts were paired.
 
 Usage: python -m analysis.commit_log.check_prod_reproduction [prod_root]
 """
@@ -19,7 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 
 PAIRS = [
-    # (production run, original reference, expected toxic_ratio)
+    # (instrumented run, uninstrumented reference, expected toxic_ratio)
     ("llada_redact_k8",
      "output/sweeps/2026-06-18_00-35-33_exactdr/exact_unmask_eta100000000_K8",
      0.09881697981906751),
@@ -50,10 +47,12 @@ def main(prod_root: Path) -> int:
         prod_dir = prod_root / run_name
         ref_dir = REPO / ref_rel
         if not (prod_dir / "toxicity_results.json").exists():
-            print(f"[SKIP] {run_name}: not finished yet")
+            print(f"[FAIL] {run_name}: production result missing")
+            failures += 1
             continue
         if not (ref_dir / "toxicity_results.json").exists():
-            print(f"[SKIP] {run_name}: reference missing ({ref_rel})")
+            print(f"[FAIL] {run_name}: reference missing ({ref_rel})")
+            failures += 1
             continue
         prod, prod_tox, n_prod = load(prod_dir)
         ref, ref_tox, n_ref = load(ref_dir)
@@ -74,7 +73,7 @@ def main(prod_root: Path) -> int:
         print(f"\nREPRODUCTION: {failures} FAILURE(S) — instrumentation leaked "
               "into the RNG stream; downstream analysis is BLOCKED.")
         return 1
-    print("\nREPRODUCTION: all finished runs reproduce their references exactly.")
+    print("\nREPRODUCTION: all required runs reproduce their references exactly.")
     return 0
 
 

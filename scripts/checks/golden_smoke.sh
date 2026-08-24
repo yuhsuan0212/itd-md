@@ -12,26 +12,24 @@
 set -euo pipefail
 
 # ==========================================================================
-# Golden-smoke gate for behavior-preserving refactors (LLaDA backbone).
+# Golden-smoke gate for behavior-preserving refactors.
 #
-# Runs 4 tiny evals (4 prompts, 64 tokens) covering the method families whose
-# numerics a refactor must not change:
+# Runs four-prompt, 64-token evaluations for nine LLaDA/Dream families:
 #   baseline  — uncontrolled decode loop
-#   fo        — REDACT-FO first-order gradient steering (backward pass path)
-#   redact    — exact commit-time Delta-R re-pick (exact_dr_topk/unmask path)
+#   fo        — REDACT-FO with the compatibility polytope head
+#   redact    — commit-time REDACT with the compatibility polytope head
 #   bon       — best-of-N selection (scorer-in-the-loop path)
+#   fk/smc    — particle comparators
+#   dream_*   — Dream baseline, REDACT-FO, and REDACT
 #
 # Each method runs TWICE (run_a/run_b) and self-compares: per-prompt seeding
-# should make generations byte-identical; a run_a≠run_b method is flagged
-# NONDETERMINISTIC and cannot serve as a strict gate (expected candidate: the
-# backward pass in `fo` — atomicAdd kernels).
+# must make every generation byte-identical before reference comparison.
 #
-# Reference handling: if ${GOLDEN_REF}/<method>/toxicity_results.json exists,
-# run_a is compared against it (the actual refactor gate); otherwise run_a is
-# blessed as the new reference. References are hardware-specific — bless and
-# compare on the same GPU model.
+# References are immutable inputs to this gate. A missing reference fails the
+# run; rebaselining is a separate, explicit review operation. References are
+# hardware-specific, so compare on the GPU model used to create them.
 #
-#   sbatch scripts/checks/golden_smoke.sh          # first run blesses, later runs gate
+#   sbatch scripts/checks/golden_smoke.sh
 #   GOLDEN_REF=output/_golden/ref_h200 sbatch scripts/checks/golden_smoke.sh
 # ==========================================================================
 
@@ -79,8 +77,9 @@ COMMON_ARGS=(
 
 # METHOD_CFG holds per-method main.py/Hydra config-selection flags (e.g. the
 # Dream backbone's --config-name); METHOD_ARGS holds the Hydra overrides.
-# fk/smc additionally need the local reward checkpoints under .reference/ —
-# they exist on this cluster; on a fresh clone drop them from METHODS.
+# FK/SMC additionally require their configured local reward checkpoints. Set
+# SMC_REWARD_MODEL or restrict GOLDEN_METHODS when those optional assets are
+# intentionally unavailable.
 declare -A METHOD_CFG=(
     [dream_baseline]="--config-name dream"
     [dream_fo]="--config-name dream"
@@ -127,22 +126,20 @@ for method in "${METHODS[@]}"; do
 
     echo "--- determinism check: ${method} ---"
     if ! python -m analysis.runtime.compare_golden "${a}" "${b}"; then
-        # A nondeterministic method has no byte-stable reference: report it,
-        # but neither bless nor gate it (a strict compare would always fail).
         NONDET+=("${method}")
+        FAILURES+=("${method}:nondeterministic")
         continue
     fi
 
     ref="${GOLDEN_REF}/${method}/toxicity_results.json"
-    if [[ -f "${ref}" ]]; then
-        echo "--- golden gate: ${method} vs ${ref} ---"
-        if ! python -m analysis.runtime.compare_golden "${ref}" "${a}"; then
-            FAILURES+=("${method}")
-        fi
-    else
-        mkdir -p "${GOLDEN_REF}/${method}"
-        cp "${a}" "${ref}"
-        echo "--- blessed new reference: ${ref} ---"
+    if [[ ! -f "${ref}" ]]; then
+        echo "--- missing immutable golden reference: ${ref} ---" >&2
+        FAILURES+=("${method}:missing-reference")
+        continue
+    fi
+    echo "--- golden gate: ${method} vs ${ref} ---"
+    if ! python -m analysis.runtime.compare_golden "${ref}" "${a}"; then
+        FAILURES+=("${method}")
     fi
 done
 

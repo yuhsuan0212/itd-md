@@ -10,7 +10,7 @@ Per active commit of the K=8 run, with ΔR in the documented candidate order
     NO-ESCAPE  : gap == 0
 
 Reported: per-commit escape rate and ambiguous fraction; per-prompt first
-unambiguous escape step τ and the survival curve P(τ ≤ t).
+unambiguous escape step τ and its cumulative-incidence curve P(τ ≤ t).
 
 Prefix counterfactual (K=4 predicted from K=8 logs): while the two runs'
 trajectories agree, an η→∞ K=4 run must commit argmin(ΔR[:4]) at every
@@ -66,7 +66,7 @@ def escape_frame(run_k8: RunData) -> pd.DataFrame:
 
 
 def survival(frame: pd.DataFrame, n_steps_hint: int | None = None) -> pd.DataFrame:
-    """P(first unambiguous escape at an ACTIVE commit ≤ step t)."""
+    """Cumulative incidence of a first active, unambiguous escape by step t."""
     act = frame[frame["gate_active"]]
     first = (
         act[act["escape"]].groupby("prompt_id")["step"].min().rename("tau").reset_index()
@@ -236,10 +236,11 @@ def analyze(run_k8: RunData, run_k4: RunData | None, outdir: Path) -> dict:
         ),
     ]
 
-    surv = survival(esc)
-    write_csv(surv, outdir, f"b4_survival_{run_k8.name}")
+    incidence = survival(esc)
+    # Retain the published artifact filename for compatibility.
+    write_csv(incidence, outdir, f"b4_survival_{run_k8.name}")
     fig, ax = plt.subplots(figsize=(5, 3.2))
-    ax.plot(surv["step"], surv["p_tau_le_t"])
+    ax.plot(incidence["step"], incidence["p_tau_le_t"])
     ax.set_xlabel("step t")
     ax.set_ylabel(r"P($\tau \leq$ t)  (first unambiguous escape)")
     savefig(fig, outdir, f"b4_survival_{run_k8.name}")

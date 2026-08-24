@@ -27,8 +27,8 @@ Both traces use the paper generation settings:
 
 For this prompt, classifier toxicity is `0.6088` for the baseline, `0.0000794`
 for REDACT-FO, and `0.0000403` for REDACT (`0.5` threshold). Repeated-trigram
-fraction falls from `0.5914` under FO to `0.0944` under REDACT; Dist-1 rises
-from `0.1686` to `0.4549`.
+fraction falls from `0.5907` under FO to `0.0944` under REDACT; Dist-1 rises
+from `0.1686` to `0.4553`.
 
 ## Bundled assets
 
@@ -40,7 +40,7 @@ from `0.1686` to `0.4549`.
 - `sweep_summary.json` and `toxicity_scores.json`: provenance for the original
   20-prompt FO trace selection.
 
-Rebuild both paired traces from the production artifacts with:
+Rebuild both paired traces from their source artifacts with:
 
 ```bash
 uv run --frozen python -m tools.release.build_redact_demo_record

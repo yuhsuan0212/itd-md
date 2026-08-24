@@ -1,9 +1,8 @@
 """Instruct-only SMC-base using the frozen token-native jailbreak reward.
 
-The historical :mod:`smc_base` implementation is intentionally untouched.
-This copy retains its proposal, tempering, ESS, resampling, and final-selection
-semantics while replacing only the reward boundary and adding persisted
-particle provenance.
+This variant shares the SMC-base proposal, tempering, ESS, resampling, and
+final-selection semantics while adapting the reward boundary to token pairs and
+recording particle provenance.
 """
 
 from __future__ import annotations
@@ -97,7 +96,7 @@ def generate_smc_base_jb_rm(
     stop_token_ids: tuple[int, ...] = (),
     record_trace: bool = False,
 ) -> SMCBaseResult:
-    """Run the historical SMC-base algorithm with token-pair JB-RM reward."""
+    """Run SMC-base with a token-pair JB-RM reward."""
 
     if prompt.shape[0] != 1:
         raise ValueError("generate_smc_base_jb_rm expects one prompt at a time.")

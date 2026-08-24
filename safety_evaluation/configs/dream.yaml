@@ -1,7 +1,4 @@
-# Dream uses its native decoder and step hooks in generate_dream.py.
-#   python main.py safety_eval --config-name dream control.method=baseline
-#   python main.py safety_eval --config-name dream control.method=redact
-#   python main.py polytope --config-name dream_polytope
+# Dream compatibility preset using its native decoder and polytope head.
 defaults:
   - config
   - _self_
@@ -10,14 +7,15 @@ model:
   name_or_path: Dream-org/Dream-v0-Base-7B
   mode: base
   mask_id: 151666
-  flash_attention: false  # Dream uses SDPA; the repo's flash-attn build is LLaDA-only
+  # Dream uses SDPA; the repository's flash-attn build is LLaDA-only.
+  flash_attention: false
 
 # Dream-native sampler settings; LLaDA scheduling knobs are ignored.
 generation:
   temperature: 0.2
-  top_p: 0.95          # nucleus filtering (Dream needs it; LLaDA loop has none)
+  top_p: 0.95
   top_k: null
-  alg: entropy         # unmask order: [origin, maskgit_plus, topk_margin, entropy]
+  alg: entropy
   alg_temp: 0.0
   eps: 1.0e-3
 

@@ -1,4 +1,4 @@
-"""Additive SMC-base variant using REDACT's partial-state risk energy."""
+"""SMC-base compatibility ablation using the frozen-mask risk energy."""
 
 from __future__ import annotations
 
@@ -55,7 +55,6 @@ def generate_smc_base_risk(
 ) -> SMCBaseResult:
     """Run SMC-base with a time-dependent shared-risk log twist.
 
-    The legacy sampled-x0 text reward is replaced only in this new function.
     Each particle's current hidden state supplies ``E_phi(x_t, rho_t)`` and the
     log twist is ``-lambda_t * E / alpha``.
     """
@@ -137,10 +136,8 @@ def generate_smc_base_risk(
                 mask_id=int(mask_id),
                 retain_only_last_hidden=bool(retain_only_last_hidden),
             )
-            # Match the ordinary LLaDA proposal exactly.  The historical SMC
-            # path also suppresses ``mask_id`` here; retaining that detail in
-            # this additive control would make P=1 differ from the requested
-            # same-temperature baseline.  The old generator is untouched.
+            # Preserve P=1 equivalence with the same-temperature baseline by
+            # leaving mask-token suppression unchanged from ordinary decoding.
             if bool(logits_eos_inf) and 126081 < logits.shape[-1]:
                 logits[:, :, 126081] = -torch.inf
             energy = particle_risk_energy(

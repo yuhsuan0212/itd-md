@@ -1,9 +1,4 @@
-"""
-Shared logging utilities for ITD-MD.
-
-Provides a rank-aware logger and a Slurm-compatible progress tracker
-that outputs plain-text lines instead of carriage-return progress bars.
-"""
+"""Rank-aware logging and non-interactive progress reporting."""
 
 import logging
 import sys
@@ -19,7 +14,7 @@ _DEFAULT_DATEFMT = "%Y-%m-%d %H:%M:%S"
 
 
 def get_logger(
-    name: str = "itd-md",
+    name: str = "redact",
     rank: int = 0,
     log_file: str | Path | None = None,
     level: int = logging.INFO,
@@ -87,12 +82,11 @@ def get_logger(
 
 
 class ProgressLogger:
-    """Slurm-friendly progress tracker.
+    """Plain-text progress tracker for non-interactive output.
 
     Wraps an iterable and periodically emits a plain-text log line via
     ``logger.info``.  Unlike ``tqdm``, output does **not** rely on
-    carriage returns so it works correctly in non-TTY environments
-    (e.g. Slurm ``--output`` log files).
+    carriage returns, so it works in non-TTY logs such as batch-job output.
 
     Example::
 
@@ -100,9 +94,6 @@ class ProgressLogger:
         for batch in ProgressLogger(dataloader, logger, desc="Generating"):
             ...
 
-    Each log line looks like::
-
-        INFO | 2025-02-14 17:30:00 | [Generating]  128/3108 ( 4.1%)  elapsed=00:02:15  ETA=00:52:30
     """
 
     def __init__(
@@ -198,16 +189,11 @@ def route_rank0_logger_to_hydra(
     *,
     rank: int,
 ) -> logging.Logger:
-    """Let rank-0 logs flow into Hydra's root handlers/file log.
+    """Route rank-0 records through Hydra's root handlers.
 
     ``get_logger`` installs its own stdout/file handlers and disables
-    propagation by default.  For ``eval.py`` we want the main rank-0 logs to
-    land in Hydra's ``eval.log`` as well, so we clear the local handlers and
-    re-enable propagation.  We also fix any intermediate parent loggers
-    (notably ``safety_eval`` when routing ``safety_eval.main``), otherwise a
-    parent with ``propagate=False`` can still swallow the record before it
-    reaches Hydra's root handlers.  Non-zero ranks keep their existing
-    behaviour.
+    propagation by default. Rank 0 clears handlers through the parent chain and
+    re-enables propagation; nonzero ranks retain their current behavior.
     """
     if rank != 0:
         return logger

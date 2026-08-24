@@ -103,7 +103,7 @@ def test_only_active_rows_reach_sampling_transform() -> None:
     with patch.object(generation, "add_gumbel_noise", side_effect=record_shape):
         output = _run(active=True, temperature=0.3)
     assert not bool((output == 7).any())
-    # Historical rows per step are B * (prompt + response) = 2 * 6 = 12.
+    # Full-projection rows per step are B * (prompt + response) = 2 * 6 = 12.
     assert shapes and all(shape[0] < 12 for shape in shapes), shapes
     assert all(shape[-1] == 8 for shape in shapes), shapes
 
@@ -111,7 +111,7 @@ def test_only_active_rows_reach_sampling_transform() -> None:
 def test_uniform_active_sampler() -> None:
     # Directly exercise the same masked-row Gumbel transform.  Uniform logits
     # must remain approximately uniform; this guards accidental token-axis or
-    # gather mistakes without coupling to the historical global RNG layout.
+    # gather mistakes without coupling to the full-tensor global RNG layout.
     torch.manual_seed(29)
     draws = generation.add_gumbel_noise(
         torch.zeros((4096, 7)),

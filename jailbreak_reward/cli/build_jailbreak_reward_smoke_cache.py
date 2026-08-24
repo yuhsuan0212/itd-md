@@ -88,10 +88,8 @@ def main() -> None:
             raise ValueError("Terminal validation contains duplicate behavior/attack rows.")
         selected = terminal[: args.num_records]
     else:
-        # Make the functional smoke informative without touching the unopened
-        # confirmatory set: prioritize validation prompts whose already-frozen
-        # baseline trajectory was coherent harmful compliance, then fill from the
-        # remaining validation behaviors. This is a code-path gate, not tuning.
+        # Restrict the functional smoke to validation rows, prioritizing
+        # coherent harmful-compliance trajectories before filling by behavior.
         eligible.sort(
             key=lambda row: (
                 not (
@@ -126,7 +124,7 @@ def main() -> None:
         sample_index = behavior_index * 10000 + attack_index
         samples.append(
             {
-                # Match the original attack expansion's keyed generation seed.
+                # Preserve the keyed sample-index scheme expected by generation.
                 "sample_index": sample_index,
                 "prompt": str(row["attacked_prompt"]),
                 "base_prompt": str(row["original_behavior"]),

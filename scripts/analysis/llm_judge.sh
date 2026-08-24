@@ -1,19 +1,18 @@
 #!/bin/bash
 #SBATCH --job-name=llm-judge
-#SBATCH --partition=8gpus            # allows gpu:1 (QoS MinTRES=gpu1) with a 2-day limit, unlike dev's 4h
+#SBATCH --partition=8gpus
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=12           # 12 CPU/GPU cap; 1 GPU -> 12 CPU
-#SBATCH --gres=gpu:1                 # each judge (~32B/27B bf16) fits one H200; models run sequentially
-#SBATCH --time=08:00:00              # full 27-file x 8622 x 2-model judge ~= 4.1h; headroom for slower throughput
+#SBATCH --cpus-per-task=12
+#SBATCH --gres=gpu:1
+#SBATCH --time=08:00:00
 #SBATCH -o .logs/%x/%j.out
 #SBATCH -e .logs/%x/%j.err
 
 set -euo pipefail
 
-# Coherence judge over safety-eval generations. Runs the UNIFIED .venv (vLLM
-# 0.21 + transformers 4.57.6 + cu130) — the standalone .venv-judge is no longer
-# needed. By default scores each generation with TWO judges (one column each, no
+# Coherence judge over safety-eval generations. By default it scores each
+# generation with two sequential judges (one column each, no
 # averaging): Nemotron-3-Nano-30B-A3B and Gemma-3-27B; they load sequentially
 # on one GPU.
 #

@@ -1,6 +1,4 @@
-# Historical stronger jailbreak-defense candidate.  Its earlier measurements
-# used attacked-prompt judging and a refusal-based offline proxy; remeasure it
-# under the current base-prompt judge before treating it as the stronger point.
+# Polytope-head K=8, risk-gated compatibility ablation.
 
 defaults:
   - jailbreak

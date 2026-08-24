@@ -6,7 +6,7 @@ extract:
   cache_dir: ./output/polytope_dream/cache
 
 train:
-  # The registered Dream campaign used the token cache directly.
+  # Dream training pools token-level hidden states from this cache.
   use_pooled_cache: false
 
 output:

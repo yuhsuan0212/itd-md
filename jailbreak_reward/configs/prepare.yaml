@@ -7,7 +7,7 @@ hydra:
 data:
   inputs: []
   # JSON list of globally scoped "dataset_id:behavior_id" values belonging to
-  # the opened confirmation set. Set this for every production manifest.
+  # the held-out confirmation set. Set this for every release manifest.
   forbidden_behavior_ids: null
   require_decontamination_pass: true
 

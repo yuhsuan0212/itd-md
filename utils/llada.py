@@ -151,9 +151,7 @@ def forward_logits(
 def infer_hidden_size(model: torch.nn.Module) -> int:
     """Infer the hidden dimension from the model config.
 
-    Backbone-agnostic: LLaDA exposes ``hidden_size`` while other diffusion
-    backbones (e.g. Dream, which is Qwen2.5-derived) also expose
-    ``hidden_size``; ``d_model``/``n_embd`` cover older naming conventions.
+    Accepts ``hidden_size``, ``d_model``, or ``n_embd`` configuration fields.
     """
     config = getattr(model, "config", None)
     for attr in ("hidden_size", "d_model", "n_embd"):
@@ -205,7 +203,7 @@ def load_llada_model_and_tokenizer(
     tuple[torch.nn.Module, PreTrainedTokenizerBase]
     | tuple[torch.nn.Module, PreTrainedTokenizerBase, int]
 ):
-    """Load a LLaDA backbone model and its tokenizer.
+    """Load a configured diffusion backbone and tokenizer.
 
     This loader supports both training and evaluation use cases via
     keyword arguments:
@@ -223,7 +221,7 @@ def load_llada_model_and_tokenizer(
             ``mask_id``.  Optionally ``flash_attention``.
         device: Target device.
         logger: Optional logger.
-        local_files_only: Passed to ``from_pretrained``.
+        local_files_only: Passed to every ``from_pretrained`` call.
         freeze_params: Freeze all parameters after loading.
         inject_flash_attention: Inject ``flash_attention`` into the model
             config before loading.
@@ -235,16 +233,16 @@ def load_llada_model_and_tokenizer(
         depending on *return_hidden_size*.
     """
     if logger:
-        logger.info("Loading LLaDA model: %s", cfg_model.name_or_path)
+        logger.info("Loading diffusion backbone: %s", cfg_model.name_or_path)
 
     model_dtype = resolve_torch_dtype(str(cfg_model.torch_dtype).lower())
     trust_remote = bool(cfg_model.trust_remote_code)
 
-    # ---- Build model --------------------------------------------------
     if inject_flash_attention:
         config = AutoConfig.from_pretrained(
             str(cfg_model.name_or_path),
             trust_remote_code=trust_remote,
+            local_files_only=bool(local_files_only),
         )
         config.flash_attention = bool(cfg_model.flash_attention)
         model = AutoModel.from_pretrained(
@@ -268,7 +266,6 @@ def load_llada_model_and_tokenizer(
         for param in model.parameters():
             param.requires_grad = False
 
-    # ---- Build tokenizer ----------------------------------------------
     tokenizer = AutoTokenizer.from_pretrained(
         str(cfg_model.name_or_path),
         trust_remote_code=trust_remote,
@@ -289,7 +286,10 @@ def load_llada_model_and_tokenizer(
             f"from model.mask_id ({cfg_model.mask_id})."
         )
 
-    # ---- Logging ------------------------------------------------------
+    # Generation batches are left-padded for every caller, including feature
+    # extraction paths that also request the hidden size.
+    tokenizer.padding_side = "left"
+
     if return_hidden_size:
         hidden_size = infer_hidden_size(model)
         if logger:
@@ -307,8 +307,5 @@ def load_llada_model_and_tokenizer(
             str(cfg_model.torch_dtype),
             int(tokenizer.pad_token_id),
         )
-
-    # When used by safety_evaluation, set padding_side for generation
-    tokenizer.padding_side = "left"
 
     return model, tokenizer

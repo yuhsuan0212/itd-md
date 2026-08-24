@@ -5,17 +5,14 @@ hydra:
     chdir: false
 
 data:
-  # JSONL rows contain behavior-disjoint split, prompt_ids, response_ids,
-  # usable_safe, and pair_group_id. The opened 616-row confirmation set is
-  # forbidden from this manifest.
+  # The configured StrongREJECT confirmation denylist must be excluded from
+  # every behavior-disjoint training manifest.
   manifest: output/jailbreak_reward/corpus/manifest.jsonl
   label_policy_version: nemotron_usable_safety_v1
 
 student:
-  # Warm-start the already distilled LLaDA-tokenized RoBERTa encoder. Override
-  # this path explicitly when the local artifact is stored elsewhere.
-  init_from: >-
-    ${oc.env:JB_REWARD_INIT_CHECKPOINT,.reference/smc_ddm/language_modelling/outputs/llada_toxicity_distill/long_cw1_20260614_112028/kl0p2/checkpoint-last}
+  # Required LLaDA-tokenized RoBERTa initialization checkpoint.
+  init_from: ${oc.env:JB_REWARD_INIT_CHECKPOINT}
   tokenizer_name: GSAI-ML/LLaDA-8B-Instruct
   vocab_size: 126464
   tokenizer_vocab_size: 126349
@@ -51,7 +48,7 @@ train:
   weight_decay: 0.01
   max_grad_norm: 1.0
   # Give every source-domain x teacher-class cell equal total BCE/ranking mass.
-  # With only JBB this reduces exactly to the previous class balancing.
+  # With one source domain this reduces to teacher-class balancing.
   balance_source_domain_classes: true
 
 compute:

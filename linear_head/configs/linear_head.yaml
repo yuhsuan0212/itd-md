@@ -1,7 +1,7 @@
 defaults:
   - _self_
 
-# Rebuilt pooled cache used by the deployed LLaDA linear head.
+# Pooled-feature cache used to train the paper-deployed LLaDA linear head.
 extract:
   cache_dir: ./output/polytope_rebuild/cache
 

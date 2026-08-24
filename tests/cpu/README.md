@@ -1,8 +1,9 @@
 # CPU regression tests
 
-These tests use tiny or synthetic fixtures and do not download model weights.
-Each file is directly executable from the repository root. To run the complete
-set:
+Most tests use tiny or synthetic fixtures and do not download weights. Linear
+checkpoint compatibility and jailbreak reintegration also require the ignored
+paper artifacts under `output/`; set `REDACT_ARTIFACT_ROOT` when they live under
+another repository root. Each file is directly executable. To run the suite:
 
 ```bash
 bash scripts/checks/test_cpu.sh

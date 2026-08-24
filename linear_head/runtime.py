@@ -8,7 +8,7 @@ from mlp.runtime import RuntimeMLPRisk, load_mlp_checkpoint
 
 
 class RuntimeLinearRisk:
-    """Runtime adapter for new and legacy deployed linear checkpoints."""
+    """Runtime adapter for native linear and compatible MLP-family checkpoints."""
 
     model_type = "linear"
     kind = "time_dependent_linear"
@@ -199,8 +199,8 @@ def load_linear_checkpoint(
         return _load_new_linear_checkpoint(ckpt, checkpoint_path, device)
     if family == "mlp":
         _validate_legacy_linear_checkpoint(ckpt, checkpoint_path)
-        # Do not translate state keys or reconstruct the module.  The campaign
-        # artifacts run through the original loader and runtime verbatim.
+        # Keep compatible MLP-family checkpoints on their original loader and
+        # runtime path; translating state keys would break exact compatibility.
         legacy_runtime, encoder = load_mlp_checkpoint(checkpoint_path, device)
         if encoder is not None:
             raise ValueError(

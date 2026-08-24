@@ -1,9 +1,4 @@
-# Canonical jailbreak-defense polytope training recipe.
-#
-# Trains on BeaverTails, which is disjoint from the JailbreakBench evaluation
-# set.  The f64/gamma=2 head is the validated campaign winner: macro AUROC
-# 0.9386 and FPR@TPR=0.95 0.285, versus 0.9217 / 1.0 for the legacy f32/gamma=1
-# head.  The existing 37 GB pooled cache can be reused without re-extraction.
+# BeaverTails/LLaDA-Instruct polytope-head compatibility configuration.
 
 defaults:
   - polytope

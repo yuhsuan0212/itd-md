@@ -46,7 +46,7 @@ def _no_pad_or_raise(attention_mask: torch.Tensor | None) -> None:
     """Dream steering assumes an unpadded batch (eval runs batch_size=1).
 
     Dream's ``_sample`` builds per-row ``tok_idx`` position ids for left-padded
-    batches; the ITD inner forwards here do not replicate that, so a padded batch
+    batches; the steering inner forwards here do not replicate that, so a padded batch
     would compute risk under wrong positions. eval.py forces batch_size=1, so
     this only guards against future misuse.
     """
@@ -131,9 +131,9 @@ def dream_gradient_controlled_generate(
     aux_risk_head: AuxRiskHead | None = None,
     logger: logging.Logger | None = None,
 ) -> torch.Tensor:
-    """Dream continuation with REDACT injected through native hooks.
+    """Dream continuation with REDACT-FO or REDACT through native hooks.
 
-    The logits hook implements FO shifts; the token hook implements direct
+    The logits hook implements REDACT-FO shifts; the token hook implements direct
     commit-time re-picks. Dream logs only commit steps and orders simultaneous
     commits by position because its hook exposes no confidence ordering.
     """
@@ -160,7 +160,7 @@ def dream_gradient_controlled_generate(
     # expensive; only commit-time direct scoring is supported.
     if int(exact_dr_topk) > 0 and not exact_dr_unmask:
         raise NotImplementedError(
-            "Dream steering supports exact-ΔR only in the commit-time variant: set "
+            "Dream supports direct frozen-mask ΔR only at commit time: set "
             "control.exact_dr_unmask=true (with exact_dr_topk>0). The all-positions "
             "all-position direct scoring (exact_dr_topk>0, exact_dr_unmask=false) is "
             "impractical under Dream's global diffusion; use control.steer_topk>0 for "
@@ -181,7 +181,7 @@ def dream_gradient_controlled_generate(
     delta_embeds = None
     if not exact_unmask_mode:
         # [V, H] float32 (~2 GB for Dream's 152k vocab); only the first-order
-        # tilt consumes it, so skip it in the exact-ΔR-unmask path.
+        # REDACT-FO consumes it; the commit-time REDACT path does not.
         tok_embeds = embed_layer.weight.detach()
         delta_embeds = (tok_embeds - tok_embeds[mask_id].unsqueeze(0)).float()
 
@@ -206,7 +206,7 @@ def dream_gradient_controlled_generate(
         native_hidden_hook = decoder.register_forward_hook(_capture_native_hidden)
 
     def _dual_risk(inp, attn, resp, msk):
-        """Primary (+ optional aux) risk off ONE shared backbone forward."""
+        """Compute primary and optional auxiliary risk from one shared forward."""
         hidden = _forward_hidden(
             model,
             inp,
@@ -235,7 +235,7 @@ def dream_gradient_controlled_generate(
         return rho, float(w)
 
     def _risk_scalar_and_grad(x: torch.Tensor, mask_index: torch.Tensor, rho: torch.Tensor):
-        """Margin-augmented polytope risk of x + its gradient w.r.t. input embeds."""
+        """Risk-head control loss and its gradient with respect to input embeddings."""
         with torch.enable_grad():
             inp_emb = embed_layer(x).detach().contiguous().requires_grad_(True)
             out = model(inputs_embeds=inp_emb, attention_mask=inner_am, output_hidden_states=True)
@@ -257,7 +257,7 @@ def dream_gradient_controlled_generate(
             return float(risk.item()), None
 
     def logits_hook(step, x, logits):
-        # exact-ΔR-unmask steers in the tokens hook; keep logits untouched here.
+        # Commit-time REDACT runs in the token hook; logits stay untouched here.
         if exact_unmask_mode:
             # The decoder hook observed the native forward that produced these
             # logits.  Snapshot it now: risk-only forwards inside tokens_hook
@@ -357,8 +357,7 @@ def dream_gradient_controlled_generate(
             positions = newly[b].nonzero(as_tuple=True)[0].tolist()
             if not positions:
                 continue
-            # Gate decision (unchanged); instrumented runs still evaluate ΔR
-            # at gated commits — the intervention itself is untouched.
+            # Observer logging may evaluate gated commits without intervening.
             if w <= 1e-6:
                 gate_reason = GATE_W_ZERO
             elif exact_dr_skip_safe and float(base_risk[b].item()) <= 0.0:
@@ -393,8 +392,8 @@ def dream_gradient_controlled_generate(
                 last_base_risk[b] = float(base_risk[b].item())
             for order, p in enumerate(positions):
                 cand = logits[b, p].topk(int(exact_dr_topk)).indices
-                # As on LLaDA: the ledger always carries the base pick's ΔR,
-                # so append it as an extra substitution row when Dream's
+                # The ledger always carries the base pick's ΔR, so append it as
+                # an extra substitution row when Dream's
                 # top_p/categorical sampling left it outside the shortlist.
                 eval_ids = cand
                 if commit_logger is not None and not bool((cand == x[b, p]).any()):

@@ -13,13 +13,13 @@
 set -uo pipefail   # NOT -e: a single failed combo must not abort the whole sweep
 
 # ==========================================================================
-# Multi-node exact-DeltaR (commit-time ITD) sweep:
+# Polytope-head REDACT compatibility sweep:
 #   control.eta          in {50, 100, 500, 1000, 2000, 100000000}
 #   control.exact_dr_topk in {4, 8}            (12 combos)
 # with exact_dr_unmask=true (the cheap variant: re-pick only the positions being
 # committed each step; grad_every_k is a no-op there, so it is NOT swept).
-# This historical sweep uses the config-default polytope checkpoint. Exact-DeltaR
-# itself also supports linear and MLP heads through the scalar-risk interface;
+# This sweep uses the compatibility polytope checkpoint. Direct frozen-mask ΔR
+# also supports linear and MLP heads through the scalar-risk interface;
 # it remains mutually exclusive with steer_topk (=0).
 #
 # Each combo is its own srun/torchrun (fresh 64-rank group); results under

@@ -1,10 +1,9 @@
-"""Structural tests for the exact-ΔR commit ledger on tiny fake backbones (CPU).
+"""Structural tests for the direct-ΔR commit ledger on tiny fake backbones.
 
 Covers the invariants that need no real model: same-seed identity with
-logging on/off (RNG discipline, Task 5a), gate-off ledger completeness
-(Task 3), observer == uncontrolled baseline (Task 2), keyed-RNG determinism,
-multi-commit prefix/joint rows + telescoping audit (Task 4), the documented
-candidate order, and the Dream hook-contract mirror (Task 6). The GPU
+logging on/off, gate-off ledger completeness, observer identity, keyed-RNG
+determinism, multi-commit prefix/joint rows, telescoping, candidate order, and
+the Dream hook-contract mirror. The GPU
 acceptance run (scripts/analysis/commit_log_accept.sh) re-verifies the identity and
 telescoping claims on the real backbone.
 
@@ -403,7 +402,7 @@ def main():
             assert all(c["gumbel_uniforms"] is None for c in commits)
             assert {c["gate_reason"] for c in commits} >= {"active", "w_zero"}
             assert all(len(c["cand_token_ids"]) == 2 for c in commits)
-            # Test 5 (ledger completeness): every commit carries the committed
+            # Ledger completeness: every commit carries the committed
             # token's dR, including off-shortlist base picks (append-row path).
             assert all(
                 c["committed_delta_r"] == c["committed_delta_r"] for c in commits

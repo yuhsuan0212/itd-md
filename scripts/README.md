@@ -1,7 +1,7 @@
 # Reproduction launchers
 
-Only maintained camera-ready workflows live here. Historical parameter-search,
-timing, and campaign-specific wrappers remain available through Git history.
+This directory contains maintained reproduction launchers and compatibility
+diagnostics. Superseded one-off wrappers remain available through Git history.
 Local launchers resolve the repository from their own path. Submit Slurm jobs
 from the repository root (or export `PROJECT_DIR` when submitting elsewhere),
 because Slurm executes a spool copy and the launchers therefore use
@@ -11,7 +11,7 @@ Paths below are relative to `scripts/`.
 
 ## Setup and verification
 
-- `setup/build_env.sh`, `setup/build_judge_env.sh`: project and judge environments.
+- `setup/build_env.sh`: project environment, including the vLLM judge dependencies.
 - `checks/test_cpu.sh`, `checks/golden_smoke.sh`: portable CPU checks and the nine-family GPU
   byte-identity gate.
 - `checks/bon_runtime_{accept,benchmark}.sh`,
@@ -59,5 +59,5 @@ Paths below are relative to `scripts/`.
 - `jailbreak/reward_strongreject_{sweep_multinode,judge}.sh`: final opened
   seven-method comparison.
 
-Artifact paths and evidence labels are frozen in `RESULTS_MANIFEST.md` and
-`jailbreak_evaluation_spec.md`.
+The root README defines the public evaluation contract; individual launchers
+record their resolved configuration and artifact paths in each run directory.

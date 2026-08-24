@@ -1,4 +1,4 @@
-"""Frozen hard/soft-token scorer shared by BoN, FK, and SMC."""
+"""Hard/soft-token scorer for BoN, FK-DLM, and SMC comparators."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from jailbreak_reward.data import PackingConfig, RewardInputPacker
 
 
 class JailbreakRewardScorer:
-    """Expose one usable-safety log reward across all controller families."""
+    """Expose one usable-safety log reward across comparator families."""
 
     def __init__(
         self,

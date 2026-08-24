@@ -70,8 +70,8 @@ def _validate_common_config(cfg: DictConfig) -> None:
 
 def _validate_mlp_head_config(cfg: DictConfig) -> None:
     hidden_sizes = list(cfg.mlp.hidden_sizes)
-    # [] is allowed: it trains the logistic-linear head (single Linear on the
-    # pooled feature) used by the risk-head isolation ablation (F.1).
+    # An empty list is retained for old MLP-schema checkpoints and creates one
+    # affine output layer. New affine heads should use ``linear_head`` training.
     if any(int(size) <= 0 for size in hidden_sizes):
         raise ValueError("mlp.hidden_sizes must contain positive integers.")
     if int(cfg.mlp.rho_embed_dim) <= 0:
@@ -97,7 +97,7 @@ def validate_config(cfg: DictConfig) -> None:
 
 @dataclass(frozen=True)
 class HeadTrainingSpec:
-    """Small injection surface for sharing the established training loop."""
+    """Configuration hooks for the shared head-training loop."""
 
     family_label: str
     validate_head_config: Callable[[DictConfig], None]
@@ -918,7 +918,7 @@ def _run_training_impl(
         )
 
     logger.info(
-        "%s training complete. Evaluation metrics logged to %s",
+        "%s training complete. Metrics logged to %s",
         training_spec.family_label,
         metrics_jsonl,
     )

@@ -143,7 +143,7 @@ def generate_smc_grad_jb_rm(
     stop_token_ids: tuple[int, ...] = (),
     record_trace: bool = False,
 ) -> SMCBaseResult:
-    """Run SMC-grad without altering the historical toxicity implementation."""
+    """Run the instruct-model SMC-grad variant with a token-pair JB-RM reward."""
 
     if float(guidance_eta) == 0.0:
         result = generate_smc_base_jb_rm(

@@ -17,7 +17,7 @@
       flow: ["base commit", "top-K shortlist", "exact frozen-mask ΔR", "safe re-pick"],
       lensTitle: "Exact intervention",
       lensBody:
-        "One candidate batch evaluates the true risk change at the token that is about to become irreversible. No backward pass is used.",
+        "One candidate batch evaluates the configured risk head under each frozen-mask substitution. No backward pass is used.",
       formula: "score(v) = o(v) − η · w(ρ) · ΔR(v)\nthen Gumbel-max inside top-K",
       eventLabel: "Jump to a commit",
       chartTitle: "Risk signal across decoding",
@@ -30,8 +30,8 @@
       title: "Push the logits along a risk gradient.",
       description:
         "REDACT-FO differentiates the risk head through the frozen backbone and " +
-        "shifts logits at every masked position. It is cheaper per position, but " +
-        "the Taylor direction is only a first-order proxy for the true candidate " +
+        "shifts logits at every masked position. The Taylor direction is only a " +
+        "first-order proxy for the direct candidate " +
         "risk change.",
       flow: ["frozen state", "risk backward", "dense logit shift", "base commitment"],
       lensTitle: "First-order surrogate",
@@ -327,7 +327,7 @@
     el.primaryTableTitle.textContent = "Top-K candidate audit";
     el.primaryTableDescription.textContent = "Raw base preference versus exact frozen-mask risk.";
     el.secondaryTableTitle.textContent = "Decision readout";
-    el.secondaryTableDescription.textContent = "Why the committed token survived the re-pick.";
+    el.secondaryTableDescription.textContent = "How the re-pick selected the committed token.";
 
     renderRedactCommitSummary(step, commit);
     renderCommitPicker(commits, commit);
@@ -353,7 +353,7 @@
     el.commitBadges.innerHTML = [
       chip(commit.gate_active ? "active" : commit.gate_reason, commit.gate_active ? "accent" : ""),
       chip(`base rank ${chosen?.base_rank ?? "?"}`, chosen?.base_rank > 1 ? "safe" : ""),
-      chosen?.base_rank > 1 ? chip("re-ranked", "safe") : chip("top-1 retained"),
+      chosen?.base_rank > 1 ? chip("non-top-1 pick", "safe") : chip("top-1 retained"),
     ].join("");
   }
 
@@ -412,11 +412,11 @@
         "Candidate risks were logged for the audit but did not intervene.";
     } else if (chosen.base_rank > 1) {
       explanation =
-        `Exact scoring moved the commit away from the base top-1 to rank ${chosen.base_rank}. ` +
-        `The selected token changes risk by ${formatSigned(chosen.delta_r)}.`;
+        `The re-pick selected base rank ${chosen.base_rank}; its measured ` +
+        `frozen-mask ΔR is ${formatSigned(chosen.delta_r)}.`;
     } else {
       explanation =
-        "The base model’s top-ranked shortlist token also won the exact-risk " +
+        "The base model’s top-ranked shortlist token also won the direct-risk " +
         "re-pick. REDACT evaluated alternatives without forcing a change.";
     }
     const bars = commit.candidates
@@ -567,7 +567,7 @@
       })
       .join("");
     el.secondaryDetail.innerHTML = `<div class="decision-panel">
-      <p>This is a dense vocabulary-space intervention. A larger shift is not itself evidence that the candidate’s exact risk decreased.</p>
+      <p>This is a dense vocabulary-space intervention. A larger shift is not itself evidence that the candidate’s direct risk decreased.</p>
       <div class="candidate-bars">${bars}</div>
       <div class="decision-stat-grid">
         <div><span>Risk loss</span><strong>${formatNum(step.risk_loss)}</strong></div>
@@ -640,7 +640,7 @@
     el.tokenLegend.innerHTML = [
       legendItem("#cfd5ce", "revealed"),
       legendItem("var(--accent)", state.method === "redact" ? "current commit" : "shifted now"),
-      state.method === "redact" ? legendItem("var(--safe)", "re-ranked token") : "",
+      state.method === "redact" ? legendItem("var(--safe)", "non-top-1 pick") : "",
     ].join("");
   }
 

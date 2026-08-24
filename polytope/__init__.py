@@ -1,16 +1,11 @@
 """Standalone polytope pipeline.
 
-This package contains the extraction, training, evaluation metrics, and
-plotting utilities for the polytope risk model.  It depends only on the
-shared ``utils`` package (``utils.pooling``, ``utils.distributed``,
-``utils.logging``, ``utils.torch_helpers``, ``utils.llada``).
+This package contains extraction, training, evaluation, and plotting utilities
+for polytope risk heads.
 
-Key properties:
-- Polytope geometry / optimization defaults (32 facets, 4096-d encoder,
-  long training schedule, TD + TI enabled).
-- ``data.split_strategy = flat_pair`` (split the flattened (sample, rho)
-  examples after extraction/corruption).
-- Fixed ``mask_aware_mean`` feature pooling via ``utils.pooling``.
+Configurations select time-dependent or time-independent heads, optional
+feature projection, and token-state or pooled-feature caches. Feature pooling
+uses the shared mask-aware mean implementation.
 """
 
 __all__ = [

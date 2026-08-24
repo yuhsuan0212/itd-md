@@ -2,7 +2,7 @@ defaults:
   - dream
   - _self_
 
-# Paper-deployed Dream risk head.
+# Dream linear-head preset used by the paper configuration.
 control:
   risk_model_type: linear
   risk_checkpoint: output/linear_head_dream/time_dependent_linear_best.pt

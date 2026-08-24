@@ -12,10 +12,10 @@
 set -euo pipefail
 
 # ==========================================================================
-# Acceptance tests for the exact-ΔR commit ledger (utils/commit_log.py).
+# Acceptance tests for the polytope-compatibility REDACT ledger.
 #
 # Five 10-prompt/64-token evals on the real LLaDA backbone:
-#   a1_redact       REDACT K=4 η=1e8, no logging
+#   a1_redact       REDACT K=4 η=1e8 with the compatibility polytope head
 #   a2_redact_log   same seed + commit_log_dir + dual-head aux (TI polytope)
 #                   -> generations must match a1 (logging AND aux inert)
 #   b1_baseline     uncontrolled baseline

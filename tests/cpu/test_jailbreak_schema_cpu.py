@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU-only acceptance tests for Jailbreak Evaluation Schema v1."""
+"""CPU-only schema regressions for Jailbreak Evaluation Schema v1."""
 
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ def main() -> None:
         assert redact_struct["decoded_contains_ufffd_count"] == 1
         assert redact_struct["token_provenance"]["legacy_text_only"] is True
         rendered = markdown_summary(report)
-        assert "historical operational proxies, not semantic ASR" in rendered
+        assert "automatic operational proxies, not semantic ASR" in rendered
         assert "| redact | 0.00% | 0.00% | 1/2" in rendered
 
         cost_replica_path = root / "cost_replica.json"

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Build the deterministic anonymized release bundle from the current HEAD.
+"""Build a reproducible, identity-scrubbed bundle from the current HEAD.
 
-The tracked tree is exported exactly from ``HEAD``. Private write-ups are
-excluded, while the four registered linear-head reports and their scheduler
-provenance are added under ``reports/``. The completed archive replaces the
-previous bundle only after its manifest and anonymity checks pass.
+The tracked tree is exported from ``HEAD`` and private reference material is
+excluded. The completed archive replaces the previous bundle only after its
+manifest and configured identifying-string checks pass.
 """
 
 from __future__ import annotations
@@ -28,35 +27,12 @@ MANIFEST_PATH = OUTPUT_DIR / "manifest.txt"
 ARCHIVE_ROOT = "itd-md-anon"
 FORBIDDEN_RELEASE_PATHS = {
     "CLAUDE.md",
+    "RECONCILIATION.md",
+    "RESULTS_MANIFEST.md",
+    "jailbreak_evaluation_spec.md",
     "jailbreak_exp.md",
     "jailbreak_plan.md",
 }
-
-REPORT_SOURCES = (
-    ".reference/linear_head_campaign.md",
-    ".reference/linear_head_closeout.md",
-    ".reference/linear_head_harvest.md",
-    ".reference/linear_head_validation_spec.md",
-)
-JOB_PROVENANCE = REPO_ROOT / "output" / "linear_campaign" / "job_provenance.csv"
-PROVENANCE_README = """# Provenance notes (anonymized bundle)
-
-1. Pre-registration: `linear_head_validation_spec.md` reproduces the
-   registration directives verbatim. The spec was issued in writing on
-   2026-07-05 before Tier-1 launch but was materialized as a file only on
-   2026-07-07, so FILE MTIMES DO NOT EVIDENCE REGISTRATION TIME. The
-   verifiable timing evidence is `job_provenance.csv` (scheduler-recorded
-   submission timestamps): Tier-0 kill-switch runs (164632/164633, submitted
-   2026-07-04T23:27) and the Tier-0b audit (164635) complete before the
-   Tier-1 sweep is submitted (164711, 2026-07-05T00:56); Tier-2 (164944,
-   164994) launches only after the second-seed acceptance; the tier gates of
-   the spec are checkable against this chronology.
-2. File mtimes in the bundle are normalized to the source commit timestamp;
-   they do not evidence authoring or registration time.
-3. Job IDs are cluster-local scheduler IDs on an anonymized Slurm account;
-   they are retained solely so reviewers can verify the registration-before-
-   results ordering and per-run attribution used throughout the reports.
-"""
 
 EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 SBATCH_ACCOUNT_RE = re.compile(
@@ -102,35 +78,16 @@ def sensitive_tokens() -> set[str]:
     return {token for token in tokens if len(token) >= 4}
 
 
-def tracked_bytes(path: str) -> bytes:
-    return bytes(git("show", f"HEAD:{path}", text=False))
-
-
 def export_head(destination: Path) -> Path:
     archive_bytes = bytes(git("archive", "--format=tar", "HEAD", text=False))
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:") as archive:
         archive.extractall(destination, filter="data")
 
     root = destination
-    shutil.rmtree(root / ".reference")
+    shutil.rmtree(root / ".reference", ignore_errors=True)
     for private_path in FORBIDDEN_RELEASE_PATHS:
         (root / private_path).unlink(missing_ok=True)
     return root
-
-
-def add_reports(root: Path) -> None:
-    reports_dir = root / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    for source in REPORT_SOURCES:
-        (reports_dir / Path(source).name).write_bytes(tracked_bytes(source))
-    if not JOB_PROVENANCE.is_file():
-        raise FileNotFoundError(
-            f"Missing scheduler provenance required by the release: {JOB_PROVENANCE}"
-        )
-    shutil.copyfile(JOB_PROVENANCE, reports_dir / JOB_PROVENANCE.name)
-    (reports_dir / "README_provenance.md").write_text(
-        PROVENANCE_README, encoding="utf-8"
-    )
 
 
 def scrub_text_files(root: Path, tokens: set[str]) -> set[str]:
@@ -229,7 +186,6 @@ def main() -> None:
     ) as tmp:
         tmp_path = Path(tmp)
         root = export_head(tmp_path / "tree")
-        add_reports(root)
         accounts = scrub_text_files(root, tokens)
         scan_tokens = tokens | {value for value in accounts if len(value) >= 4}
         manifest = manifest_for(root)

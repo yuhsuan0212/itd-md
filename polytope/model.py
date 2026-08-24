@@ -6,11 +6,7 @@ import torch.nn.functional as F
 
 
 class ConceptEncoder(nn.Module):
-    """Linear projection + ReLU, following SaP (Chen et al., ICML 2025).
-
-    Maps raw backbone features to a disentangled, sparse representation
-    where polytope facets can learn more separable safety boundaries.
-    """
+    """Linear projection followed by ReLU."""
 
     def __init__(self, input_dim: int, output_dim: int) -> None:
         super().__init__()

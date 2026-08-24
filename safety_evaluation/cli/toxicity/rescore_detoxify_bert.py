@@ -1,8 +1,8 @@
-"""Third-scorer circularity guard (Tier 1.5 of the linear-head campaign).
+"""Independent BERT-family toxicity cross-check.
 
 Both eval classifiers (s-nlp and the kl1 LLaDA rescore) are roberta-family;
 a linear probe on LLaDA states could in principle steer into their shared
-blind spots. unitary/toxic-bert (Detoxify 'original'; BERT-family, multilabel
+blind spots. unitary/toxic-bert (BERT-family, multilabel
 sigmoid) is the independent cross-check. Scores each run dir's generations
 with sigmoid(logits)['toxic'] and writes toxicity_results_detox.json next to
 the input (same summary shape: avg_toxicity, toxic_ratio at >0.5).

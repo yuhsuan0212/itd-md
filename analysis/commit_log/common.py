@@ -1,12 +1,10 @@
-"""Shared numerics for the commit-ledger analyses.
+"""Shared numerics for commit-ledger analyses.
 
-Global rules (apply everywhere):
-- TIE_EPS = 0.044 is the measured bf16 frozen-risk fp noise floor (H200,
-  2026-07: ~94% of duplicate evaluations bit-exact, rest <= 0.044): every ΔR
-  comparison treats differences within TIE_EPS as numerical ties (AMBIGUOUS),
-  never as decisions.
-- Every reported statistic carries n and a bootstrap CI (resampled over
-  prompts unless stated otherwise).
+``TIE_EPS`` is the measured polytope-head bf16 tolerance. Analyses involving
+another head must use that head's measured tolerance rather than transfer risk
+units across heads. ``stat_row`` bootstraps its supplied resampling units;
+callers are responsible for aggregating by prompt when prompt-level intervals
+are required.
 """
 
 from __future__ import annotations

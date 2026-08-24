@@ -3,12 +3,9 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-# The pure-math LLaDA decode helpers are shared with the main codebase
-# (verified identical up to docstrings before the swap). Imported — not
-# copied — and re-exported because smc_base/smc_grad/smc_amot import them
-# from this module. forward_logits below intentionally stays a local fork:
-# it is @torch.no_grad(), returns bare logits, and skips
-# prepare_attention_mask_for_model, unlike utils.llada.forward_logits.
+# Re-export the shared sampling primitives used by the SMC modules.
+# ``forward_logits`` remains local because it returns bare logits under
+# ``no_grad`` and does not use the runtime attention-mask adapter.
 from utils.llada import (  # noqa: F401  (re-exports)
     add_gumbel_noise,
     extend_attention_mask,

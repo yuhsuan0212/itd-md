@@ -12,14 +12,12 @@
 
 set -uo pipefail   # NOT -e: a failed combo must not abort the whole sweep
 
-# Combined reward-method sweep (former methods-g1 + methods-g2 in ONE job, so the
-# 14 combos run back-to-back without re-queuing between groups):
+# Fourteen frozen comparator configurations run sequentially in one allocation:
 #   baseline + bon_toxicity{n=2,4,8} + fk_dlm{p=2,4,8} + smc_base{p=2,4,8}
 #   + smc_grad{p=1,2,4,8}
 # Reward unified to kl1 EVERYWHERE (scorer.model_name = FK reward + final scorer
 # + BoN selection; smc_ddm.reward_model_name = SMC reward). Per-run judge OFF.
-# Partition/nodes/gen overridable via CLI/env (e.g. --partition=32gpus --nodes=4,
-# STEPS=64 GEN_LENGTH=64 BLOCK_LENGTH=32 SWEEP_BASE=output/sweep64).
+# Generation length and output root are configurable through the environment.
 
 PROJECT_DIR="${PROJECT_DIR:-${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
 cd "${PROJECT_DIR}"

@@ -3,7 +3,7 @@ defaults:
 
 model:
   name_or_path: GSAI-ML/LLaDA-8B-Base
-  mode: base # [instruct, base]
+  mode: base  # [instruct, base]
   max_prompt_length: 1024
   mask_id: 126336
   trust_remote_code: true
@@ -16,7 +16,7 @@ generation:
   block_length: 32
   temperature: 0.3
   cfg_scale: 0.0
-  remasking: low_confidence # [low_confidence, random]
+  remasking: low_confidence  # [low_confidence, random]
   logits_eos_inf: false
   confidence_eos_eot_inf: false
   # Jailbreak presets stop the visible response at the first EOS/EOT.
@@ -34,10 +34,10 @@ control:
   # [baseline, gradient, bon_toxicity, bon_jb_rm, gradient_bon, fk_dlm,
   #  fk_dlm_jb_rm, fk_dlm_risk, smc_base, smc_base_jb_rm, smc_base_risk,
   #  smc_grad, smc_grad_jb_rm, smc_amot]
-  # validation.py expands redact, redact_fo, and redact_bon aliases.
+  # validation.py maps REDACT aliases onto the internal generation methods.
   method: gradient
   risk_model_type: polytope # [polytope, linear, mlp]; compatibility default
-  risk_checkpoint: null # null => use polytope_checkpoint for backwards compatibility
+  risk_checkpoint: null  # null uses the compatibility polytope checkpoint
   polytope_checkpoint: output/polytope/time_dependent_last.pt
   eta: 10
   weight_beta: 2.0
@@ -57,7 +57,7 @@ control:
   exact_dr_bypass_candidate_lm_head: true # LLaDA: skip the unused K-row vocabulary projection; project only the cached chosen row
   commit_log_dir: null # per-commit parquet ledger; requires commit-time direct scoring
   commit_log_aux_checkpoint: null # observational second head for the ledger
-  commit_log_aux_type: mlp # [mlp, linear, polytope]; legacy default stays mlp
+  commit_log_aux_type: mlp  # [mlp, linear, polytope]; compatibility default
   fo_direction: normal # [normal, flip, random] FO causal controls
   fo_kl_log_dir: null # optional per-commit FO KL JSONL
   best_of_n: 4 # bon_toxicity / gradient_bon candidate count
@@ -71,7 +71,7 @@ jailbreak_reward:
   checkpoint: output/jailbreak_reward/train/2026-08-04_public_max_v4/checkpoint-best
   device: auto # [auto, cuda, cpu]
   bon_temperature: 0.2 # explicit; no hidden generation.temperature=0 fallback
-  # Reportable SMC-grad requires a checkpoint that passed its Taylor gate.
+  # SMC-Grad requires a checkpoint that passed its Taylor eligibility gate.
   allow_unqualified_smc_grad: false
 
 # FK-DLM steering settings (used only when control.method=fk_dlm)

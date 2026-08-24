@@ -1,9 +1,7 @@
-"""Additive FK-DLM variant driven by REDACT's frozen risk head.
+"""FK-DLM compatibility ablation using the frozen-mask risk energy.
 
-This module intentionally does not modify ``safety_evaluation.fk_dlm``.  It
-reuses the historical FK resampler while defining a separate generation
-function whose potential is the time-dependent partial-state risk already
-available from the LLaDA generation forward.
+This particle comparator uses the same risk head as REDACT, but REDACT itself
+remains the single-trajectory direct commit-time method.
 """
 
 from __future__ import annotations

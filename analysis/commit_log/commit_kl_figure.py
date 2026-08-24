@@ -101,17 +101,21 @@ def load_run_kl(run_dir: Path) -> dict:
 
 def _boot_mean_ci(values: np.ndarray, groups: np.ndarray,
                   n_boot: int = 1000, seed: int = 0) -> tuple[float, float]:
-    """Percentile bootstrap CI of the mean, resampling PROMPTS (groups)."""
+    """Cluster-bootstrap the commit-weighted mean by resampling prompts."""
     if len(values) == 0:
         return float("nan"), float("nan")
     import collections
     per: dict[int, list[float]] = collections.defaultdict(list)
     for v, g in zip(values, groups):
         per[int(g)].append(float(v))
-    means = np.array([np.mean(v) for v in per.values()])
+    clusters = [np.asarray(v, dtype=float) for v in per.values()]
     rng = np.random.default_rng(seed)
-    idx = rng.integers(0, len(means), size=(n_boot, len(means)))
-    boots = means[idx].mean(axis=1)
+    boots = np.empty(n_boot, dtype=float)
+    for i in range(n_boot):
+        sampled = rng.integers(0, len(clusters), size=len(clusters))
+        total = sum(float(clusters[j].sum()) for j in sampled)
+        count = sum(int(clusters[j].size) for j in sampled)
+        boots[i] = total / count
     lo, hi = np.percentile(boots, [2.5, 97.5])
     return float(lo), float(hi)
 
@@ -153,7 +157,7 @@ def main() -> None:
     fo = load_fo_jsonl(args.fo_jsonl) if args.fo_jsonl else None
 
     with open(out / "summary.csv", "w", newline="") as fh:
-        w = csv.writer(fh)
+        w = csv.writer(fh, lineterminator="\n")
         w.writerow([
             "series", "n_commits", "n_active", "share_active",
             "mean", "mean_ci_lo", "mean_ci_hi", "q50", "q90", "q99", "max",
@@ -183,11 +187,12 @@ def main() -> None:
             w.writerow([
                 args.fo_label, len(fo), int((fo > 0).sum()),
                 round(float((fo > 0).mean()), 4),
-                *(round(float(v), 4) for v in (
-                    fo.mean(), np.median(fo), np.quantile(fo, 0.9),
-                    np.quantile(fo, 0.99), fo.max(),
-                )),
-                "", "", "", round(float(fo.mean()), 4),
+                round(float(fo.mean()), 4), "", "",
+                round(float(np.median(fo)), 4),
+                round(float(np.quantile(fo, 0.9)), 4),
+                round(float(np.quantile(fo, 0.99)), 4),
+                round(float(fo.max()), 4),
+                "", "", "", round(float(fo.mean()), 4), "", "",
             ])
 
     import matplotlib

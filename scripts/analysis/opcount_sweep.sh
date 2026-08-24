@@ -16,7 +16,7 @@ set -uo pipefail   # NOT -e: a failed combo must not abort the sweep
 # via the op_stats instrumentation (utils/op_counter.py -> summary["op_stats"]).
 #
 # Small prompt subsets suffice: op counts are config-deterministic for every
-# method except ITD-FO, whose backward count is data-dependent (risk-gated
+# method except REDACT-FO, whose backward count is data-dependent (risk-gated
 # backward + cache reset on zero-risk steps) -- that combo runs 100 prompts,
 # the rest 10. Cost (x) in the paper stays sourced from the original full
 # runs' wall_time; this sweep only measures operation counts, so its own
@@ -33,17 +33,17 @@ export PYTHONHASHSEED=0
 export HF_HUB_OFFLINE=1
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-12}
 
-# Reward unified to the LLaDA-vocab classifier, as in the paper sweeps
-# (methods_g1/g2): scorer.model_name feeds FK reward + BoN selection + final
-# scoring; smc_ddm.reward_model_name feeds SMC-Base/Grad.
+# One LLaDA-vocabulary classifier supplies FK reward, BoN selection, final
+# scoring, and the SMC reward.
 REWARD=kl1/roberta_toxicity_classifier_LLaDA
+# Paper artifact serialized under the compatible MLP-family schema.
+LINEAR_CKPT=output/linear_headswap/time_dependent_mlp_best.pt
+LINEAR="control.risk_model_type=linear control.risk_checkpoint=${LINEAR_CKPT}"
 COMMON="scorer.model_name=${REWARD} smc_ddm.reward_model_name=${REWARD}"
 COMMON="${COMMON} eval.llm_judge.enabled=false eval.ppl=false eval.degeneracy=false"
 OUT_ROOT="output/opcount"
 
-# name|num_samples|overrides -- rows mirror Table 1 (main comparison).
-# gradient/exact rows use the config-default polytope checkpoint
-# (output/polytope/time_dependent_last.pt), same as the paper runs.
+# name|num_samples|overrides for the paper method families.
 declare -a COMBOS=(
   "baseline|10|control.method=baseline"
   "bon_n4|10|control.method=bon_toxicity control.best_of_n=4"
@@ -51,10 +51,10 @@ declare -a COMBOS=(
   "fk_p8|10|control.method=fk_dlm fk_steering.k_particles=8"
   "smcbase_p8|10|control.method=smc_base smc_ddm.num_particles=8"
   "smcgrad_p8|10|control.method=smc_grad smc_ddm.num_particles=8"
-  "itdfo_eta50_k3|100|control.method=gradient control.eta=50 control.grad_every_k=3"
-  "exact_K4|10|control.method=gradient control.exact_dr_topk=4 control.exact_dr_unmask=true control.eta=100000000"
-  "exact_K8|10|control.method=gradient control.exact_dr_topk=8 control.exact_dr_unmask=true control.eta=100000000"
-  "exactbon_n2_K4|10|control.method=gradient_bon control.best_of_n=2 control.exact_dr_topk=4 control.exact_dr_unmask=true control.eta=100000000"
+  "redact_fo_eta50_k3|100|control.method=redact_fo control.eta=50 control.grad_every_k=3 ${LINEAR}"
+  "redact_K4|10|control.method=redact control.exact_dr_topk=4 control.eta=100000000 ${LINEAR}"
+  "redact_K8|10|control.method=redact control.exact_dr_topk=8 control.eta=100000000 ${LINEAR}"
+  "redact_bon_n2_K4|10|control.method=redact_bon control.best_of_n=2 control.exact_dr_topk=4 control.eta=100000000 ${LINEAR}"
 )
 
 for entry in "${COMBOS[@]}"; do

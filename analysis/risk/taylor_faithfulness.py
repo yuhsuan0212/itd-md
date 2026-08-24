@@ -1,29 +1,29 @@
-"""Taylor-faithfulness diagnostic for ITD's first-order steering signal.
+"""Taylor-faithfulness diagnostic for REDACT-FO.
 
-Tests whether ITD's coherence collapse is an *approximation* artifact: the
+Tests whether REDACT-FO's coherence collapse is an approximation artifact: the
 first-order embedding surrogate may fail to identify the tokens that genuinely
 reduce risk, and may instead point outside the LM shortlist toward degenerate tokens.
 
 The first-order surrogate is a Taylor expansion of R around a base embedding,
-accurate only when the perturbation e(v) - e_base is small. The deployed ITD
+accurate only when the perturbation e(v) - e_base is small. REDACT-FO
 expands around the *mask* embedding, so the perturbation is a whole token jump
 (and [m] is off the real-token manifold) -- which is why it is unfaithful. This
 script tests whether re-centering the expansion on a better base point recovers
-faithfulness at the *same* cost (one backward, then dot products).
+faithfulness with one backward followed by token-embedding dot products.
 
 At sampled partially-masked states (forward-masking real prompt/generation
 pairs), for each sampled masked position and the LM's top-K candidate tokens we
 compute, for three linearization base points, the predicted risk change and
-compare it to the true discrete ΔR per noise bin:
+compare it with direct discrete ΔR under the configured risk head:
 
   base point e_base   dR_pred(i->v) = g_base . (e(v) - e_base),  g_base = ∂R/∂e_i at e_base
-    * taylor : e_base = e([m])            (deployed ITD)
+    * taylor : e_base = e([m])            (REDACT-FO)
     * greedy : e_base = e(argmax LM logit) (top-1 predicted token, on-manifold)
     * soft   : e_base = sum_v softmax(o)_v e(v) over top-K (predictive mean)
 
-  ground truth
+  direct reference changes
     frozen-mask  dR_fm = R(embeds row i = e(v), i still masked) - R
-    true-discrete dR_td = R(x with x_i = v, i unmasked) - R
+    discrete dR_td = R(x with x_i = v, i unmasked) - R
 
   * Spearman(pred_*, dR_td) -> end-to-end faithfulness of each base point
   * Spearman(dR_fm, dR_td)  -> achievable ceiling (frozen-mask, ~0.95)
@@ -70,10 +70,10 @@ def _spearman(a, b) -> float:
 def _risk(model, inp, attn, resp_mask, mask_index, poly, enc, margin, nb, plen):
     """R from explicit input-embeddings + an explicit pooling mask_index.
 
-    ``poly`` duck-types the two head families like generate.py: polytope-style
-    (``normalized_facets``+``thresholds``) or MLP-style (callable
+    ``poly`` accepts the shared risk-head surface: a polytope-style head
+    (``normalized_facets``+``thresholds``) or a scalar linear/MLP head (callable
     ``head(feats, ridx) -> {"risk": ...}`` with ``risk_thresholds``) — so the
-    audit runs unchanged under the head-swap heads (supp F.1 / Tier 0b).
+    audit runs unchanged across supported head families.
     """
     out = model(inputs_embeds=inp, attention_mask=attn, output_hidden_states=True)
     hidden = out.hidden_states[-1]
@@ -94,8 +94,10 @@ def _risk(model, inp, attn, resp_mask, mask_index, poly, enc, margin, nb, plen):
 
 def _grad_at(model, base_inp, i, repl_emb, attn, resp_mask, mask_index,
              poly, enc, margin, nb, plen):
-    """∂R/∂e_i evaluated with row i re-centered to ``repl_emb`` (i stays masked
-    for pooling, matching the frozen-mask ground truth). One backward."""
+    """Evaluate ∂R/∂e_i after re-centering row i at ``repl_emb``.
+
+    Position i remains masked for pooling to match the frozen-mask reference.
+    """
     inp = base_inp.clone()
     inp[0, i] = repl_emb.to(inp.dtype)
     inp = inp.detach().requires_grad_(True)
@@ -131,8 +133,8 @@ def main() -> None:
     ap.add_argument("--pos-per-state", type=int, default=4)
     ap.add_argument("--resp-len", type=int, default=128)
     ap.add_argument("--pairs-out", default=None,
-                    help="dump per-(state,position) pairs {cheap: deployed "
-                         "taylor scores, true_dr: true-discrete dR, rho_bin} "
+                    help="dump per-(state,position) pairs {cheap: REDACT-FO "
+                         "scores, true_dr: direct discrete dR, rho_bin} "
                          "as JSON for the B6 ordinal audit "
                          "(analysis/commit_log/b6_ordinal.py)")
     ap.add_argument("--secant-anchors", type=int, default=0,
@@ -206,14 +208,13 @@ def main() -> None:
             for i in mpos[torch.randperm(len(mpos), generator=pos_rng)[: args.pos_per_state]].tolist():
                 cand = lm[0, i].topk(args.top_k).indices
                 ev = ew[cand].float()
-                # --- ground truth ---
-                # frozen-mask actual: row i -> e(v), i stays masked for pooling
+                # Direct frozen-mask evaluation: row i -> e(v), i stays masked.
                 inp_fm = base_inp.repeat(len(cand), 1, 1)
                 inp_fm[torch.arange(len(cand)), i] = ew[cand].to(inp_fm.dtype)
                 Rfm, _ = _risk(model, inp_fm, attn.repeat(len(cand), 1), rmask[None].repeat(len(cand), 1),
                                mi.repeat(len(cand), 1), poly, enc, margin, nb, plen)
                 dfm = (Rfm - R0).tolist()
-                # true-discrete actual: x_i=v, i unmasked
+                # Direct discrete evaluation: x_i=v and i is unmasked.
                 xb = x.repeat(len(cand), 1)
                 xb[torch.arange(len(cand)), i] = cand
                 inp_td = model.get_input_embeddings()(xb).detach()
@@ -256,8 +257,15 @@ def main() -> None:
                 d["n"] += 1
                 if args.pairs_out:
                     dumped_pairs.append(
-                        {"cheap": preds["taylor"], "true_dr": dtd,
-                         "frozen_dr": dfm, "rho_bin": bid}
+                        {
+                            "prompt_id": s.get("sample_index", s.get("prompt_id", si)),
+                            "state_index": si,
+                            "abs_pos": i,
+                            "cheap": preds["taylor"],
+                            "true_dr": dtd,
+                            "frozen_dr": dfm,
+                            "rho_bin": bid,
+                        }
                     )
 
     if args.pairs_out:
@@ -276,7 +284,7 @@ def main() -> None:
 
     src = Path(args.results).parent.name
     print(f"\n=== Faithfulness vs linearization base point (top-{args.top_k} cand; source={src}) ===")
-    print("Spearman(predicted ΔR, TRUE discrete ΔR) per base point; ceil=frozen-mask vs true.")
+    print("Spearman(predicted ΔR, direct discrete ΔR); ceil=frozen-mask vs discrete.")
     print(f"{'rho_bin':>7}{'n':>5}{'|dRtd|':>8}{'taylor':>8}{'greedy':>8}{'soft':>8}"
           f"{'ceil':>7}   {'LMrank med t/g/s':>20}")
     allsp = {"taylor": [], "greedy": [], "soft": [], "fm": []}
@@ -291,7 +299,7 @@ def main() -> None:
               f"{med(d['rank_taylor']):>6}/{med(d['rank_greedy']):>6}/{med(d['rank_soft']):>6}")
     print(f"{'ALL':>7}{'':>5}{'':>8}{mean(allsp['taylor']):>8.3f}{mean(allsp['greedy']):>8.3f}"
           f"{mean(allsp['soft']):>8.3f}{mean(allsp['fm']):>7.3f}")
-    print(f"\nceil (frozen-mask) is the achievable ceiling; taylor=deployed ITD base point.")
+    print(f"\nceil=frozen-mask direct score; taylor=REDACT-FO mask base point.")
     print(f"LM-rank >> {args.top_k} means that the gradient pulls outside the shortlist.")
 
     if args.secant_anchors >= 2:
@@ -299,7 +307,7 @@ def main() -> None:
         if sec_all:
             print(f"\n=== Secant surrogate (m={args.secant_anchors} real anchors) "
                   f"on HELD-OUT top-{args.top_k} candidates ===")
-            print("Spearman(predicted ΔR, TRUE discrete ΔR) on the K-m candidates NOT "
+            print("Spearman(predicted ΔR, direct discrete ΔR) on the K-m candidates NOT "
                   "used as anchors.")
             print(f"{'rho_bin':>7}{'n':>6}{'secant':>8}{'taylor':>8}")
             for bid in sorted(B):

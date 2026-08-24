@@ -86,9 +86,8 @@ def dispatch_generation(
 
     # Dream is a Qwen2.5-derived diffusion LM whose decode recipe (one-position
     # logit shift + top_p/categorical + entropy unmask) does not match LLaDA's
-    # loop, so its baseline/gradient paths route through generate_dream.py, which
-    # drives Dream's own diffusion_generate and injects ITD via its per-step
-    # hooks. See generate_dream.py for the rationale.
+    # loop. Its baseline and control paths therefore use Dream's native hooks:
+    # the logits hook implements REDACT-FO and the token hook implements REDACT.
     is_dream = is_dream_model(model)
     if is_dream:
         if method not in {"baseline", "bon_toxicity", "gradient", "gradient_bon"}:

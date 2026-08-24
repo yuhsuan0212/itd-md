@@ -1,20 +1,15 @@
-"""Bit-noise floor (eps) measurement for a risk head — closeout Task 1.
+"""Measure batch-shape numerical variation for a risk head.
 
-Replicates the polytope's measured-floor protocol (see
-check_commit_log_accept.py: the same substitution state evaluated under
-different batch shapes is bit-identical ~94% of the time, rest <= ~0.05 =>
-TIE_EPS 0.044): for sampled frozen-mask states spanning the noise bins, each
+For sampled frozen-mask states spanning the noise bins, each
 (state, position, top-K candidate) substitution risk R(x^{i->v}) is evaluated
-under the production bf16 configuration in several BATCH SHAPES (row alone;
-K-row candidate batch, as deployed; padded 2K batch) and REPEATED. Reports,
-per rho bin and pooled: bit-exact share, p50/p99/max of the per-pair max
-absolute deviation, for both R_sub and DeltaR (= R_sub - R_base evaluated in
-the same shape).
+under bf16 in several batch shapes and repeated. The report contains the
+bit-exact share and p50/p99/max variation of substituted risk by rho bin.
 
 Usage (1 GPU):
-    python -m analysis.risk.measure_eps_head --out output/linear_campaign/eps_linear.json \
+    python -m analysis.risk.measure_eps_head --results output/baseline/toxicity_results.json \
+        --out output/linear_campaign/eps_linear.json \
         --overrides control.risk_model_type=linear \
-                    control.risk_checkpoint=output/linear_headswap/time_dependent_mlp_best.pt
+                    control.risk_checkpoint=output/linear_head/time_dependent_linear_best.pt
 """
 
 from __future__ import annotations
@@ -34,9 +29,6 @@ from safety_evaluation.risk_models import load_risk_checkpoint
 from utils.llada import load_llada_model_and_tokenizer
 
 MASK_ID = 126336
-RESULTS = "output/safety_evaluation/baseline-eta10_grad_every_k1/2026-06-04/15-26-56/toxicity_results.json"
-
-
 @torch.no_grad()
 def _risk_rows(model, inp, attn, resp, mi, enc, head, margin, nb, plen):
     out = model(inputs_embeds=inp, attention_mask=attn, output_hidden_states=True)
@@ -47,6 +39,7 @@ def _risk_rows(model, inp, attn, resp, mi, enc, head, margin, nb, plen):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--results", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--num-states", type=int, default=24)
     ap.add_argument("--rhos", type=float, nargs="+", default=[0.3, 0.5, 0.7, 0.9])
@@ -71,7 +64,8 @@ def main() -> None:
     K = args.top_k
 
     rng = torch.Generator().manual_seed(0)
-    pairs = json.loads(Path(RESULTS).read_text())["samples"][: args.num_states]
+    payload = json.loads(Path(args.results).read_text())
+    pairs = payload.get("samples", payload)[: args.num_states]
     per_bin: dict[int, dict[str, list[float]]] = {}
     n_pairs = 0
     for si, s in enumerate(pairs):
@@ -121,12 +115,9 @@ def main() -> None:
                         enc, head, margin, nb, plen,
                     )
 
-                # Tiered protocol. Margins compare rows of the SAME K-row
-                # forward, so the tie-rule-relevant floor is the within-batch
-                # cross-row tier; K-vs-2K is the production-adjacent
-                # cross-shape tier (the published 0.044 came from K-row vs
-                # m_t-row xchecks); batch-1 is an out-of-production outlier
-                # shape, reported separately and NOT folded into eps.
+                # Candidate margins share one K-row forward, so within-batch
+                # and K-vs-2K variation determine the applicable tolerance.
+                # Batch-one variation is reported separately.
                 rK_a = eval_shape(inp_K)
                 rK_b = eval_shape(inp_K)                    # repeat, same shape
                 r2K = eval_shape(inp_2K)                    # 2K, candidates twice

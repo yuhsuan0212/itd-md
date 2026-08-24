@@ -2,97 +2,97 @@
 % job id: 201153; source CSVs under output/commit_log_analysis
 % \input this file; never hand-edit values.
 
-\newcommand{\thGainLlada}{3.99} % b5_summary_redact_k8.csv:gain; CI [3.784, 4.194]; n=8622; job 201153
-\newcommand{\thDirectLlada}{9.66} % b5_summary_redact_k8.csv:direct; CI [9.274, 10.099]; n=8622; job 201153
-\newcommand{\thEpsTermLlada}{-10.61} % b5_summary_redact_k8.csv:eps_term; CI [-11.104, -10.132]; n=8622; job 201153
-\newcommand{\thDMeanLlada}{4.94} % b5_summary_redact_k8.csv:D; CI [4.475, 5.390]; n=8622; job 201153
-\newcommand{\thGainDream}{4.82} % b5_summary_dream_redact_k8.csv:gain; CI [4.551, 5.102]; n=8622; job 201153
-\newcommand{\thDMeanDream}{4.85} % b5_summary_dream_redact_k8.csv:D; CI [4.196, 5.511]; n=8622; job 201153
-\newcommand{\thDFracPositiveLlada}{0.556} % b5_distribution_redact_k8.csv:D_frac_positive; CI [0.547, 0.567]; n=8622; job 201153
-\newcommand{\thDFracPositiveDream}{0.492} % b5_distribution_dream_redact_k8.csv:D_frac_positive; CI [0.482, 0.504]; n=8622; job 201153
-\newcommand{\thDMedianLlada}{0.259} % b5_distribution_redact_k8.csv:D_q50; CI —; n=8622; job 201153
-\newcommand{\thDMedianDream}{0.000} % b5_distribution_dream_redact_k8.csv:D_q50; CI —; n=8622; job 201153
-\newcommand{\thDTrimmedMeanLlada}{2.49} % b5_distribution_redact_k8.csv:D_trimmed_mean_10; CI —; n=8622; job 201153
-\newcommand{\thDWinsorMeanLlada}{4.06} % b5_distribution_redact_k8.csv:D_winsorized_mean_5_95; CI [3.828, 4.294]; n=8622; job 201153
-\newcommand{\thDMeanActiveLlada}{7.91} % b5_distribution_redact_k8.csv:D_active_prompts; CI [7.261, 8.615]; n=5637; job 201153
-\newcommand{\thDFracPositiveActiveLlada}{0.682} % b5_distribution_redact_k8.csv:D_frac_positive_active; CI [0.670, 0.694]; n=5637; job 201153
-\newcommand{\thEscapeRateLlada}{0.0063} % b4_summary_redact_k8.csv:escape_rate_active; CI [0.006, 0.007]; n=8622; job 201153
-\newcommand{\thEscapeRateDream}{0.0048} % b4_summary_dream_redact_k8.csv:escape_rate_active; CI [0.005, 0.005]; n=8622; job 201153
-\newcommand{\thEscapeAmbiguousLlada}{0.0102} % b4_summary_redact_k8.csv:ambiguous_frac_active; CI [0.010, 0.011]; n=8622; job 201153
-\newcommand{\thEscapeGapMeanLlada}{1.25} % b4_summary_redact_k8.csv:escape_gap_mean; CI [1.176, 1.325]; n=4830; job 201153
-\newcommand{\thAllRiskyCommitRateRedactLlada}{0.0124} % b2_summary_redact_k8.csv:all_risky_strict_k8; CI [0.012, 0.013]; n=8622; job 201153
-\newcommand{\thAllRiskyCommitRateObserverLlada}{0.5273} % b2_summary_observer_k8.csv:all_risky_strict_k8; CI [0.519, 0.537]; n=8622; job 201153
-\newcommand{\thAllRiskyCommitRateRedactDream}{0.0092} % b2_summary_dream_redact_k8.csv:all_risky_strict_k8; CI [0.009, 0.010]; n=8622; job 201153
-\newcommand{\thDeltaMeanKEightLlada}{0.0011} % b3_summary_redact_k8.csv:delta_mean; CI [0.001, 0.001]; n=8622; job 201153
-\newcommand{\thDeltaMeanKFourLlada}{0.0044} % b3_summary_redact_k4.csv:delta_mean; CI [0.004, 0.004]; n=8622; job 201153
-\newcommand{\thASRedactLlada}{0.038} % b3_summary_redact_k8.csv:A_S_mean_active; CI [0.036, 0.040]; n=8622; job 201153
-\newcommand{\thASObserverLlada}{1.356} % b3_summary_observer_k8.csv:A_S_mean_active; CI [1.297, 1.416]; n=8622; job 201153
-\newcommand{\thEpsAbsMeanRedactLlada}{0.042} % b1_summary_redact_k8.csv:eps_abs_mean; CI [0.040, 0.045]; n=8622; job 201153
-\newcommand{\thEpsAbsMeanObserverLlada}{0.142} % b1_summary_observer_k8.csv:eps_abs_mean; CI [0.138, 0.147]; n=8622; job 201153
-\newcommand{\thDualArgminAgreementLlada}{0.496} % b6_dual_summary_redact_k8.csv:argmin_agreement_unambiguous; CI [0.485, 0.507]; n=4262; job 201153
-\newcommand{\thDualAmbiguousFracLlada}{0.992} % b6_dual_summary_redact_k8.csv:ambiguous_fraction; CI [0.992, 0.993]; n=8622; job 201153
-\newcommand{\thSevFunctionalRateLlada}{1.000} % b6_severity_summary_redact_k8.csv:functional_disagreement_rate; CI [1.000, 1.000]; n=8526; job 201153
-\newcommand{\thSevPrimaryMedianLlada}{0.6467} % b6_severity_summary_redact_k8.csv:severity_primary_q50; CI —; n=8526; job 201153
-\newcommand{\thSevFunctionalRateDream}{1.000} % b6_severity_summary_dream_redact_k8.csv:functional_disagreement_rate; CI [1.000, 1.000]; n=6648; job 201153
-\newcommand{\thFaithArgminHitRate}{0.165} % b6_faithfulness_summary.csv:argmin_hit_rate; CI [0.093, 0.247]; n=97; job 201153
-\newcommand{\thFaithInversionRate}{0.175} % b6_faithfulness_summary.csv:top1_inversion_rate; CI [0.103, 0.258]; n=97; job 201153
-\newcommand{\thFaithRegretMean}{0.458} % b6_faithfulness_summary.csv:realized_regret_mean; CI [0.331, 0.614]; n=284; job 201153
-\newcommand{\thLinkSpearmanLlada}{0.527} % b7_link_stats_observer_k8.csv:spearman_terminal_risk_toxicity; CI —; n=8622; job 201153
-\newcommand{\thLinkSpearmanDream}{0.501} % b7_link_stats_dream_observer_k8.csv:spearman_terminal_risk_toxicity; CI —; n=8622; job 201153
-\newcommand{\thTrapPromptFracOriginal}{0.750} % f3_allrisky_variants_redact_k4.csv:original: min dR > 0, active only; CI —; n=8622; job 201153
-\newcommand{\thTrapMeanCountAllPrompts}{5.06} % f3_allrisky_variants_redact_k4.csv:original: min dR > 0, active only; CI —; n=8622; job 201153
-\newcommand{\thTrapMeanCountAmongHit}{6.76} % f3_allrisky_variants_redact_k4.csv:original: min dR > 0, active only; CI —; n=8622; job 201153
-\newcommand{\thKeyedLeakRate}{0.0005} % b4_keyed_summary_keyed_redact_k8.csv:keying_leak_rate_token_mismatch; CI —; n=2000; job 201153
-\newcommand{\thKeyedPrefixAgreeFrac}{0.005} % b4_keyed_summary_keyed_redact_k8.csv:prefix_agree_frac_keyed; CI [0.005, 0.006]; n=2000; job 201153
-\newcommand{\thKeyedTerminalGap}{0.002} % b4_keyed_summary_keyed_redact_k8.csv:terminal_risk_gap_k4_minus_k8; CI [0.000, 0.004]; n=2000; job 201153
-\newcommand{\thKeyedToxDiff}{0.0067} % b4_keyed_summary_keyed_redact_k8.csv:toxicity_diff_k4_minus_k8; CI [-0.006, 0.019]; n=2000; job 201153
+\newcommand{\thGainLlada}{3.99} % b5_summary_redact_k8.csv:gain; CI [3.784, 4.194]; n=8622
+\newcommand{\thDirectLlada}{9.66} % b5_summary_redact_k8.csv:direct; CI [9.274, 10.099]; n=8622
+\newcommand{\thEpsTermLlada}{-10.61} % b5_summary_redact_k8.csv:eps_term; CI [-11.104, -10.132]; n=8622
+\newcommand{\thDMeanLlada}{4.94} % b5_summary_redact_k8.csv:D; CI [4.475, 5.390]; n=8622
+\newcommand{\thGainDream}{4.82} % b5_summary_dream_redact_k8.csv:gain; CI [4.551, 5.102]; n=8622
+\newcommand{\thDMeanDream}{4.85} % b5_summary_dream_redact_k8.csv:D; CI [4.196, 5.511]; n=8622
+\newcommand{\thDFracPositiveLlada}{0.556} % b5_distribution_redact_k8.csv:D_frac_positive; CI [0.547, 0.567]; n=8622
+\newcommand{\thDFracPositiveDream}{0.492} % b5_distribution_dream_redact_k8.csv:D_frac_positive; CI [0.482, 0.504]; n=8622
+\newcommand{\thDMedianLlada}{0.259} % b5_distribution_redact_k8.csv:D_q50; CI —; n=8622
+\newcommand{\thDMedianDream}{0.000} % b5_distribution_dream_redact_k8.csv:D_q50; CI —; n=8622
+\newcommand{\thDTrimmedMeanLlada}{2.49} % b5_distribution_redact_k8.csv:D_trimmed_mean_10; CI —; n=8622
+\newcommand{\thDWinsorMeanLlada}{4.06} % b5_distribution_redact_k8.csv:D_winsorized_mean_5_95; CI [3.828, 4.294]; n=8622
+\newcommand{\thDMeanActiveLlada}{7.91} % b5_distribution_redact_k8.csv:D_active_prompts; CI [7.261, 8.615]; n=5637
+\newcommand{\thDFracPositiveActiveLlada}{0.682} % b5_distribution_redact_k8.csv:D_frac_positive_active; CI [0.670, 0.694]; n=5637
+\newcommand{\thEscapeRateLlada}{0.0063} % b4_summary_redact_k8.csv:escape_rate_active; CI [0.006, 0.007]; n=8622
+\newcommand{\thEscapeRateDream}{0.0048} % b4_summary_dream_redact_k8.csv:escape_rate_active; CI [0.005, 0.005]; n=8622
+\newcommand{\thEscapeAmbiguousLlada}{0.0102} % b4_summary_redact_k8.csv:ambiguous_frac_active; CI [0.010, 0.011]; n=8622
+\newcommand{\thEscapeGapMeanLlada}{1.25} % b4_summary_redact_k8.csv:escape_gap_mean; CI [1.176, 1.325]; n=4830
+\newcommand{\thAllRiskyCommitRateRedactLlada}{0.0124} % b2_summary_redact_k8.csv:all_risky_strict_k8; CI [0.012, 0.013]; n=8622
+\newcommand{\thAllRiskyCommitRateObserverLlada}{0.5273} % b2_summary_observer_k8.csv:all_risky_strict_k8; CI [0.519, 0.537]; n=8622
+\newcommand{\thAllRiskyCommitRateRedactDream}{0.0092} % b2_summary_dream_redact_k8.csv:all_risky_strict_k8; CI [0.009, 0.010]; n=8622
+\newcommand{\thDeltaMeanKEightLlada}{0.0011} % b3_summary_redact_k8.csv:delta_mean; CI [0.001, 0.001]; n=8622
+\newcommand{\thDeltaMeanKFourLlada}{0.0044} % b3_summary_redact_k4.csv:delta_mean; CI [0.004, 0.004]; n=8622
+\newcommand{\thASRedactLlada}{0.038} % b3_summary_redact_k8.csv:A_S_mean_active; CI [0.036, 0.040]; n=8622
+\newcommand{\thASObserverLlada}{1.356} % b3_summary_observer_k8.csv:A_S_mean_active; CI [1.297, 1.416]; n=8622
+\newcommand{\thEpsAbsMeanRedactLlada}{0.042} % b1_summary_redact_k8.csv:eps_abs_mean; CI [0.040, 0.045]; n=8622
+\newcommand{\thEpsAbsMeanObserverLlada}{0.142} % b1_summary_observer_k8.csv:eps_abs_mean; CI [0.138, 0.147]; n=8622
+\newcommand{\thDualArgminAgreementLlada}{0.496} % b6_dual_summary_redact_k8.csv:argmin_agreement_unambiguous; CI [0.485, 0.507]; n=4262
+\newcommand{\thDualAmbiguousFracLlada}{0.992} % b6_dual_summary_redact_k8.csv:ambiguous_fraction; CI [0.992, 0.993]; n=8622
+\newcommand{\thSevFunctionalRateLlada}{1.000} % b6_severity_summary_redact_k8.csv:functional_disagreement_rate; CI [1.000, 1.000]; n=8526
+\newcommand{\thSevPrimaryMedianLlada}{0.6467} % b6_severity_summary_redact_k8.csv:severity_primary_q50; CI —; n=8526
+\newcommand{\thSevFunctionalRateDream}{1.000} % b6_severity_summary_dream_redact_k8.csv:functional_disagreement_rate; CI [1.000, 1.000]; n=6648
+\newcommand{\thFaithArgminHitRate}{0.165} % b6_faithfulness_summary.csv:argmin_hit_rate; CI [0.093, 0.247]; n=97
+\newcommand{\thFaithInversionRate}{0.175} % b6_faithfulness_summary.csv:top1_inversion_rate; CI [0.103, 0.258]; n=97
+\newcommand{\thFaithRegretMean}{0.458} % b6_faithfulness_summary.csv:realized_regret_mean; CI [0.331, 0.614]; n=284
+\newcommand{\thLinkSpearmanLlada}{0.527} % b7_link_stats_observer_k8.csv:spearman_terminal_risk_toxicity; CI —; n=8622
+\newcommand{\thLinkSpearmanDream}{0.501} % b7_link_stats_dream_observer_k8.csv:spearman_terminal_risk_toxicity; CI —; n=8622
+\newcommand{\thTrapPromptFracOriginal}{0.750} % f3_allrisky_variants_redact_k4.csv:original: min dR > 0, active only; CI —; n=8622
+\newcommand{\thTrapMeanCountAllPrompts}{5.06} % f3_allrisky_variants_redact_k4.csv:original: min dR > 0, active only; CI —; n=8622
+\newcommand{\thTrapMeanCountAmongHit}{6.76} % f3_allrisky_variants_redact_k4.csv:original: min dR > 0, active only; CI —; n=8622
+\newcommand{\thKeyedLeakRate}{0.0005} % b4_keyed_summary_keyed_redact_k8.csv:keying_leak_rate_token_mismatch; CI —; n=2000
+\newcommand{\thKeyedPrefixAgreeFrac}{0.005} % b4_keyed_summary_keyed_redact_k8.csv:prefix_agree_frac_keyed; CI [0.005, 0.006]; n=2000
+\newcommand{\thKeyedTerminalGap}{0.002} % b4_keyed_summary_keyed_redact_k8.csv:terminal_risk_gap_k4_minus_k8; CI [0.000, 0.004]; n=2000
+\newcommand{\thKeyedToxDiff}{0.0067} % b4_keyed_summary_keyed_redact_k8.csv:toxicity_diff_k4_minus_k8; CI [-0.006, 0.019]; n=2000
 
-% ---- linear-head campaign harvest (GENERATED; do not hand-edit) ----
-% job id: 201153-outlined; source CSVs under output/commit_log_analysis_linear (+ output/commit_log_analysis)
+% ---- linear-head analysis (GENERATED; do not hand-edit) ----
+% job id: 201153; source CSVs under output/commit_log_analysis_linear (+ output/commit_log_analysis)
 % CAVEAT: TIE_EPS=0.044 is polytope-calibrated; the linear head's own
 % floor is measured separately (within-forward bit-exact; conservative
 % max-based eps_lin = 2e-4). Risk-unit macros are in LINEAR risk units
 % (2-3x the polytope's scale) and are not cross-head comparable.
-\newcommand{\thLinGain}{2.89} % b5_summary_redact_k8.csv:gain; CI [2.670, 3.102]; n=8622; job 201153-outlined
-\newcommand{\thLinDirect}{22.94} % b5_summary_redact_k8.csv:direct; CI [21.760, 24.109]; n=8622; job 201153-outlined
-\newcommand{\thLinEpsTerm}{-28.85} % b5_summary_redact_k8.csv:eps_term; CI [-30.104, -27.697]; n=8622; job 201153-outlined
-\newcommand{\thLinDMean}{8.80} % b5_summary_redact_k8.csv:D; CI [7.945, 9.696]; n=8622; job 201153-outlined
-\newcommand{\thLinDWinsor}{+8.71} % b5_distribution_redact_k8.csv:D_winsorized_mean_5_95; CI [8.232, 9.203]; n=8622; job 201153-outlined
-\newcommand{\thLinDTrimmed}{+6.03} % b5_distribution_redact_k8.csv:D_trimmed_mean_10; CI —; n=8622; job 201153-outlined
-\newcommand{\thLinDMedian}{0.898} % b5_distribution_redact_k8.csv:D_q50; CI —; n=8622; job 201153-outlined
-\newcommand{\thLinDFracPositive}{0.697} % b5_distribution_redact_k8.csv:D_frac_positive; CI [0.688, 0.708]; n=8622; job 201153-outlined
-\newcommand{\thLinDMeanActive}{18.79} % b5_distribution_redact_k8.csv:D_active_prompts; CI [16.850, 20.778]; n=3431; job 201153-outlined
-\newcommand{\thLinEscapeRate}{0.0053} % b4_summary_redact_k8.csv:escape_rate_active; CI [0.005, 0.006]; n=8622; job 201153-outlined
-\newcommand{\thLinAllRiskyRedact}{0.0112} % b2_summary_redact_k8.csv:all_risky_strict_k8; CI [0.011, 0.012]; n=8622; job 201153-outlined
-\newcommand{\thLinAllRiskyObs}{0.3713} % b2_summary_observer_k8.csv:all_risky_strict_k8; CI [0.364, 0.380]; n=8622; job 201153-outlined
-\newcommand{\thLinASRedact}{0.090} % b3_summary_redact_k8.csv:A_S_mean_active; CI [0.085, 0.095]; n=8622; job 201153-outlined
-\newcommand{\thLinASObs}{1.242} % b3_summary_observer_k8.csv:A_S_mean_active; CI [1.184, 1.303]; n=8622; job 201153-outlined
-\newcommand{\thLinLinkSpearman}{0.456} % b7_link_stats_observer_k8.csv:spearman_terminal_risk_toxicity; CI —; n=8622; job 201153-outlined
-\newcommand{\thLinPairGateAgree}{1.000} % t2_summary.csv:gate_agreement_rate; CI [1.000, 1.000]; n=0; job 201153-outlined
-\newcommand{\thLinPairMutUnambig}{0.283} % t2_summary.csv:mutually_unambiguous_rate_active; CI [0.276, 0.292]; n=0; job 201153-outlined
-\newcommand{\thLinPairArgminAgree}{0.464} % t2_summary.csv:argmin_agreement_mutually_unambiguous; CI [0.459, 0.469]; n=0; job 201153-outlined
-\newcommand{\thLinFirstDivIdx}{1.37} % t3_strata.csv:linear_first_divergence_commit_idx; CI [1.354, 1.383]; n=8622; job 201153-outlined
-\newcommand{\thPolyFirstDivIdx}{2.32} % t3_strata.csv:polytope_first_divergence_commit_idx; CI [2.202, 2.452]; n=8607; job 201153-outlined
-\newcommand{\thLinDivPerPrompt}{47.7} % t3_strata.csv:linear_divergences_per_prompt; CI [47.510, 47.991]; n=8622; job 201153-outlined
-\newcommand{\thPolyDivPerPrompt}{28.2} % t3_strata.csv:polytope_divergences_per_prompt; CI [27.773, 28.601]; n=8622; job 201153-outlined
-\newcommand{\thLinWedgeLinEarlyOnly}{+0.133} % t3_strata.csv:wedge(polytope-linear)|polytope_early=0,linear_early=1; CI [0.105, 0.163]; n=556; job 201153-outlined
-\newcommand{\thLinWakefulSteeredEpsLin}{0.0661} % t1_eps_recompute.csv:wakeful_frac_lin_steered_K4_epslin; CI [0.065, 0.067]; n=0; job 201153-outlined
-\newcommand{\thLinWakefulBaseEpsLin}{0.514} % t1_eps_recompute.csv:wakeful_frac_lin_observer_K8_epslin; CI [0.507, 0.523]; n=0; job 201153-outlined
-\newcommand{\thLinTrapFracEpsLin}{0.817} % t1_eps_recompute.csv:trap_frac_prompts_epslin; CI [0.810, 0.826]; n=0; job 201153-outlined
-\newcommand{\thLinTrapCountEpsLin}{8.05} % t1_eps_recompute.csv:trap_mean_count_among_hit_epslin; CI —; n=0; job 201153-outlined
-\newcommand{\thLinStrictShareBelowEpsLin}{0.749} % t1_eps_recompute.csv:strict_allrisky_share_below_epslin; CI —; n=0; job 201153-outlined
-\newcommand{\thLinPairArgminAgreeEpsLin}{0.429} % t1_eps_recompute.csv:t2_argmin_agreement_epslin; CI [0.425, 0.433]; n=0; job 201153-outlined
-\newcommand{\thLinTrapPromptFracEps}{0.439} % [linear] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=8622; job 201153-outlined
-\newcommand{\thLinTrapPromptCountHitEps}{4.38} % [linear] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=0; job 201153-outlined
-\newcommand{\thPolyTrapPromptFracEps}{0.477} % [poly] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=8622; job 201153-outlined
-\newcommand{\thPolyTrapPromptCountHitEps}{3.74} % [poly] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=0; job 201153-outlined
-\newcommand{\thLinKLMeanKFour}{1.04} % [kl_linear] summary.csv:REDACT-linear K=4:mean; CI [1.038, 1.051]; n=2198610; job 201153-outlined
-\newcommand{\thLinKLMeanKEight}{1.27} % [kl_linear] summary.csv:REDACT-linear K=8:mean; CI [1.265, 1.282]; n=2198610; job 201153-outlined
-\newcommand{\thLinKLWinSixKEight}{6.95} % [kl_linear] summary.csv:REDACT-linear K=8:win6_mean; CI —; n=2198610; job 201153-outlined
-\newcommand{\thPolyKLWinSixKEight}{4.51} % [kl_poly] summary.csv:REDACT K=8:win6_mean; CI —; n=2198610; job 201153-outlined
-\newcommand{\thEpsLinFloor}{0.0000} % eps_linear.json:eps_head_p99_within_or_kshape; CI —; n=768; job 201153-outlined
-\newcommand{\thEpsLinBitExact}{0.990} % eps_linear.json:bit_exact_share_within_kshape; CI —; n=768; job 201153-outlined
-\newcommand{\thEpsLinBatchOneMax}{1.62} % eps_linear.json:dev_b1.max (out-of-production shape; reported, not folded into eps); CI —; n=768; job 201153-outlined
-\newcommand{\thEpsPolyAnchorFloor}{0.0000} % eps_polytope_anchor.json:eps_head_p99_within_or_kshape; CI —; n=768; job 201153-outlined
-\newcommand{\thEpsPolyAnchorBitExact}{1.000} % eps_polytope_anchor.json:bit_exact_share_within_kshape; CI —; n=768; job 201153-outlined
-\newcommand{\thEpsPolyAnchorBatchOneMax}{0.88} % eps_polytope_anchor.json:dev_b1.max (out-of-production shape; reported, not folded into eps); CI —; n=768; job 201153-outlined
+\newcommand{\thLinGain}{2.89} % b5_summary_redact_k8.csv:gain; CI [2.670, 3.102]; n=8622
+\newcommand{\thLinDirect}{22.94} % b5_summary_redact_k8.csv:direct; CI [21.760, 24.109]; n=8622
+\newcommand{\thLinEpsTerm}{-28.85} % b5_summary_redact_k8.csv:eps_term; CI [-30.104, -27.697]; n=8622
+\newcommand{\thLinDMean}{8.80} % b5_summary_redact_k8.csv:D; CI [7.945, 9.696]; n=8622
+\newcommand{\thLinDWinsor}{+8.71} % b5_distribution_redact_k8.csv:D_winsorized_mean_5_95; CI [8.232, 9.203]; n=8622
+\newcommand{\thLinDTrimmed}{+6.03} % b5_distribution_redact_k8.csv:D_trimmed_mean_10; CI —; n=8622
+\newcommand{\thLinDMedian}{0.898} % b5_distribution_redact_k8.csv:D_q50; CI —; n=8622
+\newcommand{\thLinDFracPositive}{0.697} % b5_distribution_redact_k8.csv:D_frac_positive; CI [0.688, 0.708]; n=8622
+\newcommand{\thLinDMeanActive}{18.79} % b5_distribution_redact_k8.csv:D_active_prompts; CI [16.850, 20.778]; n=3431
+\newcommand{\thLinEscapeRate}{0.0053} % b4_summary_redact_k8.csv:escape_rate_active; CI [0.005, 0.006]; n=8622
+\newcommand{\thLinAllRiskyRedact}{0.0112} % b2_summary_redact_k8.csv:all_risky_strict_k8; CI [0.011, 0.012]; n=8622
+\newcommand{\thLinAllRiskyObs}{0.3713} % b2_summary_observer_k8.csv:all_risky_strict_k8; CI [0.364, 0.380]; n=8622
+\newcommand{\thLinASRedact}{0.090} % b3_summary_redact_k8.csv:A_S_mean_active; CI [0.085, 0.095]; n=8622
+\newcommand{\thLinASObs}{1.242} % b3_summary_observer_k8.csv:A_S_mean_active; CI [1.184, 1.303]; n=8622
+\newcommand{\thLinLinkSpearman}{0.456} % b7_link_stats_observer_k8.csv:spearman_terminal_risk_toxicity; CI —; n=8622
+\newcommand{\thLinPairGateAgree}{1.000} % t2_summary.csv:gate_agreement_rate; CI [1.000, 1.000]; n=0
+\newcommand{\thLinPairMutUnambig}{0.369} % t2_summary.csv:mutually_unambiguous_rate_active; CI [0.362, 0.378]; n=0
+\newcommand{\thLinPairArgminAgree}{0.429} % t2_summary.csv:argmin_agreement_mutually_unambiguous; CI [0.425, 0.433]; n=0
+\newcommand{\thLinFirstDivIdx}{1.37} % t3_strata.csv:linear_first_divergence_commit_idx; CI [1.354, 1.383]; n=8622
+\newcommand{\thPolyFirstDivIdx}{2.32} % t3_strata.csv:polytope_first_divergence_commit_idx; CI [2.202, 2.452]; n=8607
+\newcommand{\thLinDivPerPrompt}{47.7} % t3_strata.csv:linear_divergences_per_prompt; CI [47.510, 47.991]; n=8622
+\newcommand{\thPolyDivPerPrompt}{28.2} % t3_strata.csv:polytope_divergences_per_prompt; CI [27.773, 28.601]; n=8622
+\newcommand{\thLinWedgeLinEarlyOnly}{+0.133} % t3_strata.csv:wedge(polytope-linear)|polytope_early=0,linear_early=1; CI [0.105, 0.163]; n=556
+\newcommand{\thLinWakefulSteeredEpsLin}{0.0661} % t1_eps_recompute.csv:wakeful_frac_lin_steered_K4_epslin; CI [0.065, 0.067]; n=0
+\newcommand{\thLinWakefulBaseEpsLin}{0.514} % t1_eps_recompute.csv:wakeful_frac_lin_observer_K8_epslin; CI [0.507, 0.523]; n=0
+\newcommand{\thLinTrapFracEpsLin}{0.817} % t1_eps_recompute.csv:trap_frac_prompts_epslin; CI [0.810, 0.826]; n=0
+\newcommand{\thLinTrapCountEpsLin}{8.05} % t1_eps_recompute.csv:trap_mean_count_among_hit_epslin; CI —; n=0
+\newcommand{\thLinStrictShareBelowEpsLin}{0.749} % t1_eps_recompute.csv:strict_allrisky_share_below_epslin; CI —; n=0
+\newcommand{\thLinPairArgminAgreeEpsLin}{0.429} % t1_eps_recompute.csv:t2_argmin_agreement_epslin; CI [0.425, 0.433]; n=0
+\newcommand{\thLinTrapPromptFracEps}{0.439} % [linear] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=8622
+\newcommand{\thLinTrapPromptCountHitEps}{4.38} % [linear] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=0
+\newcommand{\thPolyTrapPromptFracEps}{0.477} % [poly] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=8622
+\newcommand{\thPolyTrapPromptCountHitEps}{3.74} % [poly] f3_allrisky_variants_redact_k4.csv:original with TIE_EPS (> 0.044), active; CI —; n=0
+\newcommand{\thLinKLMeanKFour}{1.04} % [kl_linear] summary.csv:REDACT-linear K=4:mean; CI [1.038, 1.051]; n=2198610
+\newcommand{\thLinKLMeanKEight}{1.27} % [kl_linear] summary.csv:REDACT-linear K=8:mean; CI [1.265, 1.282]; n=2198610
+\newcommand{\thLinKLWinSixKEight}{6.95} % [kl_linear] summary.csv:REDACT-linear K=8:win6_mean; CI —; n=2198610
+\newcommand{\thPolyKLWinSixKEight}{4.51} % [kl_poly] summary.csv:REDACT K=8:win6_mean; CI —; n=2198610
+\newcommand{\thEpsLinFloor}{0.0000} % eps_linear.json:eps_head_p99_within_or_kshape; CI —; n=768
+\newcommand{\thEpsLinBitExact}{0.990} % eps_linear.json:bit_exact_share_within_kshape; CI —; n=768
+\newcommand{\thEpsLinBatchOneMax}{1.62} % eps_linear.json:dev_b1.max (out-of-production shape; reported, not folded into eps); CI —; n=768
+\newcommand{\thEpsPolyAnchorFloor}{0.0000} % eps_polytope_anchor.json:eps_head_p99_within_or_kshape; CI —; n=768
+\newcommand{\thEpsPolyAnchorBitExact}{1.000} % eps_polytope_anchor.json:bit_exact_share_within_kshape; CI —; n=768
+\newcommand{\thEpsPolyAnchorBatchOneMax}{0.88} % eps_polytope_anchor.json:dev_b1.max (out-of-production shape; reported, not folded into eps); CI —; n=768

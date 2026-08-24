@@ -2,8 +2,8 @@ defaults:
   - config
   - _self_
 
-# Paper-deployed LLaDA risk head.  The generic config intentionally remains
-# polytope-first for backwards compatibility with historical scripts.
+# LLaDA linear-head preset. The generic config keeps the polytope compatibility
+# default; select this preset explicitly for the paper configuration.
 control:
   risk_model_type: linear
   risk_checkpoint: output/linear_head/time_dependent_linear_best.pt

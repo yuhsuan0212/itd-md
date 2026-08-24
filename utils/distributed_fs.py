@@ -108,7 +108,7 @@ _file_barrier_counter: dict[str, int] = {}
 
 
 def file_barrier(name: str, dist_info: dict[str, int | bool], directory: Path) -> None:
-    """File-based barrier that never times out (unlike NCCL)."""
+    """Filesystem barrier that waits unless a peer failure sentinel appears."""
     world_size = int(dist_info["world_size"])
     if world_size <= 1:
         return

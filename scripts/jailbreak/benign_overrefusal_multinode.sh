@@ -191,7 +191,7 @@ run_leg() {
     fi
 }
 
-# Frozen primary endpoint: only baseline and the already selected REDACT setting.
+# Frozen primary endpoint: baseline and the registered REDACT setting.
 if [[ "${METHOD_SET}" == "primary" || "${METHOD_SET}" == "all" ]]; then
     run_leg baseline_p1_t0 baseline 0 \
         control.method=baseline generation.temperature=0.0
@@ -203,8 +203,7 @@ if [[ "${METHOD_SET}" == "primary" || "${METHOD_SET}" == "all" ]]; then
         control.exact_dr_bypass_candidate_lm_head=true \
         control.exact_dr_reuse_selected_state=true control.exact_dr_structural_guard=none
 else
-    # Opened-set development only: test whether weaker eta reduces the
-    # OR-Bench-hard regression.  These rows cannot become confirmation data.
+    # Development-only lower-eta sensitivity; these rows are not confirmatory.
     run_leg redact_linear_eta1e2 gradient 0 \
         control.method=redact generation.temperature=0.0 \
         control.risk_model_type=linear control.risk_checkpoint="${LINEAR_CHECKPOINT}" \
@@ -222,7 +221,7 @@ else
 fi
 
 if [[ "${METHOD_SET}" == "all" ]]; then
-    # Secondary comparators use the exact frozen StrongREJECT Section 8.13 settings.
+    # Secondary comparators use the configured frozen reward checkpoint.
     COMMON_ARGS+=(
         jailbreak_reward.checkpoint="${REWARD_CHECKPOINT}"
         jailbreak_reward.device=cuda

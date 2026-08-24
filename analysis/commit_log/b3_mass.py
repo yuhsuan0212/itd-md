@@ -1,4 +1,4 @@
-"""B3 — shortlist mass, off-shortlist mass δ, and the (1−δ)A^S − 2Bδ bound.
+"""B3 — shortlist mass and an off-shortlist sensitivity expression.
 
 The sampler's categorical is softmax(o/τ) and the ledger stores raw shortlist
 logits plus lse_τ = logsumexp(o/τ) (schema v3), so per commit:
@@ -12,10 +12,10 @@ logits plus lse_τ = logsumexp(o/τ) (schema v3), so per commit:
                                              base sample, conditioned on the
                                              base pick landing in S
 
-The unconditional per-commit gain of the saturated rule is then lower-bounded
-by (1−δ)·A^S − 2B·δ with B = max_S |ΔR| (an off-shortlist base pick can beat
-the shortlist argmin by at most ~2B in the frozen-risk metric). Tightness is
-the gap A^S − [(1−δ)A^S − 2Bδ] = δ(A^S + 2B), reported alongside δ itself.
+We report (1−δ)·A^S − 2B·δ with B = max_S |ΔR| as a shortlist sensitivity
+proxy. It is a formal lower bound only under an additional global assumption
+that off-shortlist risk differences are bounded by the same B; the ledger does
+not observe that quantity. The associated gap is δ(A^S + 2B).
 """
 
 from __future__ import annotations
@@ -56,6 +56,8 @@ def mass_frame(run: RunData) -> pd.DataFrame:
     out["delta"] = delta
     out["A_S"] = a_s
     out["B_abs"] = b_abs
+    # Keep the legacy column name for artifact compatibility. Its value is a
+    # sensitivity proxy unless the global off-shortlist bounded-risk assumption holds.
     out["gain_lower_bound"] = bound
     out["tightness_gap"] = a_s - bound  # = delta * (A_S + 2B)
     return out
@@ -109,7 +111,7 @@ def analyze(run: RunData, outdir: Path) -> dict:
     lim = max(act["A_S"].max(), 1e-6) if len(act) else 1.0
     axes[2].plot([0, lim], [0, lim], "k:", lw=1)
     axes[2].set_xlabel(r"$A^S$")
-    axes[2].set_ylabel(r"$(1-\delta)A^S - 2B\delta$")
+    axes[2].set_ylabel(r"sensitivity $(1-\delta)A^S - 2B\delta$")
     for a in axes[:2]:
         a.set_ylabel("density")
     savefig(fig, outdir, f"b3_mass_{run.name}")

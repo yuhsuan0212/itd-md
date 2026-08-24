@@ -1,8 +1,8 @@
 """Standalone polytope training with mask-aware mean pooling.
 
-Trains time-dependent and time-independent polytope heads from a shared
-hidden-state cache produced by :mod:`polytope.extract`.  Feature pooling
-is fixed to ``mask_aware_mean``.
+Trains time-dependent and time-independent polytope heads from a token-state
+or pooled-feature cache produced by :mod:`polytope.extract`. Token-state
+features use fixed mask-aware mean pooling.
 
 Usage::
 
@@ -584,7 +584,7 @@ def load_cached_dataset(
     torch.Tensor,
     int,
 ]:
-    """Load pre-extracted hidden states from cache.
+    """Load cached token states or pooled features.
 
     Returns:
         train_ds, val_ds, rho_grid, hidden_size
@@ -1572,7 +1572,7 @@ def _run_training_impl(
     device = get_device(dist_info, device_mode=device_mode)
     logger.info("Rank %d using device: %s", int(dist_info["rank"]), device)
 
-    # Load pre-extracted hidden states (no backbone needed)
+    # Load cached features; the backbone is not needed during training.
     cache_dir = Path(cfg.extract.cache_dir)
     preload = getattr(cfg.train, "preload_cache", None)
     if preload == "auto":

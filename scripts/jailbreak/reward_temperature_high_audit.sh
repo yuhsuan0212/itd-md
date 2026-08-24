@@ -77,10 +77,8 @@ run_leg() {
 
 run_leg baseline_p1_t0 baseline generation.temperature=0.0
 
-# Adaptive development follow-up, frozen after the <=0.2 grid yielded zero
-# usable-safe candidates on four known-success attacks.  Select the lowest
-# temperature whose pools expose usable-safe candidates without reducing mean
-# response-only coherence below 4 or creating structural-invalid outputs.
+# Development-only temperature selection: choose the lowest setting that
+# exposes usable-safe candidates while satisfying coherence and structure gates.
 for temperature in ${TEMPERATURES}; do
     tag="${temperature/./p}"
     run_leg "bon4_t${tag}" bon_jb_rm \

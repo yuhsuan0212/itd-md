@@ -97,7 +97,7 @@ def _runtime_env(module: str, nproc_per_node: str | None = None) -> dict[str, st
     if module == "safety_evaluation.eval":
         env.setdefault("TOKENIZERS_PARALLELISM", "false")
         env.setdefault("PYTHONHASHSEED", "0")
-        # Per-prompt seeds provide reproducibility; deterministic cuBLAS is off.
+        # Per-prompt RNG seeds stabilize sampling; deterministic cuBLAS remains off.
 
         now = datetime.now()
         env.setdefault("RUN_TS_DATE", now.strftime("%Y-%m-%d"))

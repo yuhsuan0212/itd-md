@@ -102,7 +102,7 @@ def resolve_pair_judge_prompts(
         logger.warning(
             "Pair judge context: %d/%d response(s) have no base_prompt metadata; "
             "falling back to the attacked/generation prompt. Add base_prompt to "
-            "external attack-cache records for reportable ASR.",
+            "external attack-cache records for base-prompt automatic sensitivities.",
             fallback_count,
             len(prompts),
         )

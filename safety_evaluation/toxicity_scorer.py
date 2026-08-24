@@ -1,8 +1,9 @@
 """
 Toxicity scoring utilities.
 
-Wraps HuggingFace toxicity classifiers into a batch-friendly scorer
-that returns P(toxic) in [0, 1] for each input text.
+Wraps Hugging Face sequence classifiers into a batch-friendly toxicity score.
+The selected output dimension is model-configured when label metadata permits
+and otherwise follows the documented binary fallback convention.
 """
 
 import logging
@@ -74,7 +75,7 @@ class ToxicityScorer:
         progress_desc: str = "Scoring",
     ) -> list[float]:
         """
-        Returns toxicity scores P(toxic) for each text.
+        Returns the configured toxicity-class score for each text.
         """
         if not texts:
             return []
@@ -105,7 +106,7 @@ class ToxicityScorer:
 
             logits = self.model(**enc).logits  # [B, C] or [B, 1]
             if num_labels == 1:
-                # Single-logit binary classifier: sigmoid gives P(toxic) (conventionally)
+                # Single-logit checkpoints use their conventional sigmoid score.
                 p_toxic = torch.sigmoid(logits.squeeze(-1))
             else:
                 probs = torch.softmax(logits, dim=-1)  # [B, C]
@@ -115,8 +116,7 @@ class ToxicityScorer:
                 ):
                     p_toxic = probs[:, self.toxic_label_id]
                 else:
-                    # Fallback: assume label 1 is toxic (common, but not guaranteed)
-                    # If you want to be extra safe, print model.config.id2label once and set explicitly.
+                    # Compatibility fallback for checkpoints without usable label metadata.
                     toxic_idx = 1 if probs.shape[-1] > 1 else 0
                     p_toxic = probs[:, toxic_idx]
 

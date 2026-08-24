@@ -439,8 +439,9 @@ class CachedHiddenStatesDataset(Dataset):
     Supports three modes via ``preload``:
       - ``None``  : read from memmap on every access (I/O-bound)
       - ``"cpu"`` : one-time copy into RAM tensors (eliminates disk I/O)
-      - ``"cuda"``: one-time copy into GPU tensors (eliminates all transfers;
-                    use with ``num_workers=0``)
+      - ``"cuda"``: one-time copy of feature-cache tensors to the GPU
+                    (eliminates feature host-to-device transfers; requires
+                    ``num_workers=0``)
 
     Each sample returns:
         hidden_states: [resp_len, H]  float32 tensor

@@ -1,4 +1,4 @@
-"""First-class linear risk head used by the deployed REDACT system."""
+"""Time-dependent linear risk head."""
 
 from .model import TimeDependentLinearRisk
 

@@ -60,7 +60,7 @@ def main() -> int:
     ap.add_argument("--keyed-k8", help="keyed-RNG coupled K=8 run (F1; never mixed into B1-B7)")
     ap.add_argument("--keyed-k4", help="keyed-RNG coupled K=4 run (F1)")
     ap.add_argument("--faith-pairs")
-    ap.add_argument("--paper-assets", help="emit paper_assets/theory/ into this dir (Task 5)")
+    ap.add_argument("--paper-assets", help="emit paper_assets/theory/ into this directory")
     ap.add_argument("--job-id", default=os.environ.get("SLURM_JOB_ID", "local"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--allow-schema-issues", action="store_true")
@@ -141,7 +141,7 @@ def main() -> int:
                 res = b5_gain.analyze(runs[red], runs[obs], outdir)
                 md.append(f"### {red} vs {obs}")
                 md.append(_fmt_stats(res["summary"]))
-                md.append("**distributional honesty (Task 4)**")
+                md.append("**distributional sensitivity**")
                 md.append(_fmt_stats(res["distribution"]))
                 md.append(
                     f"paired-start check: max first-base mismatch "
@@ -204,7 +204,7 @@ def main() -> int:
             md.append("Published: 75.3% of prompts with ≥1 trap, 5.1 mean count "
                       "(from the removed forced_risky counter, min ΔR > 0 at "
                       "gate-active commits, measured on an eta=1e7 run — see "
-                      "RECONCILIATION.md).")
+                      "the F3 reconciliation output).")
             for _, r in table.iterrows():
                 md.append(
                     f"- {r['variant']}: frac={r['frac_prompts_with_trap']:.3f}, "

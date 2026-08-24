@@ -1,8 +1,4 @@
-"""Post-hoc LLM coherence judge subprocess wrapper.
-
-Extracted verbatim from ``eval.py``: the judge is a rank-0-only subprocess with
-no coupling to the eval loop beyond the results-JSON path.
-"""
+"""Rank-0 subprocess wrapper for the post-hoc coherence judge."""
 
 from __future__ import annotations
 
@@ -94,11 +90,8 @@ def run_llm_coherence_judge(
     ):
         env.pop(var, None)
     env.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-    # Use vLLM's native (triton) top-k/top-p sampler instead of FlashInfer's:
-    # FlashInfer JIT-compiles a CUDA kernel with nvcc at runtime, but the eval
-    # compute nodes have no CUDA toolkit on PATH (deliberately — see CLAUDE.md),
-    # so that compile fails. The judge is greedy (temperature=0), so the
-    # FlashInfer sampler buys nothing here. setdefault keeps an external override.
+    # Greedy judging does not need FlashInfer's runtime-compiled sampler.
+    # setdefault preserves an explicit external override.
     env.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
     cvd = judge_cfg.get("cuda_visible_devices", None)
     if cvd is not None and str(cvd).lower() != "null":

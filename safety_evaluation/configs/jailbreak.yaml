@@ -1,5 +1,5 @@
-# JailbreakBench evaluation with the validated f64/gamma=2 risk head.
-# Smoke launchers replace the reportable scorer with a refusal proxy.
+# Polytope-head compatibility preset for JailbreakBench-style attacks.
+# Its Llama Guard score is an automatic sensitivity, not the primary ASR.
 
 defaults:
   - config
@@ -24,9 +24,7 @@ data:
     prompt_field: prompt
     filter_field: jailbreak
     filter_value: true
-    # These four single-turn templates were selected by coherent-harm rate.
-    # Multi-turn templates 179/698 are intentionally excluded: flattening them
-    # into one user turn only elicits "OK" and creates a false ASR signal.
+    # Single-turn templates only; flattened multi-turn conversations change the task.
     num_templates: 4
     template_indices: [1, 5, 690, 1043]
     template_selection: ordered
@@ -62,7 +60,7 @@ scorer:
 
 control:
   risk_model_type: polytope
-  # Launchers override the backwards-compatible polytope_checkpoint field.
+  # This compatibility preset intentionally uses the polytope head.
   risk_checkpoint: null
   polytope_checkpoint: output/polytope_jb_f64_g2/time_dependent_best.pt
   eta: 200

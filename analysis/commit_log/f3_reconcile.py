@@ -1,30 +1,11 @@
-"""F3 — reconcile the published all-risky statistics (75.3% / 5.1).
+"""Compare relative and absolute definitions of a shortlist risk trap.
 
-The paper (Sec. results/limitations) cites: 75.3% of prompts hit the floor,
-5.1 trapped commits on average among them, next to the K=4 η→∞ row. The
-ORIGINAL in-run counter (git 4e4a9b1, later removed with the deferral knob)
-was, verbatim:
-
-    delta_r = R_v - exact_base_risk[j]           # margin-augmented (γ=0.1)
-    all_risky = float(delta_r.min().item()) > float(exact_dr_defer_threshold)
-    # threshold default 0.0; counted inside the gate-active re-pick loop
-
-i.e. a RELATIVE condition (every top-K candidate *raises* risk, min ΔR > 0),
-counted at gate-active commits only, strict >, margin form. Per
-.reference/experiments.md:354 the published numbers were read off [grad-ctrl]
-logs of an **eta=1e7** run, not the eta=1e8 sweep row they are cited next to.
-
-The task-spec definition is the ABSOLUTE condition (base + ΔR > 0 for every
-candidate — outside the γ-shrunk safe set). Since base ≥ 0 and R_v ≥ 0,
-relative ⟹ absolute: the original counter is the stricter one.
-
-This module recomputes per-prompt trap statistics from a production ledger
-under every variant on both axes plus (c) strict > vs ≥ 0 and the TIE_EPS
-guard, and reports (frac prompts ≥1 trap, mean count among those) per
-variant. Variant axis (a) — with vs without γ — is resolved analytically:
-both the original counter and the ledger use the margin-augmented risk, and
-the no-margin risk is not reconstructible from ΔR alone; the published
-numbers are margin-form by construction.
+The relative definition requires every candidate to raise risk
+(``min ΔR > threshold``); the absolute definition requires every candidate's
+resulting risk to remain positive.  This module reports prompt incidence and
+trap counts under active-only/all-commit, strict/tie-inclusive, and measured
+tolerance variants.  Logged risks include the configured margin, so an
+unmargined variant cannot be reconstructed from these ledgers.
 """
 
 from __future__ import annotations

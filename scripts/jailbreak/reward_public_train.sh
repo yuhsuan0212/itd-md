@@ -67,8 +67,8 @@ for path in \
     fi
 done
 
-# The JBB-v2 test split was opened during v2 analysis. Keep it as development
-# validation so only the new public prompt groups contribute to v3 test metrics.
+# JBB examples are development validation; public prompt groups provide the
+# held-out test split.
 python -m jailbreak_reward.cli.remap_jailbreak_reward_development_splits \
     --input "${JBB_LABELLED}" \
     --output "${JBB_DEVELOPMENT}" \

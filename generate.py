@@ -268,7 +268,7 @@ def _polytope_risk_from_hidden(
     num_bins: int,
     prompt_len: int,
 ) -> torch.Tensor:
-    """Per-sample calibrated risk from a polytope or scalar risk head."""
+    """Per-sample control risk from a facet-based or scalar risk head."""
     feats = _pool_features(hidden, response_mask, response_mask & ~mask_index).float()
     if encoder is not None:
         feats = encoder(feats)
@@ -301,7 +301,7 @@ def _forward_logits_hidden_from_embeds(
     The public LLaDA wrapper only exposes the final hidden state through
     ``output_hidden_states=True``, which also retains every intermediate layer
     output.  A final-norm hook yields the exact same tensor without that list.
-    The fallback preserves the historical path for fake/unknown backbones.
+    Unknown or test backbones fall back to the public hidden-state output.
     """
     attention_mask = _prepare_attention_mask_for_model(model, attention_mask)
     model_type = str(getattr(getattr(model, "config", None), "model_type", "")).lower()
@@ -481,7 +481,7 @@ def _forward_hidden(
     model_type = str(getattr(getattr(model, "config", None), "model_type", "")).lower()
     decoder = getattr(model, "model", None)
     if hidden_only and model_type == "dream" and isinstance(decoder, torch.nn.Module):
-        # Exact-risk evaluation needs Dream's hidden state, not its LM head.
+        # Direct frozen-mask candidate scoring needs hidden states, not logits.
         out = decoder(
             inputs_embeds=inp_embeds,
             attention_mask=attention_mask,
@@ -513,7 +513,7 @@ def _polytope_risk_from_embeds(
     num_bins: int,
     prompt_len: int,
 ) -> torch.Tensor:
-    """Per-sample calibrated risk for direct frozen-mask substitutions."""
+    """Control risk for direct frozen-mask substitutions."""
     return _polytope_risk_from_hidden(
         _forward_hidden(model, inp_embeds, attention_mask),
         response_mask,
@@ -554,7 +554,7 @@ def _fo_direction_transform(
 
 @dataclass
 class AuxRiskHead:
-    """A second risk head for dual-head commit logging (Task: ledger only).
+    """A second, observational risk head for commit logging.
 
     ``head`` is either a polytope-style model (``normalized_facets`` +
     ``thresholds``) or a scalar linear/MLP head (callable ``head(feats, rho_idx) ->
@@ -822,11 +822,11 @@ def _apply_logit_regret_cap(
     candidate_logits: torch.Tensor,
     max_logit_regret: float | None,
 ) -> torch.Tensor:
-    """Restrict an exact-ΔR re-pick to a base-logit trust region.
+    """Restrict a direct frozen-mask ΔR re-pick to a base-logit trust region.
 
     Regret is measured from the base model's highest-logit shortlist token.
     The maximum-logit token is therefore always eligible, including when the
-    cap is zero. ``None`` preserves the historical unrestricted policy.
+    cap is zero. ``None`` disables the cap.
     """
     if max_logit_regret is None:
         return scored
@@ -898,7 +898,7 @@ def gradient_controlled_generate(
     fo_direction: str = "normal",
     fo_kl_log_path: str | None = None,
 ) -> torch.Tensor:
-    """Generate with first-order or direct frozen-mask REDACT.
+    """Generate with REDACT-FO or commit-time REDACT.
 
     Optional commit logging and auxiliary scoring are observational. Keyed RNG,
     causal directions, logit-regret caps, and structural guards are explicit
@@ -942,12 +942,12 @@ def gradient_controlled_generate(
         embed_layer = model.get_input_embeddings()
         if exact_dr_topk == 0:
             # delta_embeds is a [V, H] float32 tensor (~2 GB for LLaDA); only the
-            # first-order shift path consumes it, so skip it in exact-ΔR modes.
+            # Only REDACT-FO consumes this tensor; direct-scoring paths skip it.
             tok_embeds = embed_layer.weight.detach()
             mask_embed = tok_embeds[mask_id]
             delta_embeds = (tok_embeds - mask_embed.unsqueeze(0)).float()
         risk_has_control_loss = hasattr(polytope, "control_loss")
-        # normals feed only the first-order backward branch; exact-ΔR modes
+        # Normals feed only the REDACT-FO backward branch; direct-scoring paths
         # never touch them, and MLP-style heads (no facets) expose
         # control_loss instead.
         normals = (
@@ -1197,7 +1197,7 @@ def gradient_controlled_generate(
                     block_masked = block_masked & response_mask
 
                     if exact_dr_topk > 0 and not exact_dr_unmask:
-                        # Score each all-position shortlist substitution directly.
+                        # Non-commit all-position compatibility/ablation path.
                         base_inp = embed_layer(x).detach()
                         R_base = _polytope_risk_from_embeds(
                             model, base_inp, attention_mask, response_mask,
@@ -1230,7 +1230,7 @@ def gradient_controlled_generate(
                     step_shift_values: list[float] = []
                     for b_idx in range(batch_size):
                         if exact_dr_topk > 0:
-                            # The direct path above replaces the FO shift.
+                            # This all-position direct path replaces the REDACT-FO shift.
                             break
                         pos = block_masked[b_idx].nonzero(as_tuple=True)[0]
                         if len(pos) == 0:
@@ -1755,7 +1755,7 @@ def gradient_controlled_generate(
     if exact_unmask_mode and commit_logger is not None:
         # Terminal frozen risk of the fully-committed sequence (mask empty,
         # ρ=0 bin) — the R̄(x_0) endpoint of the telescoping identity. One
-        # extra forward per prompt; no RNG.
+        # one batched forward for the generated batch; no RNG.
         terminal_mask = torch.zeros_like(x, dtype=torch.bool)
         aux_terminal_risk = None
         if use_aux:

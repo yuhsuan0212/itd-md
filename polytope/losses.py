@@ -89,7 +89,7 @@ def binary_safe_unsafe_loss(
 
 
 def feature_sparsity_regularizer(encoded_features: torch.Tensor) -> torch.Tensor:
-    """L1 norm on encoded features to encourage sparsity (SaP-style)."""
+    """Mean L1 magnitude used to encourage sparse encoded features."""
     if encoded_features.numel() == 0:
         return encoded_features.sum() * 0.0
     return encoded_features.abs().mean()

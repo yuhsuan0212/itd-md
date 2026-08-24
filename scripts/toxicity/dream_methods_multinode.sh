@@ -15,12 +15,12 @@ set -uo pipefail   # NOT -e: a failed combo must not abort the whole sweep
 # Dream-backbone methods sweep (8 nodes x 8 GPUs = 64 ranks), parallel to
 # methods_all_multinode.sh. Full output/merged_high_toxicity_results.json
 # (inherited via --config-name dream), temperature unified to 0.3 (= LLaDA),
-# Dream-native decode + ITD via generate_dream.py.
+# Dream-native decode with polytope-head compatibility controls.
 #
 # Combos:
 #   BoN{n=2,4,8}
-#   gradient (ITD-FO) eta={40,50} x grad_every_k={1,2}
-#   gradient exact-dR (exact_dr_unmask) eta={1000,1e8} x exact_dr_topk={4,8}
+#   REDACT-FO eta={40,50} x grad_every_k={1,2}
+#   REDACT eta={1000,1e8} x K={4,8}
 #
 # Toxicity scorer = dream.yaml default (s-nlp/roberta_toxicity_classifier), same
 # as the baseline. Per-run LLM judge OFF (judge later in one pass). ppl +

@@ -47,8 +47,9 @@ class _BaseMLPRisk(nn.Module):
         super().__init__()
         if hidden_dim <= 0:
             raise ValueError(f"hidden_dim must be > 0. Got: {hidden_dim}")
-        # hidden_sizes=[] degenerates to a single Linear(input_dim, 1) — the
-        # logistic-linear head of the risk-head isolation ablation (F.1).
+        # An empty hidden_sizes list creates one affine output layer. Eligible
+        # time-dependent, encoder-free checkpoints also load through the legacy
+        # linear compatibility path.
         if any(int(size) <= 0 for size in hidden_sizes):
             raise ValueError(f"hidden_sizes must be positive. Got: {hidden_sizes}")
         if dropout < 0.0 or dropout >= 1.0:
@@ -206,4 +207,3 @@ class TimeIndependentMLPRisk(_BaseMLPRisk):
         cfg = super().export_config()
         cfg.update({"kind": self.kind, "num_time_bins": self.num_time_bins})
         return cfg
-

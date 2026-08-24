@@ -32,10 +32,8 @@ def setup_distributed() -> dict[str, int | bool]:
     info = get_distributed_info()
     if info["is_distributed"] and not dist.is_initialized():
         if torch.cuda.is_available():
-            # Bind this rank to its own GPU BEFORE init_process_group. Otherwise
-            # NCCL binds every local rank to cuda:0, which corrupts the CUDA
-            # context and makes the first cuBLAS GEMM fail with
-            # CUBLAS_STATUS_INVALID_VALUE.
+            # Bind the local device before NCCL initialization so every process
+            # joins the group on its assigned GPU.
             torch.cuda.set_device(int(info["local_rank"]))
             backend = "nccl"
         else:
@@ -157,8 +155,9 @@ def get_device(info: dict[str, int | bool], device_mode: str = "auto") -> torch.
 
     Args:
         info: Distributed info dict from :func:`get_distributed_info`.
-        device_mode: One of ``"auto"``, ``"cuda"``, ``"cpu"``.
-            ``"auto"`` selects CUDA when available, otherwise CPU.
+        device_mode: One of ``"auto"``, ``"cuda"``, ``"cpu"``. In
+            non-distributed mode, ``"auto"`` selects CUDA when available and
+            otherwise CPU. Multi-process mode requires CUDA in this helper.
     """
     device_mode = device_mode.lower()
     if info["is_distributed"]:

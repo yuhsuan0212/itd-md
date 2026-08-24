@@ -1,9 +1,8 @@
 """Token-native runtime helpers for the frozen jailbreak reward model.
 
-This module is deliberately additive.  Historical toxicity-reward FK/SMC
-paths keep their decode/score behavior; the ``*_jb_rm`` methods use the helpers
-below so the attacked prompt and response remain separate under the exact
-training-time packer.
+The ``*_jb_rm`` comparators use these helpers to keep attacked prompts and
+responses separate under the training-time packing contract.  REDACT uses its
+risk head directly and does not call this reward model.
 """
 
 from __future__ import annotations
